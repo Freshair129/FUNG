@@ -1,5 +1,5 @@
 ---
-version: "0.4.0"
+version: "0.4.1"
 created_at: "2026-11-27"
 last_update: "2026-11-29"
 status: "beta"
@@ -108,11 +108,12 @@ Zuri รันบนอีกเครื่อง และผู้ใช้�
 
 | Table | Columns หลัก |
 | --- | --- |
-| `meeting_tasks` | `id`, `project_id`, `recording_id`, `source_node_id` (null ถ้าเพิ่มเอง), `title`, `description`, `assignee_label`, `assignee_ref` (null ได้), `due_date` (ISO date, null ได้), `priority` (`low`/`normal`/`high`), `status` (`confirmed`/`cancelled`), `evidence_segment_ids_json`, `revision`, `confirmed_by`, `confirmed_at`, `updated_at` |
+| `meeting_tasks` | `id`, `project_id`, `recording_id`, `source_node_id` (null ถ้าเพิ่มเอง), `title`, `description`, `assignee_label`, `assignee_ref` (null ได้), `due_date` (ISO date, null ได้), `priority` (`low`/`normal`/`high`), `status` (`confirmed`/`rejected`/`cancelled`), `evidence_segment_ids_json`, `revision`, `confirmed_by`, `confirmed_at`, `updated_at` |
 | `meeting_task_dispatches` (ใช้ใน P3–P4) | `id`, `task_id`, `task_revision`, `target_kind` (`zuri`/`jira`/`trello`/`notion`/`file_export`), `destination_id`, `preview_hash`, `idempotency_key`, `status`, `external_ref`, `external_url`, `error_code`, `created_at`, `finished_at` |
 
 - ยืนยันแล้ว: upsert edge `extracted_from` เดิมเป็น `confirmed` (transition ที่ `mobile.rs` อนุญาตอยู่แล้ว)
-  และสร้างแถว `meeting_tasks`; ปฏิเสธ: เปลี่ยน edge เป็น `disputed` และไม่แสดงในกล่องงานอีก
+  และสร้างแถว `meeting_tasks`; ปฏิเสธ: เปลี่ยน edge เป็น `disputed` และบันทึกแถว `meeting_tasks` สถานะ `rejected`
+  เพราะ extraction รอบใหม่เขียน edge เดิมกลับเป็น `ai_proposed`; รายการข้อเสนอจึงกรองด้วยแถว `meeting_tasks` ไม่ใช่สถานะ edge
 - `id` ของงานกำหนดจาก `source_node_id` เพื่อให้กดยืนยันซ้ำไม่เกิดงานซ้อน; งานที่เพิ่มเองใช้ UUID
 - แก้งานหลังยืนยันเพิ่ม `revision`; ประวัติการแก้เก็บใน audit event เดิม ไม่เก็บ transcript ซ้ำ
 - งานที่ยืนยันแล้วไม่ถูกเขียนทับเมื่อสร้างสรุปใหม่ (rerun ได้ action item ใหม่เป็น `ai_proposed` แยกกัน)
@@ -400,6 +401,7 @@ P4 (ต่อ adapter)
 | 0.3.3b | Minute of Note is exported as `.md` only; `.docx` dropped. |
 | 0.3.4b | Q8 (P4 adapter order) deferred until before P4; all other questions answered, spec ready for owner approval. |
 | 0.4.0 | Owner approved the spec; status beta; FR-118..FR-123 confirmed unused. |
+| 0.4.1 | P1 implementation detail: rejected proposals keep a `meeting_tasks` row (`rejected`) so a re-extraction cannot bring them back. |
 
 ## CHANGELOG
 
@@ -417,4 +419,5 @@ P4 (ต่อ adapter)
 | 0.3.2b | 2026-11-29 | draft | Owner answered 7b: no priority for Zuri. Q5 and Q8 open. | e40e11b | Claude |
 | 0.3.3b | 2026-11-29 | draft | Owner answered Q5: `.md` is enough. Q8 open. | 5e14794 | Claude |
 | 0.3.4b | 2026-11-29 | draft | Owner deferred Q8 to before P4. Awaiting owner approval. | 804d16b | Claude |
-| 0.4.0 | 2026-11-29 | beta | Owner approved the spec; implementation may start with P1. | pending | Claude |
+| 0.4.0 | 2026-11-29 | beta | Owner approved the spec; implementation may start with P1. | 3e26669 | Claude |
+| 0.4.1 | 2026-11-29 | beta | Recorded the `rejected` task status found necessary during P1 implementation. | pending | Claude |

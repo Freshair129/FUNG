@@ -8,6 +8,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from "react";
 import {
   askRecording as bridgeAskRecording,
@@ -64,6 +65,8 @@ import {
   type ReviewRequestIdentity,
 } from "./contracts.ts";
 import "./RecordingReview.css";
+type InsightTab = "summary" | "tasks" | "ask";
+const INSIGHT_TABS: readonly InsightTab[] = ["summary", "tasks", "ask"];
 
 // Window-scoped custody survives a component/controller remount. It does not
 // survive a webview reload; native adoption/renderer-loss cleanup remains a
@@ -157,6 +160,8 @@ export type RecordingReviewControllerProps = {
     refreshRecovered: RecoveryRefresh | null,
   ) => void | (() => void);
   bridge?: RecordingReviewBridge;
+  /** Renders the "งาน" insight tab; App supplies MeetingTasksPanel (FR-118). */
+  renderTasksPanel?: (selection: RecordingKey | null) => ReactNode;
 };
 
 export type RecoveryRefresh = (selection: RecordingKey) => Promise<void>;
@@ -167,6 +172,7 @@ export type RecordingReviewViewProps = FrozenRecordingReviewProps & {
   onAskQuestion: () => Promise<void>;
   onOpenMeetingIntelligence?: () => void;
   visible?: boolean;
+  renderTasksPanel?: (selection: RecordingKey | null) => ReactNode;
 };
 
 export type RecordingReviewControllerSnapshot = {
@@ -2728,11 +2734,12 @@ export function RecordingReviewView({
   onAskQuestion,
   onOpenMeetingIntelligence,
   visible = true,
+  renderTasksPanel,
 }: RecordingReviewViewProps) {
   const selectedProjectId = selection?.projectId ?? list.data?.projectId ?? null;
   const hasStaleList = list.status === "error" && list.data !== null;
   const [activeDetailTab, setActiveDetailTab] = useState<"playback" | "transcript" | "insights" | "files">("playback");
-  const [activeInsightTab, setActiveInsightTab] = useState<"summary" | "ask">("summary");
+  const [activeInsightTab, setActiveInsightTab] = useState<InsightTab>("summary");
   const [pullRefreshState, setPullRefreshState] = useState<"idle" | "pulling" | "ready" | "refreshing">("idle");
   const [pullRefreshDistance, setPullRefreshDistance] = useState(0);
   const pullRefreshGestureRef = useRef<PullRefreshGesture | null>(null);
@@ -2876,16 +2883,17 @@ export function RecordingReviewView({
 
   const handleInsightTabKeyDown = (
     event: KeyboardEvent<HTMLButtonElement>,
-    current: "summary" | "ask",
+    current: InsightTab,
   ) => {
     if (event.key !== "ArrowRight" && event.key !== "ArrowLeft" && event.key !== "Home" && event.key !== "End") return;
     event.preventDefault();
-    const next = current === "summary" ? "ask" : "summary";
+    const index = INSIGHT_TABS.indexOf(current);
+    const step = event.key === "ArrowRight" ? 1 : -1;
     const selected = event.key === "Home"
-      ? "summary"
+      ? INSIGHT_TABS[0]
       : event.key === "End"
-        ? "ask"
-        : next;
+        ? INSIGHT_TABS[INSIGHT_TABS.length - 1]
+        : INSIGHT_TABS[(index + step + INSIGHT_TABS.length) % INSIGHT_TABS.length];
     setActiveInsightTab(selected);
     document.getElementById(`review-insight-tab-${selected}`)?.focus();
   };
@@ -3168,7 +3176,7 @@ export function RecordingReviewView({
                 hidden={activeDetailTab !== "insights"}
               >
                 <div className="recording-review__insight-tabs" role="tablist" aria-label="สรุปและถามจากบันทึก">
-                  {([ ["summary", "สรุป"], ["ask", "ถามบันทึกนี้"] ] as const).map(([tab, label]) => (
+                  {([ ["summary", "สรุป"], ["tasks", "งาน"], ["ask", "ถามบันทึกนี้"] ] as const).map(([tab, label]) => (
                     <button
                       key={tab}
                       id={`review-insight-tab-${tab}`}
@@ -3198,6 +3206,18 @@ export function RecordingReviewView({
                     selection={selection}
                     actions={actions}
                   />
+                </div>
+                <div
+                  id="review-insight-panel-tasks"
+                  className="recording-review__insight-panel"
+                  role="tabpanel"
+                  aria-labelledby="review-insight-tab-tasks"
+                  tabIndex={0}
+                  hidden={activeInsightTab !== "tasks"}
+                >
+                  {renderTasksPanel ? renderTasksPanel(selection) : (
+                    <p className="meeting-tasks__empty">งานจากการประชุมยังไม่พร้อมในหน้านี้</p>
+                  )}
                 </div>
                 <div
                   id="review-insight-panel-ask"
@@ -3249,6 +3269,7 @@ export function RecordingReview({
   registerClosePlayer,
   registerRecoveryRefresh,
   bridge = defaultRecordingReviewBridge,
+  renderTasksPanel,
 }: RecordingReviewControllerProps) {
   const controllerRef = useRef<RecordingReviewController | null>(null);
   if (controllerRef.current === null) {
@@ -3363,6 +3384,7 @@ export function RecordingReview({
       onAskQuestion={onAskQuestion}
       onOpenMeetingIntelligence={onOpenMeetingIntelligence}
       visible={visible}
+      renderTasksPanel={renderTasksPanel}
     />
   );
 }

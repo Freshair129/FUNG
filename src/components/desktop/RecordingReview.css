@@ -806,3 +806,191 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Meeting tasks (FR-118, FR-119): review and assign AI proposals locally. */
+.meeting-tasks {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 18px;
+  color: var(--review-text);
+}
+
+.meeting-tasks__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.meeting-tasks__header h3,
+.meeting-tasks__group {
+  margin: 0;
+}
+
+.meeting-tasks__group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 0.9rem;
+}
+
+.meeting-tasks__badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: var(--review-warning);
+  background: color-mix(in srgb, var(--review-warning) 12%, var(--review-surface));
+  font-size: 0.72rem;
+}
+
+.meeting-tasks__note,
+.meeting-tasks__hint,
+.meeting-tasks__empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--review-muted);
+  font-size: 0.82rem;
+}
+
+.meeting-tasks__status:empty {
+  display: none;
+}
+
+.meeting-tasks__status {
+  margin: 0;
+  color: var(--review-accent);
+  font-size: 0.82rem;
+}
+
+.meeting-tasks__error {
+  margin: 0;
+  color: var(--review-error);
+  font-size: 0.82rem;
+}
+
+.meeting-tasks__list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.meeting-tasks__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--review-border);
+  border-radius: 14px;
+  background: var(--review-surface-raised);
+}
+
+.meeting-tasks__item--proposal {
+  border-style: dashed;
+}
+
+.meeting-tasks__item-main {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.meeting-tasks__item-main span,
+.meeting-tasks__item-main p {
+  margin: 0;
+  color: var(--review-muted);
+  font-size: 0.8rem;
+}
+
+.meeting-tasks__item-actions,
+.meeting-tasks__form-actions,
+.meeting-tasks__confirm-all {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.meeting-tasks button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 12px;
+  border: 1px solid var(--review-border);
+  border-radius: 999px;
+  color: var(--review-text);
+  background: var(--review-surface);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.meeting-tasks button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.meeting-tasks button.meeting-tasks__primary {
+  border-color: var(--review-action);
+  color: var(--review-action-text);
+  background: var(--review-action);
+}
+
+.meeting-tasks button.meeting-tasks__link {
+  justify-self: start;
+  border-color: transparent;
+  color: var(--review-action);
+  background: transparent;
+}
+
+.meeting-tasks button:focus-visible,
+.meeting-tasks input:focus-visible,
+.meeting-tasks textarea:focus-visible,
+.meeting-tasks select:focus-visible {
+  outline: 2px solid var(--review-action);
+  outline-offset: 2px;
+}
+
+.meeting-tasks__form {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+}
+
+.meeting-tasks__form label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  font-size: 0.8rem;
+}
+
+.meeting-tasks__form-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.meeting-tasks__form input,
+.meeting-tasks__form textarea,
+.meeting-tasks__form select {
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--review-border);
+  border-radius: 10px;
+  color: var(--review-text);
+  background: var(--review-surface);
+  font: inherit;
+  font-size: 0.86rem;
+}
+
+.meeting-tasks__form textarea {
+  resize: vertical;
+}

@@ -27,6 +27,7 @@ import { MeetingIntelligencePanel } from "./components/MeetingIntelligencePanel"
 import { DesktopShell, getCaptureLifecycle } from "./components/desktop/DesktopShell";
 import { RecordingReview, type RecoveryRefresh } from "./components/desktop/RecordingReview";
 import { RecordingOutputPanel } from "./components/desktop/RecordingOutputPanel";
+import { MeetingTasksPanel } from "./components/desktop/MeetingTasksPanel";
 import {
   normalizeReviewError,
   type CloseReviewPlayer,
@@ -570,6 +571,9 @@ export function App() {
               visible={activeSurface === "review" && !meetingIntelligenceOpen}
               registerClosePlayer={registerClosePlayer}
               registerRecoveryRefresh={registerRecoveryRefresh}
+              renderTasksPanel={(key) => (
+                <MeetingTasksPanel projectId={key?.projectId ?? null} recordingId={key?.recordingId ?? null} />
+              )}
             />
             {activeSurface === "review" && meetingIntelligenceOpen && reviewSelection && meetingIntelligenceService ? (
               <MeetingIntelligencePanel

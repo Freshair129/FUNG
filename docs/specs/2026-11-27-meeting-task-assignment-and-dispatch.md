@@ -1,5 +1,5 @@
 ---
-version: "0.3.2b"
+version: "0.3.3b"
 created_at: "2026-11-27"
 last_update: "2026-11-29"
 status: "draft"
@@ -54,13 +54,13 @@ flowchart LR
   AI -->|ผู้ใช้ปฏิเสธ| R["rejected — ไม่ถูกเสนอซ้ำ"]
   T -->|preview + อนุมัติ · Zuri API| Z["Zuri Mission Control (internet)"]
   T -->|preview + อนุมัติ · API ของแต่ละระบบ| M["Jira / Trello / Notion"]
-  T -->|ส่งออกไฟล์| F[".md / .csv / .docx"]
+  T -->|ส่งออกไฟล์| F[".md / .csv"]
 ```
 
 | Phase | สิ่งที่ส่ง | Network | ส่งแยกได้ |
 | --- | --- | --- | --- |
 | P1 ตรวจและมอบหมายในเครื่อง | — | ไม่มี | ได้ |
-| P2 ส่งออกไฟล์ (รวม Minute of Note `.docx` ที่มีตารางงาน) | — | ไม่มี | ได้ หลัง P1 |
+| P2 ส่งออกไฟล์ (รวม Minute of Note `.md` ที่มีตารางงาน) | — | ไม่มี | ได้ หลัง P1 |
 | P3 กลไกส่งงาน + adapter ตัวแรก: Zuri API | ฟิลด์งานที่ผู้ใช้เห็นใน preview | internet ไปโฮสต์ Zuri | ได้ หลัง P1 |
 | P4 adapter เพิ่ม: Jira, Trello, Notion (ทีละตัว) | ฟิลด์งานที่ผู้ใช้เห็นใน preview | internet ไปโฮสต์ของแต่ละระบบ | ได้ หลัง P3 |
 
@@ -120,10 +120,11 @@ Zuri รันบนอีกเครื่อง และผู้ใช้�
 ## 5. P2 — ส่งออกไฟล์
 
 - ปุ่ม "ส่งออกงาน" เลือกได้: Markdown (`.md`), CSV (`.csv` UTF-8 with BOM เพื่อให้ Excel อ่านภาษาไทยได้)
-- **Minute of Note `.docx`:** เอกสารเดียวที่มีหัวประชุม, สรุป 3 มุม, ตารางมติ และตารางงานที่ยืนยันแล้ว
-  (งาน / ผู้รับผิดชอบ / กำหนดส่ง / หลักฐาน) — เพิ่มเป็น local writer ถัดจาก `.md/.srt/.vtt` เดิม
+- **Minute of Note `.md`:** เอกสารเดียวที่มีหัวประชุม, สรุป 3 มุม, ตารางมติ และตารางงานที่ยืนยันแล้ว
+  (งาน / ผู้รับผิดชอบ / กำหนดส่ง / หลักฐาน) — ต่อยอด writer `.md` เดิม ไม่เพิ่ม `.docx`
+  (ตกลง 2026-11-29, §11 Q5)
 - เขียนไฟล์ลงที่ที่ผู้ใช้เลือกผ่าน dialog เดิม ไม่มี network
-- ส่งออกเฉพาะงานที่ยืนยันแล้ว; ข้อเสนอ AI ที่ยังไม่ตรวจไม่อยู่ในไฟล์ (Q5)
+- ส่งออกเฉพาะงานที่ยืนยันแล้ว; ข้อเสนอ AI ที่ยังไม่ตรวจไม่อยู่ในไฟล์
 
 ## 6. P3 — ส่งงานไปยังระบบปลายทางผ่าน API
 
@@ -310,7 +311,7 @@ P4 เพิ่ม adapter ของ Jira, Trello และ Notion โดยไ�
 - P1–P4 ตาม §4–§7, ตารางใหม่สองตาราง, egress register และ traceability (`docs/appendices/D-traceability.md`)
 - Requirement IDs ที่เสนอ (ยืนยันเลขตอนอนุมัติ):
   FR-118 ตรวจ/ยืนยัน/ปฏิเสธข้อเสนอ AI · FR-119 มอบหมายผู้รับผิดชอบและกำหนดส่ง ·
-  FR-120 ส่งออกไฟล์งาน + Minute of Note `.docx` · FR-121 กลไกส่งงานแบบ preview + อนุมัติ และ adapter Zuri ·
+  FR-120 ส่งออกไฟล์งาน + Minute of Note `.md` · FR-121 กลไกส่งงานแบบ preview + อนุมัติ และ adapter Zuri ·
   FR-122 adapter Jira, Trello, Notion · FR-123 สถานะการส่งต่องานและกันส่งซ้ำ
 
 ### Out of scope
@@ -336,7 +337,7 @@ P4 เพิ่ม adapter ของ Jira, Trello และ Notion โดยไ�
    - ~~3b~~ **ตอบแล้ว 2026-11-29:** Zuri อยู่บน internet — ใช้ certificate จาก CA สาธารณะ และลง egress register เป็น internet egress (§6, §9)
 4. ~~**ส่งหลายรายการด้วยการอนุมัติครั้งเดียว**~~ **ตอบแล้วสำหรับ Zuri 2026-11-29:** contract ของ Zuri รับทั้งชุดต่อการประชุม
    และบันทึกใน transaction เดียว จึงอนุมัติครั้งเดียวต่อชุด (§6.2); ปลายทาง P4 ยังเป็น ≤ 20 รายการต่อ preview (§7.2) จนกว่าจะตัดสินใหม่
-5. **`.docx`:** ต้องการ Minute of Note เป็น `.docx` จริงหรือ `.md` พอ และควรใส่ข้อเสนอ AI ที่ยังไม่ตรวจไหม
+5. ~~**`.docx`**~~ **ตอบแล้ว 2026-11-29:** `.md` พอ ไม่ทำ `.docx`; ไฟล์มีเฉพาะงานที่ยืนยันแล้ว ไม่ใส่ข้อเสนอ AI ที่ยังไม่ตรวจ
 6. ~~**ลำดับ phase**~~ **ตอบแล้ว 2026-11-28 (ตามข้อ 1):** P1 → P3 → P2 → P4
 7. ~~**Zuri API**~~ **ตอบแล้ว 2026-11-29:** ใช้ contract `meeting-action-intake.v1` ที่ Zuri มีอยู่ (§6.2)
    - ~~7a~~ **ตอบแล้ว 2026-11-29:** รับ API key ระดับ tenant ไปก่อน (ความเสี่ยงที่ยอมรับ ดู §6.2 "ตั้งค่าครั้งแรก")
@@ -352,7 +353,7 @@ P1
 - ระหว่างใช้ P1 ไม่มี network connection ใหม่ (ตรวจด้วย test ที่ไม่มี transport หรือ packet capture ใน UAT)
 
 P2
-- ไฟล์ `.csv` เปิดใน Excel แล้วภาษาไทยถูกต้อง; `.docx` มีตารางงานครบทุกงานที่ยืนยันแล้ว และไม่มีข้อเสนอที่ยังไม่ตรวจ
+- ไฟล์ `.csv` เปิดใน Excel แล้วภาษาไทยถูกต้อง; Minute of Note `.md` มีตารางงานครบทุกงานที่ยืนยันแล้ว และไม่มีข้อเสนอที่ยังไม่ตรวจ
 
 P3
 - Request ที่ส่งไป Zuri จำลองผ่าน `zMeetingActionIntake` (contract fixture ที่คัดลอกจาก zuri.ai พร้อมระบุ commit ต้นทาง) ทุกกรณีทดสอบ
@@ -395,6 +396,7 @@ P4 (ต่อ adapter)
 | 0.3.0b | The Zuri adapter now uses Zuri's existing `meeting-action-intake.v1` contract: dry-run then commit, a tenant API key, body-level idempotency, one all-or-nothing batch per meeting, Zuri's error codes and identity binding. Hosting notes cover self-host with ngrok (current), a VPS and Vercel. Answers Q4 for Zuri and Q7; adds 7a and 7b. |
 | 0.3.1b | Accepted the tenant-wide Zuri API key for now as a recorded risk, with FUNG-side limits; a create-only key is a later Zuri change. |
 | 0.3.2b | Priority is not sent to Zuri; it stays in FUNG and goes to P4 destinations that accept it. |
+| 0.3.3b | Minute of Note is exported as `.md` only; `.docx` dropped. |
 
 ## CHANGELOG
 
@@ -409,4 +411,5 @@ P4 (ต่อ adapter)
 | 0.2.0b | 2026-11-29 | draft | Owner chose direct API adapters (Zuri like Jira/Trello/Notion) instead of MCP writes. Q4, Q5, Q7 and Q8 open. | df25573 | Claude |
 | 0.3.0b | 2026-11-29 | draft | Aligned the Zuri adapter to Zuri's existing meeting-action-intake.v1 contract. Q5, 7a, 7b and Q8 open. | e2a7a61 | Claude |
 | 0.3.1b | 2026-11-29 | draft | Owner accepted the tenant-wide Zuri API key for now (7a). Q5, 7b and Q8 open. | 012a99b | Claude |
-| 0.3.2b | 2026-11-29 | draft | Owner answered 7b: no priority for Zuri. Q5 and Q8 open. | pending | Claude |
+| 0.3.2b | 2026-11-29 | draft | Owner answered 7b: no priority for Zuri. Q5 and Q8 open. | e40e11b | Claude |
+| 0.3.3b | 2026-11-29 | draft | Owner answered Q5: `.md` is enough. Q8 open. | pending | Claude |

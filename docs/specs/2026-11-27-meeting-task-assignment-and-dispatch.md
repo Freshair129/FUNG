@@ -1,5 +1,5 @@
 ---
-version: "0.1.4b"
+version: "0.1.5b"
 created_at: "2026-11-27"
 last_update: "2026-11-29"
 status: "draft"
@@ -131,7 +131,10 @@ FUNG เป็นฝ่ายเปิด connection ออกไปเท่า
 - Zuri เปิด MCP server แบบ `streamable_http` (transport ที่ `external_mcp.rs::ConnectorTransport` รองรับอยู่แล้ว)
   ที่ประกาศ tool `tasks.create` ตาม payload §7.3 — ส่วนนี้อยู่ฝั่ง Zuri นอก repo นี้
 - ผู้ใช้ลงทะเบียน Zuri เป็น connector ใน FUNG เหมือน connector อื่น พร้อม grant `tasks.create` ต่อโปรเจกต์
-- URL ของ Zuri ต้องเป็น `https://` และ FUNG ตรวจ certificate ตามปกติ; ไม่รับ `http://` ไปเครื่องอื่น
+- Zuri อยู่บน internet (ตกลง 2026-11-29, §11 3b) URL จึงต้องเป็น `https://` ที่ใช้ certificate จาก CA สาธารณะ
+  FUNG ตรวจ certificate ตามปกติ ไม่มีตัวเลือกข้ามการตรวจ ไม่รับ self-signed และไม่รับ `http://`
+- ไม่ใช้ proxy และไม่ตาม redirect ไปโฮสต์อื่น; ตั้ง timeout ต่อ call เพื่อไม่ให้ UI ค้างเมื่อ internet ช้า
+- Credential ของ Zuri ควรเป็น token เฉพาะสิทธิ์สร้างงานที่เพิกถอนได้ฝั่ง Zuri ไม่ใช่รหัสผ่านบัญชี
 - Credential ของ Zuri เก็บใน OS keyring ใต้ prefix `external-mcp/` เหมือน connector อื่น
 - การส่งทำตาม §7.2 ทุกข้อ: preview ทุกฟิลด์ → อนุมัติ → ส่งทีละรายการพร้อม idempotency key → บันทึกผล
 - ผลที่ Zuri ตอบ (`externalRef`, `externalUrl`) บันทึกใน `meeting_task_dispatches` และแสดง "ส่งเข้า Zuri แล้ว"
@@ -199,7 +202,8 @@ connector ที่ต้องการฟิลด์เพิ่ม (เช�
 - Audit ทุกครั้ง: preview, อนุมัติ, ปฏิเสธ, ผลส่งแต่ละรายการ — เก็บ hash ไม่เก็บ payload ดิบ
 - FUNG ไม่เปิดพอร์ตรับ connection ใหม่; การส่งงานทุกทางเป็น outbound ที่ผู้ใช้อนุมัติ
 - Connector ที่อยู่เครื่องอื่นต้องใช้ `https://` เท่านั้น
-- เพิ่มรายการใน egress register: §1.11 (`tasks.create` ไป Zuri และ connector อื่น) ก่อน merge P3
+- เพิ่มรายการใน egress register: §1.11 (`tasks.create` ไป Zuri บน internet และ connector อื่น)
+  ระบุว่าเป็นการส่งข้อมูลงานออกไป internet ไปยังโฮสต์ที่ผู้ใช้ลงทะเบียนเอง ก่อน merge P3
 
 ## 10. Scope
 
@@ -229,7 +233,7 @@ connector ที่ต้องการฟิลด์เพิ่ม (เช�
    ไม่ดึงรายชื่อจาก Zuri หรือระบบปลายทาง และไม่เพิ่ม `directory.users.read`
 3. ~~**Zuri ดึงหรือ FUNG ส่ง**~~ **ตอบแล้ว 2026-11-28:** Zuri อยู่อีกเครื่อง และให้ FUNG เป็นฝ่ายส่งออก (§6)
    - ~~3a~~ **ตอบแล้ว 2026-11-29:** Zuri เพิ่ม MCP server แบบ HTTPS ที่ประกาศ `tasks.create` ได้ (งานฝั่ง Zuri นอก repo นี้)
-   - 3b. Zuri อยู่ในวงแลนเดียวกัน หรือบน internet (มีผลต่อ certificate และ egress register)
+   - ~~3b~~ **ตอบแล้ว 2026-11-29:** Zuri อยู่บน internet — ใช้ certificate จาก CA สาธารณะ และลง egress register เป็น internet egress (§6, §9)
 4. **ส่งหลายรายการด้วยการอนุมัติครั้งเดียว:** parent design บังคับอนุมัติต่อ call; §7.2 เสนอให้หนึ่ง preview ครอบชุด
    (≤ 20 รายการ, hash ผูกทั้งชุด) — รับได้หรือต้องอนุมัติทีละรายการ
 5. **`.docx`:** ต้องการ Minute of Note เป็น `.docx` จริงหรือ `.md` พอ และควรใส่ข้อเสนอ AI ที่ยังไม่ตรวจไหม
@@ -247,7 +251,8 @@ P2
 
 P3
 - ส่งงานไป Zuri จำลอง (MCP server `streamable_http` ใน test) ได้ผลตรง §7.3 ทุกฟิลด์ และไม่มีฟิลด์อื่น
-- URL `http://` ไปเครื่องอื่นถูกปฏิเสธ; certificate ผิดถูกปฏิเสธ
+- URL `http://` ถูกปฏิเสธ; certificate ผิด, หมดอายุ หรือ self-signed ถูกปฏิเสธ; redirect ไปโฮสต์อื่นถูกปฏิเสธ
+- Zuri ไม่ตอบภายใน timeout → แสดงข้อความภาษาไทยว่าเชื่อมต่อไม่ได้ และกดลองใหม่ได้โดยไม่สร้างงานซ้ำ
 - Capability อื่นที่มี create/update/delete/write/send ยังถูกปฏิเสธ (test เดิม `contract_rejects_unapproved_or_write_capabilities` ยังผ่าน เพิ่มเฉพาะ `tasks.create`)
 - แก้งานหลังสร้าง preview แล้วกดส่ง → ถูกปฏิเสธด้วย preview mismatch
 - ส่งซ้ำด้วยงาน/revision เดิม → ไม่เกิด call ใหม่ (idempotency); Zuri ล้มกลางชุด → รายการที่สำเร็จคงสถานะสำเร็จ
@@ -272,6 +277,7 @@ P4
 | 0.1.2b | Recorded owner answer: assignees come from project names only; no remote user directory. |
 | 0.1.3b | Zuri runs on another machine, so P3 is now an outbound `tasks.create` push to a Zuri MCP server over HTTPS. The loopback pull feed is dropped, and P4 reuses the same mechanism. |
 | 0.1.4b | Recorded owner answer to 3a: Zuri can expose an HTTPS MCP server with `tasks.create`. |
+| 0.1.5b | Zuri is on the internet: require a public-CA certificate, no proxy or cross-host redirects, a per-call timeout and a revocable task-only token; egress register marks it as internet egress. |
 
 ## CHANGELOG
 
@@ -281,4 +287,5 @@ P4
 | 0.1.1b | 2026-11-28 | draft | Owner answered Q1 and Q6: Zuri first, phases P1 → P3 → P2 → P4. Q2–Q5 still open. | 568539c | Claude |
 | 0.1.2b | 2026-11-28 | draft | Owner answered Q2: assignees from project names only. Q3–Q5 still open. | ae765c3 | Claude |
 | 0.1.3b | 2026-11-28 | draft | Owner answered Q3: Zuri is on another machine and FUNG sends out. P3 redesigned as an outbound push; new sub-questions 3a and 3b. | 5b7dd1b | Claude |
-| 0.1.4b | 2026-11-29 | draft | Owner answered 3a: Zuri can expose an MCP server with `tasks.create`. 3b, Q4 and Q5 still open. | pending | Claude |
+| 0.1.4b | 2026-11-29 | draft | Owner answered 3a: Zuri can expose an MCP server with `tasks.create`. 3b, Q4 and Q5 still open. | 64c0de6 | Claude |
+| 0.1.5b | 2026-11-29 | draft | Owner answered 3b: Zuri is on the internet. Q4 and Q5 still open. | pending | Claude |

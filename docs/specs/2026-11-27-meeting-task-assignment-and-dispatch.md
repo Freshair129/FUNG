@@ -1,5 +1,5 @@
 ---
-version: "0.2.0b"
+version: "0.3.0b"
 created_at: "2026-11-27"
 last_update: "2026-11-29"
 status: "draft"
@@ -142,19 +142,92 @@ FUNG เรียก API ของแต่ละระบบโดยตรง�
 | Auth | token ที่ผู้ใช้สร้างเองในระบบปลายทาง (API token / integration token) ไม่มี OAuth ใน v1 |
 | การ map ฟิลด์ | จาก payload มาตรฐาน §7.3 ไปเป็นฟิลด์ของระบบนั้น |
 | ค่าตั้งต่อปลายทาง | ค่าที่ระบบบังคับ เช่น Jira project key + issue type, Trello list, Notion database — ผู้ใช้เลือกครั้งเดียวตอนลงทะเบียน |
-| Idempotency | ส่ง `Idempotency-Key` ถ้าระบบรองรับ; ถ้าไม่รองรับใช้กฎ §7.2 ข้อ 4 |
+| Idempotency | ใช้กลไกกันซ้ำของระบบถ้ามี (Zuri: `trace.idempotencyKey`); ถ้าไม่มีใช้กฎ §7.2 ข้อ 4 |
 
-### 6.2 Adapter ตัวแรก: Zuri
+### 6.2 Adapter ตัวแรก: Zuri (`meeting-action-intake.v1`)
 
-- Zuri อยู่บน internet (ตกลง 2026-11-29, §11 3b) base URL ต้องเป็น `https://` ที่ใช้ certificate จาก CA สาธารณะ
-  FUNG ตรวจ certificate ตามปกติ ไม่มีตัวเลือกข้ามการตรวจ ไม่รับ self-signed และไม่รับ `http://`
+Zuri มี contract รับงานจาก FUNG อยู่แล้ว (ตรวจในโค้ด zuri.ai 2026-11-29) FUNG ปรับตาม contract นี้ ไม่ออกแบบใหม่
+เจ้าของ contract คือ Zuri (FR-069 / ADR-025 ฝั่ง zuri.ai); ถ้า Zuri เปลี่ยน `schemaVersion` adapter ต้องปรับตาม
+
+อ้างอิงฝั่ง Zuri (repo `zuri.ai`, path ใต้ `apps/server/src/`):
+`modules/project-manager/import/meeting-contracts.js` (`zMeetingActionIntake`),
+`modules/project-manager/import/meeting-action-intake.js`,
+`app/api/import/meeting-actions/{dry-run,commit}/route.js` และ `docs/appendices/A-api-spec.md` §Meeting identity binding and action intake
+
+#### Endpoint
+
+| Method | Path | ใช้ทำอะไร |
+| --- | --- | --- |
+| `POST` | `/api/import/meeting-actions/dry-run` | ตรวจและแสดงผลล่วงหน้า ไม่บันทึก |
+| `POST` | `/api/import/meeting-actions/commit` | สร้าง WorkItem จริงใน transaction เดียว |
+
+- Header: `Authorization: Bearer apik_…` — API key ระดับ tenant ที่ผู้ใช้สร้างใน Zuri
+- Body: `{ "intake": <meeting-action-intake.v1>, "workspaceId"?: string, "projectId"?: string }` — FUNG ส่งแค่ `intake`
+
+#### การ map จาก FUNG ไป `intake`
+
+| ฟิลด์ใน contract | ที่มาใน FUNG | หมายเหตุ |
+| --- | --- | --- |
+| `schemaVersion` | ค่าคงที่ `meeting-action-intake.v1` | |
+| `trace.correlationId` | UUID ใหม่ต่อการส่งหนึ่งครั้ง | ใช้ค้น log ทั้งสองฝั่ง |
+| `trace.idempotencyKey` | `sha256(destination_id, recording_id, [task_id:task_revision เรียงลำดับ])` | งานหรือ revision เปลี่ยน = key ใหม่ |
+| `source.app` | `FUNG` | |
+| `source.userId` | id ผู้ใช้ FUNG ที่คงที่ต่อเครื่อง/บัญชี | ต้องผูกกับ Person ใน Zuri ก่อน (ดู "ตั้งค่าครั้งแรก") |
+| `scope.workspaceCode` / `projectCode` / `workstreamCode` | ค่าตั้งของปลายทางต่อโปรเจกต์ FUNG | ผู้ใช้เลือกครั้งเดียว; `workstreamCode` ต้องมี `projectCode` |
+| `meeting.meetingId`, `meeting.recordingId` | id การบันทึกใน FUNG | |
+| `meeting.transcriptRevision` | revision ของ transcript ที่ใช้สร้างงาน | |
+| `meeting.title` | ชื่อการประชุม | |
+| `actions[].actionId` | `meeting_tasks.id` | คงที่ต่องาน |
+| `actions[].title` / `description` | `title` / `description` | |
+| `actions[].assignee` | `{ sourceUserId: <id ผู้รับผิดชอบในโปรเจกต์ FUNG>, displayName: assignee_label }` | Zuri resolve เป็น Person เอง; ถ้ายังไม่ผูก Zuri ตอบ warning `ASSIGNEE_*` และไม่มอบหมายเอง |
+| `actions[].targetAt` | `due_date` | ISO date |
+| `actions[].tags` | ไม่ส่งใน v1 | |
+| `actions[].confidence` | ไม่ส่ง | งานผ่านการยืนยันของคนแล้ว ค่า confidence ของ AI ไม่เกี่ยว |
+| `actions[].evidence` | ค่าเริ่มต้น: `{ type: "TIMESTAMP", ref: <segment id>, startMs, endMs }` | ไม่มี `quote` เว้นแต่ผู้ใช้เลือกแนบ (ข้อจำกัดเดียวกับ §7.3) |
+
+- หนึ่งการส่ง = หนึ่งการประชุม, 1 ถึง 200 งาน (ขีดจำกัดของ contract)
+- `priority` ไม่มีใน contract v1 จึงไม่ส่ง (ถ้าต้องการ ต้องให้ Zuri เพิ่มใน contract ก่อน)
+
+#### ลำดับการส่ง
+
+1. FUNG แสดง preview ทุกฟิลด์ของ `intake` ในเครื่อง ยังไม่มี network
+2. ผู้ใช้กด "ตรวจกับ Zuri" → FUNG เรียก `dry-run`
+3. FUNG แสดงผลจาก Zuri: workspace/project ที่จะลง, งานที่จะสร้าง และ `warnings` (เช่นผู้รับผิดชอบที่ยังไม่ผูก)
+4. ผู้ใช้กด "ส่งเข้า Zuri" → FUNG เรียก `commit` ด้วย `intake` เดิมทุกไบต์ (hash ต้องตรงกับที่ dry-run)
+5. Zuri บันทึกทั้งชุดใน transaction เดียว: สำเร็จทั้งชุดหรือไม่บันทึกเลย
+
+#### กันส่งซ้ำ
+
+- ส่ง key เดิมกับเนื้อหาเดิม → Zuri ตอบ `replay: true` พร้อมผลเดิม ไม่สร้างงานใหม่ FUNG ถือว่าสำเร็จ
+- ส่ง key เดิมกับเนื้อหาต่าง → Zuri ปฏิเสธ (`idempotencyConflict`) FUNG แสดงเป็นข้อผิดพลาด ไม่ส่งซ้ำเอง
+- network ล้มระหว่าง `commit` → ส่งซ้ำด้วย key และเนื้อหาเดิมได้อย่างปลอดภัย
+
+#### ข้อผิดพลาดที่ต้องแสดงเป็นภาษาไทย
+
+| HTTP / code | ความหมายต่อผู้ใช้ |
+| --- | --- |
+| `401 AUTH_REQUIRED` | API key ใช้ไม่ได้หรือถูกเพิกถอน |
+| `403 MEETING_SOURCE_IDENTITY_NOT_LINKED` | ผู้ใช้ FUNG ยังไม่ถูกผูกกับคนใน Zuri |
+| `403/404 MEETING_TARGET_NOT_AUTHORIZED`, `MEETING_TARGET_NOT_FOUND` | ไม่มีสิทธิ์หรือไม่พบ workspace |
+| `400 MEETING_SCOPE_MISMATCH`, `MEETING_SCOPE_INVALID`, `404 MEETING_PROJECT_NOT_FOUND`, `MEETING_WORKSTREAM_NOT_FOUND` | ค่าตั้งปลายทางไม่ตรงกับข้อมูลใน Zuri |
+| `400 MEETING_ACTION_CONTRACT_INVALID` | ข้อมูลไม่ตรง contract — เป็น bug ฝั่ง FUNG |
+| `400 MEETING_MODE_UNSUPPORTED`, `403 MEETING_BUSINESS_SCOPE_REQUIRED` | workstream/workspace นี้รับงานจากการประชุมไม่ได้ |
+
+#### ตั้งค่าครั้งแรก
+
+1. ใน Zuri: สร้าง API key ระดับ tenant
+2. ใน Zuri: owner ผูก `source.userId` ของ FUNG (และ id ผู้รับผิดชอบที่ต้องการ) กับ Person ผ่าน `POST /api/identity/meeting-bindings`
+3. ใน FUNG: เพิ่มปลายทาง Zuri ใส่ base URL และ API key แล้วเลือก workspace/project/workstream ต่อโปรเจกต์
+4. FUNG ทดสอบการเชื่อมต่อด้วย `dry-run` ของงานทดสอบหลังผู้ใช้กดเอง (ไม่บันทึกอะไรใน Zuri)
+
+#### Hosting
+
+- ปัจจุบัน Zuri self-host ด้วย Docker Compose และเปิดสู่ internet ผ่าน ngrok (ADR-058 ฝั่ง zuri.ai: เลิกพึ่ง Vercel)
+- FUNG ล็อกโฮสต์ตาม base URL ที่ลงทะเบียน จึงต้องใช้ **โดเมนคงที่** (ngrok reserved domain, โดเมนของ VPS หรือ production domain ของ Vercel)
+  URL ที่เปลี่ยนทุกครั้งที่รีสตาร์ทหรือทุก deploy ใช้ไม่ได้
+- ทุกแบบต้องเป็น `https://` ที่ใช้ certificate จาก CA สาธารณะ ไม่รับ self-signed และไม่รับ `http://`
+- ถ้าย้ายไป Vercel: ใช้ production domain, ตั้ง Deployment Protection และ firewall ให้รับ request จาก FUNG ที่มี bearer ได้
 - ไม่ใช้ proxy และไม่ตาม redirect ไปโฮสต์อื่น; ตั้ง timeout ต่อ call เพื่อไม่ให้ UI ค้างเมื่อ internet ช้า
-- สิ่งที่ Zuri API ต้องมี (ฝั่ง Zuri นอก repo นี้; ยืนยันใน §11 Q7):
-  - endpoint สร้างงานหนึ่งรายการ รับฟิลด์ตาม §7.3 และตอบ `id` + `url` ของงานที่สร้าง
-  - token ที่สร้างงานได้อย่างเดียวและเพิกถอนได้ ไม่ใช่รหัสผ่านบัญชี
-  - รับ header `Idempotency-Key` — ส่ง key เดิมซ้ำต้องได้งานเดิม ไม่สร้างงานใหม่
-  - endpoint อ่านสำหรับทดสอบ token (เช่นข้อมูล workspace)
-- ผลที่ Zuri ตอบบันทึกใน `meeting_task_dispatches` และแสดง "ส่งเข้า Zuri แล้ว"
 - local API เดิมใน `meeting_task_manager.rs` ไม่เปลี่ยน และยังเป็น loopback only
 
 ### 6.3 การแก้ parent design
@@ -177,11 +250,12 @@ P4 เพิ่ม adapter ของ Jira, Trello และ Notion โดยไ�
    แก้งานหลัง preview = preview ใช้ไม่ได้
 4. Rust ส่งทีละรายการ พร้อม `idempotency_key = sha256(task_id, task_revision, destination_id)`:
    - บันทึกแถว dispatch เป็น `sending` ก่อนเรียก API; รายการที่สำเร็จแล้วไม่ถูกส่งซ้ำแม้กดใหม่
-   - ปลายทางที่รับ `Idempotency-Key` (Zuri): ส่งซ้ำอัตโนมัติได้เมื่อ network ล้ม
+   - ปลายทางที่มีกลไกกันซ้ำในตัว (Zuri ผ่าน `trace.idempotencyKey`, §6.2): ส่งซ้ำอัตโนมัติได้เมื่อ network ล้ม
    - ปลายทางที่ไม่รับ: ถ้าส่งไปแล้วแต่ไม่รู้ผล (timeout หลังส่ง) สถานะเป็น `unknown`
      ไม่ส่งซ้ำอัตโนมัติ และ UI ให้ผู้ใช้ตรวจในระบบปลายทางก่อนกด "ส่งอีกครั้ง"
 5. ผลแต่ละรายการบันทึกใน `meeting_task_dispatches` (สำเร็จพร้อม `external_ref`/`external_url` หรือ error code)
    และแสดงทีละรายการ ไม่ rollback รายการที่สำเร็จแล้ว
+6. ยกเว้น Zuri: ส่งทั้งชุดในคำขอเดียว และ Zuri บันทึกทั้งชุดหรือไม่บันทึกเลย (§6.2)
 
 ### 7.3 Payload มาตรฐาน
 
@@ -245,7 +319,7 @@ P4 เพิ่ม adapter ของ Jira, Trello และ Notion โดยไ�
 - OAuth sign-in กับระบบปลายทาง (v1 ใช้ token ที่ผู้ใช้สร้างเอง)
 - เขียนงานผ่าน MCP (`tasks.create`) — MCP connector ยังอ่านอย่างเดียว
 - การยืนยันตัวตน speaker อัตโนมัติเพื่อเติมผู้รับผิดชอบ (อยู่ใน speaker-identification spec)
-- การเพิ่ม API ฝั่ง Zuri (อยู่นอก repo นี้; spec นี้กำหนดแค่สิ่งที่ FUNG ต้องการใน §6.2)
+- การแก้ contract หรือ API ฝั่ง Zuri (repo zuri.ai เป็นเจ้าของ; FUNG ใช้ `meeting-action-intake.v1` ตามที่มี)
 - เปิด local API ของ FUNG ให้เครื่องอื่นเข้าถึง
 
 ## 11. Open questions (ต้องตอบก่อนอนุมัติ)
@@ -257,12 +331,13 @@ P4 เพิ่ม adapter ของ Jira, Trello และ Notion โดยไ�
 3. ~~**Zuri ดึงหรือ FUNG ส่ง**~~ **ตอบแล้ว 2026-11-28:** Zuri อยู่อีกเครื่อง และให้ FUNG เป็นฝ่ายส่งออก (§6)
    - ~~3a~~ **แทนที่แล้ว 2026-11-29:** เดิมตอบว่า Zuri เพิ่ม MCP server ได้ แต่ผู้ใช้เลือกให้เรียก Zuri API ตรงเหมือนระบบอื่น (ดูข้อ 7)
    - ~~3b~~ **ตอบแล้ว 2026-11-29:** Zuri อยู่บน internet — ใช้ certificate จาก CA สาธารณะ และลง egress register เป็น internet egress (§6, §9)
-4. **ส่งหลายรายการด้วยการอนุมัติครั้งเดียว:** parent design บังคับอนุมัติต่อ call; §7.2 เสนอให้หนึ่ง preview ครอบชุด
-   (≤ 20 รายการ, hash ผูกทั้งชุด) — รับได้หรือต้องอนุมัติทีละรายการ
-   (parent design เดิมใช้กับ MCP; กลไกใหม่ใน §7 ยังต้องตัดสินเรื่องนี้)
+4. ~~**ส่งหลายรายการด้วยการอนุมัติครั้งเดียว**~~ **ตอบแล้วสำหรับ Zuri 2026-11-29:** contract ของ Zuri รับทั้งชุดต่อการประชุม
+   และบันทึกใน transaction เดียว จึงอนุมัติครั้งเดียวต่อชุด (§6.2); ปลายทาง P4 ยังเป็น ≤ 20 รายการต่อ preview (§7.2) จนกว่าจะตัดสินใหม่
 5. **`.docx`:** ต้องการ Minute of Note เป็น `.docx` จริงหรือ `.md` พอ และควรใส่ข้อเสนอ AI ที่ยังไม่ตรวจไหม
 6. ~~**ลำดับ phase**~~ **ตอบแล้ว 2026-11-28 (ตามข้อ 1):** P1 → P3 → P2 → P4
-7. **Zuri API:** Zuri มีหรือเพิ่ม endpoint สร้างงาน, token ที่สร้างงานได้อย่างเดียว และรับ `Idempotency-Key` ตาม §6.2 ได้ไหม
+7. ~~**Zuri API**~~ **ตอบแล้ว 2026-11-29:** ใช้ contract `meeting-action-intake.v1` ที่ Zuri มีอยู่ (§6.2)
+   - 7a. API key ของ Zuri เป็นระดับ tenant ไม่ใช่สิทธิ์สร้างงานอย่างเดียว — รับได้ไหม หรือต้องให้ Zuri เพิ่ม scope
+   - 7b. ต้องส่ง `priority` ไหม (contract v1 ไม่มีฟิลด์นี้)
 8. **ลำดับ adapter ใน P4:** Jira, Trello หรือ Notion ตัวไหนก่อน และใช้ Jira Cloud หรือ Jira ที่ติดตั้งเอง (Data Center)
 
 ## 12. Acceptance criteria
@@ -276,22 +351,26 @@ P2
 - ไฟล์ `.csv` เปิดใน Excel แล้วภาษาไทยถูกต้อง; `.docx` มีตารางงานครบทุกงานที่ยืนยันแล้ว และไม่มีข้อเสนอที่ยังไม่ตรวจ
 
 P3
-- ส่งงานไป Zuri จำลอง (HTTPS server ใน test) ได้ request ตาม adapter ทุกฟิลด์ และไม่มีฟิลด์อื่น
-- เรียกโฮสต์หรือ endpoint นอกที่ adapter กำหนด → ถูกปฏิเสธก่อนออกจากเครื่อง
+- Request ที่ส่งไป Zuri จำลองผ่าน `zMeetingActionIntake` (contract fixture ที่คัดลอกจาก zuri.ai พร้อมระบุ commit ต้นทาง) ทุกกรณีทดสอบ
+- ไม่มี network ก่อนผู้ใช้กด "ตรวจกับ Zuri"; `commit` ไม่เกิดถ้าผู้ใช้ไม่กดยืนยันหลัง `dry-run`
+- `commit` ใช้ `intake` ที่ hash ตรงกับ `dry-run`; แก้งานระหว่างนั้น → ต้อง `dry-run` ใหม่
+- ส่งซ้ำด้วย key และเนื้อหาเดิม → Zuri ตอบ `replay: true` และ FUNG ไม่แสดงงานซ้ำ
+- ทุก error code ในตาราง §6.2 แสดงข้อความภาษาไทยที่ตรงความหมาย
+- ผู้รับผิดชอบที่ยังไม่ผูก → แสดง warning จาก Zuri ก่อนกดส่ง และงานยังสร้างได้โดยไม่มีผู้รับผิดชอบ
+- เรียกโฮสต์หรือ path นอกสอง endpoint ใน §6.2 → ถูกปฏิเสธก่อนออกจากเครื่อง
 - URL `http://` ถูกปฏิเสธ; certificate ผิด, หมดอายุ หรือ self-signed ถูกปฏิเสธ; redirect ไปโฮสต์อื่นถูกปฏิเสธ
-- Zuri ไม่ตอบภายใน timeout → แสดงข้อความภาษาไทย และส่งซ้ำด้วย `Idempotency-Key` เดิม ไม่เกิดงานซ้ำ
-- แก้งานหลังสร้าง preview แล้วกดส่ง → ถูกปฏิเสธด้วย preview mismatch
-- ส่งซ้ำด้วยงาน/revision เดิม → ไม่เกิด call ใหม่; Zuri ล้มกลางชุด → รายการที่สำเร็จคงสถานะสำเร็จ
-- ส่งสำเร็จแล้ว FUNG แสดง "ส่งเข้า Zuri แล้ว" พร้อมลิงก์งาน
+- Zuri ไม่ตอบภายใน timeout → แสดงข้อความภาษาไทย และส่งซ้ำด้วย key เดิมได้โดยไม่เกิดงานซ้ำ
+- Payload ไม่มี transcript, `quote` (เว้นแต่ผู้ใช้เลือก), path ในเครื่อง หรือ confidence
 - MCP connector เดิมยังปฏิเสธ capability เขียน (test `contract_rejects_unapproved_or_write_capabilities` ยังผ่านโดยไม่แก้)
 - ไม่มี listener ใหม่ที่รับ connection จากนอกเครื่อง; local API เดิมยังเป็น loopback only
-- ค้นใน log/audit/DB แล้วไม่พบ token หรือ payload ดิบ
+- ค้นใน log/audit/DB แล้วไม่พบ API key หรือ payload ดิบ
+- UAT กับ Zuri จริงบนโดเมนคงที่ก่อนเปิด flag
 
 P4 (ต่อ adapter)
 - ส่งงานไประบบจำลองของ Jira / Trello / Notion ได้ request ตรงตาม API ของระบบนั้น
 - ส่งไปแล้วไม่รู้ผล → สถานะ `unknown` ไม่ส่งซ้ำอัตโนมัติ
 - rate limit จากปลายทาง → หยุดชุดที่เหลือ แสดงข้อความ และส่งต่อได้ภายหลังโดยไม่ซ้ำ
-- ทุกข้อของ P3 ที่ไม่เกี่ยวกับ `Idempotency-Key` ผ่าน
+- ทุกข้อของ P3 ที่ไม่เฉพาะกับ contract ของ Zuri ผ่าน
 - UAT กับบัญชีจริงของระบบนั้นก่อนเปิด adapter
 
 ทุก phase
@@ -309,6 +388,7 @@ P4 (ต่อ adapter)
 | 0.1.4b | Recorded owner answer to 3a: Zuri can expose an HTTPS MCP server with `tasks.create`. |
 | 0.1.5b | Zuri is on the internet: require a public-CA certificate, no proxy or cross-host redirects, a per-call timeout and a revocable task-only token; egress register marks it as internet egress. |
 | 0.2.0b | Zuri is treated like Jira, Trello and Notion: FUNG calls each system's API through a fixed-host, create-only adapter on one dispatch path. MCP `tasks.create` is dropped and MCP connectors stay read-only. Adds unknown-outcome handling for APIs without idempotency keys, Q7 (Zuri API) and Q8 (P4 order). |
+| 0.3.0b | The Zuri adapter now uses Zuri's existing `meeting-action-intake.v1` contract: dry-run then commit, a tenant API key, body-level idempotency, one all-or-nothing batch per meeting, Zuri's error codes and identity binding. Hosting notes cover self-host with ngrok (current), a VPS and Vercel. Answers Q4 for Zuri and Q7; adds 7a and 7b. |
 
 ## CHANGELOG
 
@@ -320,4 +400,5 @@ P4 (ต่อ adapter)
 | 0.1.3b | 2026-11-28 | draft | Owner answered Q3: Zuri is on another machine and FUNG sends out. P3 redesigned as an outbound push; new sub-questions 3a and 3b. | 5b7dd1b | Claude |
 | 0.1.4b | 2026-11-29 | draft | Owner answered 3a: Zuri can expose an MCP server with `tasks.create`. 3b, Q4 and Q5 still open. | 64c0de6 | Claude |
 | 0.1.5b | 2026-11-29 | draft | Owner answered 3b: Zuri is on the internet. Q4 and Q5 still open. | cd5aab2 | Claude |
-| 0.2.0b | 2026-11-29 | draft | Owner chose direct API adapters (Zuri like Jira/Trello/Notion) instead of MCP writes. Q4, Q5, Q7 and Q8 open. | pending | Claude |
+| 0.2.0b | 2026-11-29 | draft | Owner chose direct API adapters (Zuri like Jira/Trello/Notion) instead of MCP writes. Q4, Q5, Q7 and Q8 open. | df25573 | Claude |
+| 0.3.0b | 2026-11-29 | draft | Aligned the Zuri adapter to Zuri's existing meeting-action-intake.v1 contract. Q5, 7a, 7b and Q8 open. | pending | Claude |

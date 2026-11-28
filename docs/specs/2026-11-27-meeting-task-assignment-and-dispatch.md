@@ -1,8 +1,8 @@
 ---
-version: "0.3.4b"
+version: "0.4.0"
 created_at: "2026-11-27"
 last_update: "2026-11-29"
-status: "draft"
+status: "beta"
 superseded_by: null
 attributes:
   domain: "local-first-audio-ai"
@@ -23,7 +23,7 @@ attributes:
 | Parent feature designs | [`2026-08-11-live-meeting-external-retrieval-design.md`](2026-08-11-live-meeting-external-retrieval-design.md) (connector trust layer, preview hash, audit) · [`../plans/2026-09-30-meeting-task-manager-local-adapter.md`](../plans/2026-09-30-meeting-task-manager-local-adapter.md) (local API เดิมสำหรับ Mission Control; spec นี้ไม่ขยาย) |
 | Amends | Non-goal "External writes" และ "vendor-specific connectors" ของ parent retrieval design — ดู §6.3 |
 | Egress | ต้องเพิ่มรายการใน `docs/appendices/E-egress-register.md` ก่อน release (§9) |
-| Approval state | Draft — ตอบ open questions §11 ครบแล้ว (ข้อ 8 เลื่อนไปก่อนเริ่ม P4) รอเจ้าของอนุมัติ spec |
+| Approval state | Approved by owner on 2026-11-29. Open question §11 ข้อ 8 เลื่อนไปตัดสินก่อนเริ่ม P4; implementation เริ่ม P1 ได้ |
 
 ## 2. ปัญหา
 
@@ -309,7 +309,7 @@ P4 เพิ่ม adapter ของ Jira, Trello และ Notion โดยไ�
 ### In scope
 
 - P1–P4 ตาม §4–§7, ตารางใหม่สองตาราง, egress register และ traceability (`docs/appendices/D-traceability.md`)
-- Requirement IDs ที่เสนอ (ยืนยันเลขตอนอนุมัติ):
+- Requirement IDs (ยืนยันเลข 2026-11-29 ว่ายังไม่ถูกใช้บน main; ลงทะเบียนใน `docs/requirements/REGISTRY.md` และ traceability ใน change แรกของ implementation):
   FR-118 ตรวจ/ยืนยัน/ปฏิเสธข้อเสนอ AI · FR-119 มอบหมายผู้รับผิดชอบและกำหนดส่ง ·
   FR-120 ส่งออกไฟล์งาน + Minute of Note `.md` · FR-121 กลไกส่งงานแบบ preview + อนุมัติ และ adapter Zuri ·
   FR-122 adapter Jira, Trello, Notion · FR-123 สถานะการส่งต่องานและกันส่งซ้ำ
@@ -326,7 +326,7 @@ P4 เพิ่ม adapter ของ Jira, Trello และ Notion โดยไ�
 - การแก้ contract หรือ API ฝั่ง Zuri (repo zuri.ai เป็นเจ้าของ; FUNG ใช้ `meeting-action-intake.v1` ตามที่มี)
 - เปิด local API ของ FUNG ให้เครื่องอื่นเข้าถึง
 
-## 11. Open questions (ต้องตอบก่อนอนุมัติ)
+## 11. Open questions
 
 1. ~~**ปลายทางแรกคืออะไร**~~ **ตอบแล้ว 2026-11-28:** "Suri" คือ Zuri Mission Control และเริ่มที่ Zuri ก่อน
    P4 คือ Jira, Trello และ Notion; ลำดับในข้อ 8
@@ -399,6 +399,7 @@ P4 (ต่อ adapter)
 | 0.3.2b | Priority is not sent to Zuri; it stays in FUNG and goes to P4 destinations that accept it. |
 | 0.3.3b | Minute of Note is exported as `.md` only; `.docx` dropped. |
 | 0.3.4b | Q8 (P4 adapter order) deferred until before P4; all other questions answered, spec ready for owner approval. |
+| 0.4.0 | Owner approved the spec; status beta; FR-118..FR-123 confirmed unused. |
 
 ## CHANGELOG
 
@@ -415,4 +416,5 @@ P4 (ต่อ adapter)
 | 0.3.1b | 2026-11-29 | draft | Owner accepted the tenant-wide Zuri API key for now (7a). Q5, 7b and Q8 open. | 012a99b | Claude |
 | 0.3.2b | 2026-11-29 | draft | Owner answered 7b: no priority for Zuri. Q5 and Q8 open. | e40e11b | Claude |
 | 0.3.3b | 2026-11-29 | draft | Owner answered Q5: `.md` is enough. Q8 open. | 5e14794 | Claude |
-| 0.3.4b | 2026-11-29 | draft | Owner deferred Q8 to before P4. Awaiting owner approval. | pending | Claude |
+| 0.3.4b | 2026-11-29 | draft | Owner deferred Q8 to before P4. Awaiting owner approval. | 804d16b | Claude |
+| 0.4.0 | 2026-11-29 | beta | Owner approved the spec; implementation may start with P1. | pending | Claude |

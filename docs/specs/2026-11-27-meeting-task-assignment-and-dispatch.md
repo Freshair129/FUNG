@@ -1,5 +1,5 @@
 ---
-version: "0.3.1b"
+version: "0.3.2b"
 created_at: "2026-11-27"
 last_update: "2026-11-29"
 status: "draft"
@@ -186,7 +186,7 @@ Zuri มี contract รับงานจาก FUNG อยู่แล้ว (
 | `actions[].evidence` | ค่าเริ่มต้น: `{ type: "TIMESTAMP", ref: <segment id>, startMs, endMs }` | ไม่มี `quote` เว้นแต่ผู้ใช้เลือกแนบ (ข้อจำกัดเดียวกับ §7.3) |
 
 - หนึ่งการส่ง = หนึ่งการประชุม, 1 ถึง 200 งาน (ขีดจำกัดของ contract)
-- `priority` ไม่มีใน contract v1 จึงไม่ส่ง (ถ้าต้องการ ต้องให้ Zuri เพิ่มใน contract ก่อน)
+- `priority` ไม่ส่งไป Zuri (contract v1 ไม่มีฟิลด์นี้ และเจ้าของยืนยันว่าไม่ต้องการ 2026-11-29)
 
 #### ลำดับการส่ง
 
@@ -341,7 +341,7 @@ P4 เพิ่ม adapter ของ Jira, Trello และ Notion โดยไ�
 7. ~~**Zuri API**~~ **ตอบแล้ว 2026-11-29:** ใช้ contract `meeting-action-intake.v1` ที่ Zuri มีอยู่ (§6.2)
    - ~~7a~~ **ตอบแล้ว 2026-11-29:** รับ API key ระดับ tenant ไปก่อน (ความเสี่ยงที่ยอมรับ ดู §6.2 "ตั้งค่าครั้งแรก")
      ขอ key ที่สร้างงานได้อย่างเดียวจาก Zuri ภายหลังเป็นงานแยก
-   - 7b. ต้องส่ง `priority` ไหม (contract v1 ไม่มีฟิลด์นี้)
+   - ~~7b~~ **ตอบแล้ว 2026-11-29:** ไม่ต้องส่ง `priority` ไป Zuri; ยังเก็บใน FUNG และส่งไปปลายทาง P4 ที่รับได้
 8. **ลำดับ adapter ใน P4:** Jira, Trello หรือ Notion ตัวไหนก่อน และใช้ Jira Cloud หรือ Jira ที่ติดตั้งเอง (Data Center)
 
 ## 12. Acceptance criteria
@@ -394,6 +394,7 @@ P4 (ต่อ adapter)
 | 0.2.0b | Zuri is treated like Jira, Trello and Notion: FUNG calls each system's API through a fixed-host, create-only adapter on one dispatch path. MCP `tasks.create` is dropped and MCP connectors stay read-only. Adds unknown-outcome handling for APIs without idempotency keys, Q7 (Zuri API) and Q8 (P4 order). |
 | 0.3.0b | The Zuri adapter now uses Zuri's existing `meeting-action-intake.v1` contract: dry-run then commit, a tenant API key, body-level idempotency, one all-or-nothing batch per meeting, Zuri's error codes and identity binding. Hosting notes cover self-host with ngrok (current), a VPS and Vercel. Answers Q4 for Zuri and Q7; adds 7a and 7b. |
 | 0.3.1b | Accepted the tenant-wide Zuri API key for now as a recorded risk, with FUNG-side limits; a create-only key is a later Zuri change. |
+| 0.3.2b | Priority is not sent to Zuri; it stays in FUNG and goes to P4 destinations that accept it. |
 
 ## CHANGELOG
 
@@ -407,4 +408,5 @@ P4 (ต่อ adapter)
 | 0.1.5b | 2026-11-29 | draft | Owner answered 3b: Zuri is on the internet. Q4 and Q5 still open. | cd5aab2 | Claude |
 | 0.2.0b | 2026-11-29 | draft | Owner chose direct API adapters (Zuri like Jira/Trello/Notion) instead of MCP writes. Q4, Q5, Q7 and Q8 open. | df25573 | Claude |
 | 0.3.0b | 2026-11-29 | draft | Aligned the Zuri adapter to Zuri's existing meeting-action-intake.v1 contract. Q5, 7a, 7b and Q8 open. | e2a7a61 | Claude |
-| 0.3.1b | 2026-11-29 | draft | Owner accepted the tenant-wide Zuri API key for now (7a). Q5, 7b and Q8 open. | pending | Claude |
+| 0.3.1b | 2026-11-29 | draft | Owner accepted the tenant-wide Zuri API key for now (7a). Q5, 7b and Q8 open. | 012a99b | Claude |
+| 0.3.2b | 2026-11-29 | draft | Owner answered 7b: no priority for Zuri. Q5 and Q8 open. | pending | Claude |

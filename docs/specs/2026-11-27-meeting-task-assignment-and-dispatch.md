@@ -1,7 +1,7 @@
 ---
-version: "0.1.3b"
+version: "0.1.4b"
 created_at: "2026-11-27"
-last_update: "2026-11-28"
+last_update: "2026-11-29"
 status: "draft"
 superseded_by: null
 attributes:
@@ -228,7 +228,7 @@ connector ที่ต้องการฟิลด์เพิ่ม (เช�
 2. ~~**รายชื่อผู้รับผิดชอบ**~~ **ตอบแล้ว 2026-11-28:** ใช้ชื่อในโปรเจกต์เท่านั้น (speaker ที่ยืนยันแล้วและชื่อที่เคยใช้)
    ไม่ดึงรายชื่อจาก Zuri หรือระบบปลายทาง และไม่เพิ่ม `directory.users.read`
 3. ~~**Zuri ดึงหรือ FUNG ส่ง**~~ **ตอบแล้ว 2026-11-28:** Zuri อยู่อีกเครื่อง และให้ FUNG เป็นฝ่ายส่งออก (§6)
-   - 3a. Zuri มีหรือจะเพิ่ม MCP server แบบ HTTPS ที่ประกาศ `tasks.create` ได้ไหม ถ้าไม่ได้ ต้องเลือกทางอื่นก่อนเริ่ม P3
+   - ~~3a~~ **ตอบแล้ว 2026-11-29:** Zuri เพิ่ม MCP server แบบ HTTPS ที่ประกาศ `tasks.create` ได้ (งานฝั่ง Zuri นอก repo นี้)
    - 3b. Zuri อยู่ในวงแลนเดียวกัน หรือบน internet (มีผลต่อ certificate และ egress register)
 4. **ส่งหลายรายการด้วยการอนุมัติครั้งเดียว:** parent design บังคับอนุมัติต่อ call; §7.2 เสนอให้หนึ่ง preview ครอบชุด
    (≤ 20 รายการ, hash ผูกทั้งชุด) — รับได้หรือต้องอนุมัติทีละรายการ
@@ -271,6 +271,7 @@ P4
 | 0.1.1b | Recorded owner answers: "Suri" is Zuri and Zuri comes first; phase order is now P1 → P3 → P2 → P4, and P4 waits for a PM/ERP choice. |
 | 0.1.2b | Recorded owner answer: assignees come from project names only; no remote user directory. |
 | 0.1.3b | Zuri runs on another machine, so P3 is now an outbound `tasks.create` push to a Zuri MCP server over HTTPS. The loopback pull feed is dropped, and P4 reuses the same mechanism. |
+| 0.1.4b | Recorded owner answer to 3a: Zuri can expose an HTTPS MCP server with `tasks.create`. |
 
 ## CHANGELOG
 
@@ -279,4 +280,5 @@ P4
 | 0.1.0b | 2026-11-27 | draft | Proposed task review/assignment and three dispatch paths after the user found no assign/send step in the current build; awaiting owner approval. | d1a1c26 | Claude |
 | 0.1.1b | 2026-11-28 | draft | Owner answered Q1 and Q6: Zuri first, phases P1 → P3 → P2 → P4. Q2–Q5 still open. | 568539c | Claude |
 | 0.1.2b | 2026-11-28 | draft | Owner answered Q2: assignees from project names only. Q3–Q5 still open. | ae765c3 | Claude |
-| 0.1.3b | 2026-11-28 | draft | Owner answered Q3: Zuri is on another machine and FUNG sends out. P3 redesigned as an outbound push; new sub-questions 3a and 3b. | pending | Claude |
+| 0.1.3b | 2026-11-28 | draft | Owner answered Q3: Zuri is on another machine and FUNG sends out. P3 redesigned as an outbound push; new sub-questions 3a and 3b. | 5b7dd1b | Claude |
+| 0.1.4b | 2026-11-29 | draft | Owner answered 3a: Zuri can expose an MCP server with `tasks.create`. 3b, Q4 and Q5 still open. | pending | Claude |

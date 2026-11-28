@@ -1,5 +1,5 @@
 ---
-version: "0.3.3b"
+version: "0.3.4b"
 created_at: "2026-11-27"
 last_update: "2026-11-29"
 status: "draft"
@@ -23,7 +23,7 @@ attributes:
 | Parent feature designs | [`2026-08-11-live-meeting-external-retrieval-design.md`](2026-08-11-live-meeting-external-retrieval-design.md) (connector trust layer, preview hash, audit) · [`../plans/2026-09-30-meeting-task-manager-local-adapter.md`](../plans/2026-09-30-meeting-task-manager-local-adapter.md) (local API เดิมสำหรับ Mission Control; spec นี้ไม่ขยาย) |
 | Amends | Non-goal "External writes" และ "vendor-specific connectors" ของ parent retrieval design — ดู §6.3 |
 | Egress | ต้องเพิ่มรายการใน `docs/appendices/E-egress-register.md` ก่อน release (§9) |
-| Approval state | Draft — รอเจ้าของอนุมัติ spec และตอบ open questions §11 |
+| Approval state | Draft — ตอบ open questions §11 ครบแล้ว (ข้อ 8 เลื่อนไปก่อนเริ่ม P4) รอเจ้าของอนุมัติ spec |
 
 ## 2. ปัญหา
 
@@ -343,7 +343,8 @@ P4 เพิ่ม adapter ของ Jira, Trello และ Notion โดยไ�
    - ~~7a~~ **ตอบแล้ว 2026-11-29:** รับ API key ระดับ tenant ไปก่อน (ความเสี่ยงที่ยอมรับ ดู §6.2 "ตั้งค่าครั้งแรก")
      ขอ key ที่สร้างงานได้อย่างเดียวจาก Zuri ภายหลังเป็นงานแยก
    - ~~7b~~ **ตอบแล้ว 2026-11-29:** ไม่ต้องส่ง `priority` ไป Zuri; ยังเก็บใน FUNG และส่งไปปลายทาง P4 ที่รับได้
-8. **ลำดับ adapter ใน P4:** Jira, Trello หรือ Notion ตัวไหนก่อน และใช้ Jira Cloud หรือ Jira ที่ติดตั้งเอง (Data Center)
+8. **ลำดับ adapter ใน P4 — เลื่อน (ตกลง 2026-11-29):** เลือก Jira, Trello หรือ Notion และแบบ Jira (Cloud หรือ Data Center)
+   ก่อนเริ่ม P4; ไม่ขวางการอนุมัติและการทำ P1 → P3 → P2
 
 ## 12. Acceptance criteria
 
@@ -397,6 +398,7 @@ P4 (ต่อ adapter)
 | 0.3.1b | Accepted the tenant-wide Zuri API key for now as a recorded risk, with FUNG-side limits; a create-only key is a later Zuri change. |
 | 0.3.2b | Priority is not sent to Zuri; it stays in FUNG and goes to P4 destinations that accept it. |
 | 0.3.3b | Minute of Note is exported as `.md` only; `.docx` dropped. |
+| 0.3.4b | Q8 (P4 adapter order) deferred until before P4; all other questions answered, spec ready for owner approval. |
 
 ## CHANGELOG
 
@@ -412,4 +414,5 @@ P4 (ต่อ adapter)
 | 0.3.0b | 2026-11-29 | draft | Aligned the Zuri adapter to Zuri's existing meeting-action-intake.v1 contract. Q5, 7a, 7b and Q8 open. | e2a7a61 | Claude |
 | 0.3.1b | 2026-11-29 | draft | Owner accepted the tenant-wide Zuri API key for now (7a). Q5, 7b and Q8 open. | 012a99b | Claude |
 | 0.3.2b | 2026-11-29 | draft | Owner answered 7b: no priority for Zuri. Q5 and Q8 open. | e40e11b | Claude |
-| 0.3.3b | 2026-11-29 | draft | Owner answered Q5: `.md` is enough. Q8 open. | pending | Claude |
+| 0.3.3b | 2026-11-29 | draft | Owner answered Q5: `.md` is enough. Q8 open. | 5e14794 | Claude |
+| 0.3.4b | 2026-11-29 | draft | Owner deferred Q8 to before P4. Awaiting owner approval. | pending | Claude |

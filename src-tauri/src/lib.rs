@@ -85,6 +85,7 @@ mod product_mcp;
 mod product_mcp_transport;
 mod task_dispatch;
 mod task_export;
+mod task_trackers;
 #[rustfmt::skip]
 mod native_auth;
 mod native_recorder;
@@ -1111,6 +1112,9 @@ pub(crate) struct AppState {
     pub(crate) external_meeting_tools_enabled: bool,
     /// `FUNG_TASK_DISPATCH=1` turns on sending tasks to Zuri (FR-121).
     pub(crate) task_dispatch_enabled: bool,
+    /// Trackers turned on one at a time (FR-122): `FUNG_TASK_DISPATCH_TRELLO=1`,
+    /// `FUNG_TASK_DISPATCH_NOTION=1`. Each also needs `FUNG_TASK_DISPATCH=1`.
+    pub(crate) task_trackers: Vec<&'static str>,
     pub(crate) product_mcp: Mutex<product_mcp::Runtime>,
     pub(crate) product_mcp_workspace_id: String,
     pub(crate) product_mcp_operations: Arc<Mutex<()>>,
@@ -1783,6 +1787,7 @@ fn app_state(app: &tauri::App) -> AppResult<AppState> {
             Ok("1")
         ),
         task_dispatch_enabled: matches!(env::var("FUNG_TASK_DISPATCH").as_deref(), Ok("1")),
+        task_trackers: enabled_task_trackers(),
         product_mcp: Mutex::new(product_mcp::Runtime::default()),
         product_mcp_workspace_id,
         product_mcp_operations: Arc::new(Mutex::new(())),
@@ -2332,6 +2337,30 @@ async fn export_meeting_tasks(
     .map_err(AppError::InvalidInput)
 }
 
+fn enabled_task_trackers() -> Vec<&'static str> {
+    if !matches!(env::var("FUNG_TASK_DISPATCH").as_deref(), Ok("1")) {
+        return vec![];
+    }
+    [
+        ("FUNG_TASK_DISPATCH_TRELLO", "trello"),
+        ("FUNG_TASK_DISPATCH_NOTION", "notion"),
+    ]
+    .into_iter()
+    .filter(|(flag, _)| matches!(env::var(flag).as_deref(), Ok("1")))
+    .map(|(_, kind)| kind)
+    .collect()
+}
+
+fn require_tracker(state: &AppState, kind: &str) -> AppResult<task_trackers::TrackerKind> {
+    require_task_dispatch(state)?;
+    let parsed = task_trackers::TrackerKind::parse(kind).map_err(AppError::InvalidInput)?;
+    if state.task_trackers.contains(&parsed.code()) {
+        Ok(parsed)
+    } else {
+        Err(AppError::InvalidInput("tracker_disabled".into()))
+    }
+}
+
 fn require_task_dispatch(state: &AppState) -> AppResult<()> {
     if state.task_dispatch_enabled {
         Ok(())
@@ -2474,6 +2503,174 @@ async fn task_dispatch_commit(
     .await
     .map_err(|_| AppError::InvalidInput("task_dispatch_interrupted".into()))?
     .map_err(AppError::InvalidInput)
+}
+
+/// The trackers turned on in this build (FR-122).
+#[tauri::command]
+fn task_dispatch_trackers(state: State<'_, AppState>) -> Vec<String> {
+    if !state.task_dispatch_enabled {
+        return vec![];
+    }
+    state
+        .task_trackers
+        .iter()
+        .map(|kind| kind.to_string())
+        .collect()
+}
+
+/// @req FR-122
+#[tauri::command]
+fn get_tracker_destination(
+    project_id: String,
+    kind: String,
+    state: State<'_, AppState>,
+) -> AppResult<Option<task_trackers::TrackerDestination>> {
+    let kind = require_tracker(&state, &kind)?;
+    task_trackers::get_destination(
+        &state.genesis,
+        &task_dispatch::KeyringCredentials,
+        &project_id,
+        kind,
+    )
+    .map_err(AppError::InvalidInput)
+}
+
+/// @req FR-122
+#[tauri::command]
+fn save_tracker_destination(
+    project_id: String,
+    kind: String,
+    input: task_trackers::TrackerDestinationInput,
+    state: State<'_, AppState>,
+) -> AppResult<task_trackers::TrackerDestination> {
+    let kind = require_tracker(&state, &kind)?;
+    task_trackers::save_destination(
+        &state.genesis,
+        &task_dispatch::KeyringCredentials,
+        &project_id,
+        kind,
+        input,
+        &now(),
+    )
+    .map_err(AppError::InvalidInput)
+}
+
+/// @req FR-122
+#[tauri::command]
+fn delete_tracker_destination(
+    project_id: String,
+    kind: String,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    let kind = require_tracker(&state, &kind)?;
+    task_trackers::delete_destination(
+        &state.genesis,
+        &task_dispatch::KeyringCredentials,
+        &project_id,
+        kind,
+        &now(),
+    )
+    .map_err(AppError::InvalidInput)
+}
+
+/// "ทดสอบการเชื่อมต่อ": the tracker's one read endpoint. Runs off the UI thread.
+/// @req FR-122
+#[tauri::command]
+async fn tracker_destination_options(
+    project_id: String,
+    kind: String,
+    state: State<'_, AppState>,
+) -> AppResult<task_trackers::TrackerOptions> {
+    let kind = require_tracker(&state, &kind)?;
+    let storage = state.genesis.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        task_trackers::fetch_options(
+            &storage,
+            &task_dispatch::KeyringCredentials,
+            &task_trackers::HttpsTrackerTransport,
+            &project_id,
+            kind,
+            &now(),
+        )
+    })
+    .await
+    .map_err(|_| AppError::InvalidInput("task_dispatch_interrupted".into()))?
+    .map_err(AppError::InvalidInput)
+}
+
+/// The local preview of the cards or pages. No network.
+/// @req FR-122
+#[tauri::command]
+fn tracker_dispatch_preview(
+    project_id: String,
+    recording_id: String,
+    kind: String,
+    retry_task_ids: Vec<String>,
+    state: State<'_, AppState>,
+) -> AppResult<task_trackers::TrackerPreview> {
+    let kind = require_tracker(&state, &kind)?;
+    task_trackers::build_preview(
+        &state.genesis,
+        &task_dispatch::KeyringCredentials,
+        &project_id,
+        &recording_id,
+        kind,
+        &retry_task_ids,
+    )
+    .map_err(AppError::InvalidInput)
+}
+
+/// Sends the approved preview, one task at a time.
+/// @req FR-122, FR-123
+#[tauri::command]
+async fn tracker_dispatch_send(
+    project_id: String,
+    recording_id: String,
+    kind: String,
+    preview_hash: String,
+    retry_task_ids: Vec<String>,
+    state: State<'_, AppState>,
+) -> AppResult<task_trackers::TrackerSendOutcome> {
+    let kind = require_tracker(&state, &kind)?;
+    let storage = state.genesis.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        task_trackers::send(
+            &storage,
+            &task_dispatch::KeyringCredentials,
+            &task_trackers::HttpsTrackerTransport,
+            &project_id,
+            &recording_id,
+            kind,
+            &preview_hash,
+            &retry_task_ids,
+            &now(),
+        )
+    })
+    .await
+    .map_err(|_| AppError::InvalidInput("task_dispatch_interrupted".into()))?
+    .map_err(AppError::InvalidInput)
+}
+
+/// Opens a sent card or page in the browser. The link comes from the stored
+/// send record and must point back into the tracker.
+/// @req FR-122
+#[tauri::command]
+fn open_tracker_task(
+    project_id: String,
+    recording_id: String,
+    task_id: String,
+    kind: String,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let kind = require_tracker(&state, &kind)?;
+    let url =
+        task_trackers::external_url(&state.genesis, &project_id, &recording_id, &task_id, kind)
+            .map_err(AppError::InvalidInput)?;
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|_| AppError::InvalidInput("open_failed".into()))
 }
 
 /// Queues a job and returns the row that will run.
@@ -7659,6 +7856,14 @@ pub fn run() {
             task_dispatch_status,
             task_dispatch_dry_run,
             task_dispatch_commit,
+            task_dispatch_trackers,
+            get_tracker_destination,
+            save_tracker_destination,
+            delete_tracker_destination,
+            tracker_destination_options,
+            tracker_dispatch_preview,
+            tracker_dispatch_send,
+            open_tracker_task,
             create_job,
             cancel_job,
             runnable_job_types,

@@ -5,6 +5,8 @@
 // Shapes and Thai copy for sending confirmed tasks to Zuri. All network calls
 // happen in Rust (`task_dispatch.rs`); the webview only reads results.
 
+import { trackerStatusLabel } from "./taskTrackers.ts";
+
 export type TaskDestination = {
   id: string;
   projectId: string;
@@ -53,9 +55,12 @@ export type DispatchPreview = {
 
 export type TaskDispatchStatus = {
   taskId: string;
+  /** `zuri`, `trello` or `notion`: one status per task and destination kind. */
+  targetKind: string;
   taskRevision: number;
-  status: "checked" | "sent" | "failed";
+  status: "checked" | "sent" | "failed" | "sending" | "unknown";
   externalRef: string | null;
+  externalUrl: string | null;
   errorCode: string | null;
   finishedAt: string | null;
 };
@@ -156,6 +161,7 @@ export function dispatchErrorMessage(error: unknown): string {
 
 export function dispatchStatusLabel(status: TaskDispatchStatus | undefined): string | null {
   if (!status) return null;
+  if (status.targetKind && status.targetKind !== "zuri") return trackerStatusLabel(status);
   if (status.status === "sent") return "ส่งเข้า Zuri แล้ว";
   if (status.status === "failed") return `ส่งไม่สำเร็จ · ${MESSAGES[status.errorCode ?? ""] ?? "ลองใหม่"}`;
   return "ตรวจกับ Zuri แล้ว รอส่ง";

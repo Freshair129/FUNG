@@ -1,5 +1,5 @@
 ---
-version: "0.3.2b"
+version: "0.3.3b"
 created_at: "2026-08-11T10:37:54+07:00,Agent: ATHER"
 last_update: "2026-11-29,Agent: Claude"
 status: "candidate"
@@ -115,6 +115,7 @@ When the network or connector is unavailable, FUNG explains the failure without 
 | FR-119 | A confirmed task shall carry an assignee chosen from names in the project or typed freely, an optional due date and a priority; edits shall be revisioned and audited, and a stale edit shall be refused. | Must | Same implementation as FR-118; revision guard and audit events covered by Rust tests. Installed-build UAT remains open. |
 | FR-120 | A person shall export a recording's confirmed tasks to a file they choose: a CSV that Excel opens with correct Thai text, or a Minute of Note `.md` with the meeting header, AI recap, decisions and the confirmed-task table. Unreviewed AI proposals and cancelled tasks shall not appear in either file, and export uses no network. | Must | `task_export.rs` (render, native save dialog, `export_artifacts` row and hash-only audit), `export_meeting_tasks` command, export buttons in `MeetingTasksPanel`; Rust tests and `npm run test:task-export`. Opening the CSV in Excel on an installed build remains open. |
 | FR-121 | FUNG shall send confirmed tasks to Zuri Mission Control through Zuri's `meeting-action-intake.v1` API. The person first sees a local preview of every field that leaves the machine, then a Zuri dry-run, and the commit is sent only after their confirmation. The request goes only to the registered https host. | Must | `task_dispatch.rs` (`HttpsTransport`, dry-run/commit), schema v19, `TaskDispatchSection`, behind `FUNG_TASK_DISPATCH=1` + `VITE_FUNG_TASK_DISPATCH=1`; Rust tests with a fake Zuri and `npm run test:task-dispatch`. No real-Zuri or installed-build UAT yet. |
+| FR-122 | FUNG shall send confirmed tasks to Trello (one card per task) and Notion (one database page per task) through each system's create API, after a local preview of every field and one approval of at most 20 tasks. Requests go only to `api.trello.com` / `api.notion.com` and their fixed endpoints; credentials stay in the OS keyring. A send whose outcome is unknown is not repeated until the person checks the destination and asks again. | Must | `task_trackers.rs` (`HttpsTrackerTransport`, endpoint allowlist, options/preview/send), `TrackerDispatchSection`, behind `FUNG_TASK_DISPATCH=1` plus `FUNG_TASK_DISPATCH_TRELLO=1` / `FUNG_TASK_DISPATCH_NOTION=1`; Rust tests with a fake tracker and `npm run test:task-trackers`. No real-account or installed-build UAT yet. Jira is not built. |
 | FR-123 | Each task shall show its send state (checked, sent, failed with reason). Sending the same tasks again shall not create duplicates in the destination. | Must | `meeting_task_dispatches` rows, `trace.idempotencyKey` derived from task revisions, Zuri `replay` handling; Rust tests cover timeout-then-replay and stale previews. Real-Zuri UAT open. |
 
 ## Non-Functional Requirements
@@ -172,12 +173,14 @@ When the network or connector is unavailable, FUNG explains the failure without 
 | FR-116 | External retrieval security design | Current working tree: default-off operator list/register/disconnect/revoke lifecycle with non-secret connector summaries and credential-reference state. | Detailed health diagnostics, visual/keyboard, real-connector, and device UAT remain open. |
 | FR-118–FR-119 | `docs/specs/2026-11-27-meeting-task-assignment-and-dispatch.md` §4 | `meeting_tasks.rs`, `genesis_adapter.rs` schema v18, `lib.rs` commands, `src/lib/meetingTasks.ts`, `MeetingTasksPanel.tsx` | Rust module tests and `tests/meetingTasks.test.mjs` exist; installed-build visual/keyboard UAT remains open. |
 | FR-120 | spec §5 | `task_export.rs`, `lib.rs` `export_meeting_tasks`, `src/lib/taskExport.ts`, `MeetingTasksPanel.tsx` | Rust module tests and `tests/taskExport.test.mjs` exist; Excel check on an installed build remains open. |
+| FR-122, FR-123 | spec §6.1, §7.2a, §9; egress register §1.12 | `task_trackers.rs`, `task_dispatch.rs` (per-kind status), `lib.rs` tracker commands, `src/lib/taskTrackers.ts`, `TrackerDispatchSection.tsx` | Rust module tests and `tests/taskTrackers.test.mjs` exist; UAT with real Trello and Notion accounts remains open. |
 | FR-121, FR-123 | spec §6.2, §7, §9; egress register §1.11 | `task_dispatch.rs`, `genesis_adapter.rs` schema v19, `lib.rs` commands, `src/lib/taskDispatch.ts`, `TaskDispatchSection.tsx` | Rust module tests and `tests/taskDispatch.test.mjs` exist; UAT against a real Zuri over HTTPS remains open. |
 
 ## Version Diff
 
 | Version | Change |
 |---|---|
+| 0.3.3b | Added FR-122 for sending confirmed tasks to Trello and Notion (P4). |
 | 0.3.2b | Added FR-120 for exporting confirmed tasks to `.csv` and a Minute of Note `.md` (P2). |
 | 0.3.1b | Added FR-121 and FR-123 for sending confirmed tasks to Zuri (P3). |
 | 0.3.0b | Added FR-118 and FR-119 for local review, confirmation and assignment of AI-proposed meeting tasks (P1 of the meeting task dispatch spec). |
@@ -191,6 +194,7 @@ When the network or connector is unavailable, FUNG explains the failure without 
 
 | Version | Date | Status | Summary | Commit Hash | Agent |
 |---|---|---|---|---|---|
+| 0.3.3b | 2026-11-29 | candidate | Added FR-122 (Trello and Notion dispatch) with code-level evidence; real-account UAT open. | pending | Claude |
 | 0.3.2b | 2026-11-29 | candidate | Added FR-120 (task file export) with code-level evidence; Excel check on an installed build open. | pending | Claude |
 | 0.3.1b | 2026-11-29 | candidate | Added FR-121 and FR-123 (Zuri dispatch) with code-level evidence; real-Zuri UAT open. | pending | Claude |
 | 0.3.0b | 2026-11-29 | candidate | Added FR-118 and FR-119 (meeting task review and assignment) with code-level evidence; installed-build UAT open. | pending | Claude |

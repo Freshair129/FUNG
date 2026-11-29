@@ -1,5 +1,5 @@
 ---
-version: "0.4.3"
+version: "0.5.0"
 created_at: "2026-11-27"
 last_update: "2026-11-29"
 status: "beta"
@@ -23,7 +23,7 @@ attributes:
 | Parent feature designs | [`2026-08-11-live-meeting-external-retrieval-design.md`](2026-08-11-live-meeting-external-retrieval-design.md) (connector trust layer, preview hash, audit) · [`../plans/2026-09-30-meeting-task-manager-local-adapter.md`](../plans/2026-09-30-meeting-task-manager-local-adapter.md) (local API เดิมสำหรับ Mission Control; spec นี้ไม่ขยาย) |
 | Amends | Non-goal "External writes" และ "vendor-specific connectors" ของ parent retrieval design — ดู §6.3 |
 | Egress | ต้องเพิ่มรายการใน `docs/appendices/E-egress-register.md` ก่อน release (§9) |
-| Approval state | Approved by owner on 2026-11-29. Open question §11 ข้อ 8 เลื่อนไปตัดสินก่อนเริ่ม P4; implementation เริ่ม P1 ได้ |
+| Approval state | Approved by owner on 2026-11-29. §11 ข้อ 8 ตอบแล้ว 2026-11-29: P4 ทำ Trello และ Notion; Jira เลื่อนออกไป |
 
 ## 2. ปัญหา
 
@@ -66,6 +66,7 @@ flowchart LR
 
 **ลำดับที่ตกลง (2026-11-28):** ผู้ใช้ยืนยันว่า "Suri" คือ Zuri และให้เริ่มที่ Zuri ก่อน ลำดับจึงเป็น P1 → P3 → P2 → P4
 P4 ยังอยู่ใน spec แต่ยังไม่มีระบบ PM/ERP ตัวแรก จึงเลื่อนไปจนกว่าจะเลือกระบบได้
+(ตอบ 2026-11-29, §11 ข้อ 8: P4 ทำ Trello และ Notion ก่อน; Jira ยังไม่ทำ)
 Zuri รันบนอีกเครื่อง และผู้ใช้เลือกให้ **FUNG เป็นฝ่ายส่งออก** (ตกลง 2026-11-28, §11 Q3)
 ผู้ใช้กำหนดให้ **มอง Zuri เป็นระบบปลายทางแบบเดียวกับ Jira, Trello และ Notion** และเรียก API ของระบบนั้นตรงๆ
 (ตกลง 2026-11-29) P3 จึงสร้างกลไกส่งงานกลาง (§7) พร้อม adapter ของ Zuri และ P4 เพิ่ม adapter ระบบอื่นบนกลไกเดียวกัน
@@ -286,6 +287,34 @@ P4 เพิ่ม adapter ของ Jira, Trello และ Notion โดยไ�
    และแสดงทีละรายการ ไม่ rollback รายการที่สำเร็จแล้ว
 6. ยกเว้น Zuri: ส่งทั้งชุดในคำขอเดียว และ Zuri บันทึกทั้งชุดหรือไม่บันทึกเลย (§6.2)
 
+### 7.2a สิ่งที่ตัดสินใจตอนทำ P4: Trello และ Notion (2026-11-29)
+
+- โค้ดอยู่ใน `task_trackers.rs` บนตาราง schema v19 เดิม ไม่มี schema ใหม่:
+  `base_url` = origin คงที่ของระบบ, `workspace_code` = board / database id,
+  `project_code` = Trello list id / ชื่อ title property ของ Notion, `workstream_code` = date property ของ Notion
+- หนึ่งโปรเจกต์มีปลายทางได้ระบบละหนึ่งที่ (`trello:<project_id>`, `notion:<project_id>`)
+- Endpoint ต่อระบบ (นอกนี้ถูกปฏิเสธก่อนออกจากเครื่อง):
+
+  | ระบบ | ทดสอบ / เลือกที่ลงงาน | สร้างงาน | Auth |
+  | --- | --- | --- | --- |
+  | Trello | `GET /1/boards/{id}` (ชื่อบอร์ด + ลิสต์ที่เปิดอยู่) | `POST /1/cards` | header `Authorization: OAuth oauth_consumer_key, oauth_token` (API key + token) ไม่ใส่ใน URL |
+  | Notion | `GET /v1/databases/{id}` (title property + date properties) | `POST /v1/pages` | `Bearer` integration token, `Notion-Version: 2022-06-28` |
+
+- ตั้งค่า 2 ขั้น: ใส่ลิงก์บอร์ด/database + token แล้วบันทึก → กด "ทดสอบการเชื่อมต่อ" เพื่อเลือกลิสต์ (Trello)
+  หรือ date property (Notion; title property เลือกให้เองเพราะทุก database มีหนึ่งตัว) แล้วบันทึกที่ลงงาน
+- รับลิงก์ Notion ที่มี `?v=` ได้ โดยใช้ id จาก path ไม่ใช่ view id
+- Trello: ชื่อ = `title`, `due` = `due_date`; ผู้รับผิดชอบ ความสำคัญ ที่มา และรหัสอ้างอิงอยู่ใน `desc`.
+  Notion: ชื่อลง title property, กำหนดส่งลง date property ถ้าเลือกไว้; ที่เหลือเป็นเนื้อหาหน้า.
+  ทั้งสองระบบไม่ส่ง member/user id (§11 Q2)
+- ทุกการ์ด/หน้ามี "รหัสอ้างอิง FUNG" (`fung-` + 12 hex จาก idempotency key) ให้ค้นในระบบปลายทางเมื่อผลไม่แน่ใจ
+- สถานะ `unknown`: timeout หลังส่ง, อ่านคำตอบไม่ครบ หรือ HTTP 5xx; preview ถัดไปไม่รวมงานนี้จนผู้ใช้ติ๊ก
+  "ตรวจแล้วว่ายังไม่มี ส่งอีกครั้ง" — การส่งซ้ำเขียนทับแถว dispatch เดิม (id ผูกกับ task revision + ปลายทาง)
+- หยุดทั้งชุดเมื่อเจอ 401/403/404/429/redirect, เชื่อมต่อไม่ได้ หรือผลไม่แน่ใจ; 400/409 นับเป็นล้มเหลวเฉพาะงานนั้นแล้วส่งงานต่อไป.
+  งานที่ล้มเหลว (ไม่ใช่ `unknown`) กลับเข้า preview รอบถัดไปได้
+- เก็บลิงก์กลับ (`external_url`) เฉพาะที่ชี้ไป `trello.com`, `notion.so` หรือ `*.notion.site`; ปุ่ม "เปิดดู" เปิดผ่าน Rust
+- Flag แยกต่อระบบ: `FUNG_TASK_DISPATCH_TRELLO=1`, `FUNG_TASK_DISPATCH_NOTION=1` (ต้องมี `FUNG_TASK_DISPATCH=1` ด้วย)
+- สถานะการส่งแยกตาม (งาน, ระบบ): ส่งไป Trello แล้วยังส่งเข้า Zuri ได้
+
 ### 7.3 Payload มาตรฐาน
 
 | Field | ที่มา | หมายเหตุ |
@@ -368,8 +397,8 @@ P4 เพิ่ม adapter ของ Jira, Trello และ Notion โดยไ�
    - ~~7a~~ **ตอบแล้ว 2026-11-29:** รับ API key ระดับ tenant ไปก่อน (ความเสี่ยงที่ยอมรับ ดู §6.2 "ตั้งค่าครั้งแรก")
      ขอ key ที่สร้างงานได้อย่างเดียวจาก Zuri ภายหลังเป็นงานแยก
    - ~~7b~~ **ตอบแล้ว 2026-11-29:** ไม่ต้องส่ง `priority` ไป Zuri; ยังเก็บใน FUNG และส่งไปปลายทาง P4 ที่รับได้
-8. **ลำดับ adapter ใน P4 — เลื่อน (ตกลง 2026-11-29):** เลือก Jira, Trello หรือ Notion และแบบ Jira (Cloud หรือ Data Center)
-   ก่อนเริ่ม P4; ไม่ขวางการอนุมัติและการทำ P1 → P3 → P2
+8. ~~**ลำดับ adapter ใน P4**~~ **ตอบแล้ว 2026-11-29:** ทำ Trello และ Notion (§7.2a); Jira (Cloud หรือ Data Center)
+   ยังไม่ทำ และตัดสินภายหลังถ้าต้องการ
 
 ## 12. Acceptance criteria
 
@@ -428,6 +457,7 @@ P4 (ต่อ adapter)
 | 0.4.1 | P1 implementation detail: rejected proposals keep a `meeting_tasks` row (`rejected`) so a re-extraction cannot bring them back. |
 | 0.4.2 | Recorded P3 implementation choices for the Zuri adapter (per-project destination, generated source user id, derived assignee id, transcript revision hash, no resend after success). |
 | 0.4.3 | Recorded P2 implementation choices: Minute of Note sections, decisions from graph nodes, CSV formula guard, hash-only export audit. |
+| 0.5.0 | Q8 answered: P4 builds Trello and Notion (Jira deferred). Recorded P4 choices in §7.2a: endpoints, auth headers, two-step setup, field mapping, FUNG reference, unknown/resend rule, stop rules, per-tracker flags. |
 
 ## CHANGELOG
 
@@ -448,4 +478,5 @@ P4 (ต่อ adapter)
 | 0.4.0 | 2026-11-29 | beta | Owner approved the spec; implementation may start with P1. | 3e26669 | Claude |
 | 0.4.1 | 2026-11-29 | beta | Recorded the `rejected` task status found necessary during P1 implementation. | 6027d8f | Claude |
 | 0.4.2 | 2026-11-29 | beta | Recorded P3 implementation choices for the Zuri adapter. | d4921b7 | Claude |
-| 0.4.3 | 2026-11-29 | beta | Recorded P2 implementation choices for task file export. | pending | Claude |
+| 0.4.3 | 2026-11-29 | beta | Recorded P2 implementation choices for task file export. | 1b1316b | Claude |
+| 0.5.0 | 2026-11-29 | beta | Owner chose Trello and Notion for P4; recorded the adapter choices. | pending | Claude |

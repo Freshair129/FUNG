@@ -30,20 +30,20 @@ pub(crate) const KIND_ZURI: &str = "zuri";
 const CONTRACT: &str = "meeting-action-intake.v1";
 const DRY_RUN_PATH: &str = "/api/import/meeting-actions/dry-run";
 const COMMIT_PATH: &str = "/api/import/meeting-actions/commit";
-const KEYRING_SERVICE: &str = "FUNG";
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_RESPONSE_BYTES: usize = 1_000_000;
+pub(crate) const KEYRING_SERVICE: &str = "FUNG";
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const MAX_RESPONSE_BYTES: usize = 1_000_000;
 const MAX_ACTIONS: usize = 200;
 const MAX_EVIDENCE: usize = 30;
 const MAX_REPORTED_ERRORS: usize = 10;
 const MAX_REPORTED_TEXT: usize = 300;
 
 const STATUS_CHECKED: &str = "checked";
-const STATUS_SENT: &str = "sent";
-const STATUS_FAILED: &str = "failed";
+pub(crate) const STATUS_SENT: &str = "sent";
+pub(crate) const STATUS_FAILED: &str = "failed";
 
-const DESTINATION_COLUMNS: &[&str] = &[
+pub(crate) const DESTINATION_COLUMNS: &[&str] = &[
     "id",
     "project_id",
     "kind",
@@ -58,7 +58,7 @@ const DESTINATION_COLUMNS: &[&str] = &[
     "updated_at",
 ];
 
-const DISPATCH_COLUMNS: &[&str] = &[
+pub(crate) const DISPATCH_COLUMNS: &[&str] = &[
     "id",
     "project_id",
     "recording_id",
@@ -161,7 +161,7 @@ pub(crate) fn destination_id(project_id: &str) -> String {
     format!("{KIND_ZURI}:{project_id}")
 }
 
-fn credential_account(destination_id: &str) -> String {
+pub(crate) fn credential_account(destination_id: &str) -> String {
     format!("task-destinations/{destination_id}")
 }
 
@@ -214,7 +214,7 @@ fn validate_code(
     Ok(Some(trimmed.to_owned()))
 }
 
-fn validate_token(token: &str) -> Result<String, String> {
+pub(crate) fn validate_token(token: &str) -> Result<String, String> {
     let token = token.trim();
     if token.is_empty()
         || token.len() > 512
@@ -227,7 +227,7 @@ fn validate_token(token: &str) -> Result<String, String> {
     Ok(token.to_owned())
 }
 
-fn text(row: &Value, key: &str) -> Option<String> {
+pub(crate) fn text(row: &Value, key: &str) -> Option<String> {
     row.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
@@ -281,7 +281,12 @@ pub(crate) fn get_destination(
     Ok(destination_from_row(&row, has_token))
 }
 
-fn audit(project_id: &str, event_type: &str, payload: Value, at: &str) -> RelationalRowMutation {
+pub(crate) fn audit(
+    project_id: &str,
+    event_type: &str,
+    payload: Value,
+    at: &str,
+) -> RelationalRowMutation {
     ga::upsert(
         "audit_events",
         json!({
@@ -552,14 +557,17 @@ pub(crate) struct DispatchPreview {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TaskDispatchStatus {
     pub(crate) task_id: String,
+    /// `zuri`, `trello` or `notion`: one status per task and destination kind.
+    pub(crate) target_kind: String,
     pub(crate) task_revision: i64,
     pub(crate) status: String,
     pub(crate) external_ref: Option<String>,
+    pub(crate) external_url: Option<String>,
     pub(crate) error_code: Option<String>,
     pub(crate) finished_at: Option<String>,
 }
 
-fn dispatch_rows(
+pub(crate) fn dispatch_rows(
     storage: &Storage,
     project_id: &str,
     recording_id: &str,
@@ -582,29 +590,32 @@ fn dispatch_rows(
         .collect())
 }
 
-/// The latest send state per task for one recording.
+/// The latest send state per task and destination kind for one recording.
 pub(crate) fn dispatch_status(
     storage: &Storage,
     project_id: &str,
     recording_id: &str,
 ) -> Result<Vec<TaskDispatchStatus>, String> {
-    let mut latest: HashMap<String, (String, TaskDispatchStatus)> = HashMap::new();
+    let mut latest: HashMap<(String, String), (String, TaskDispatchStatus)> = HashMap::new();
     for row in dispatch_rows(storage, project_id, recording_id)? {
         let Some(task_id) = text(&row, "meeting_task_dispatches.task_id") else {
             continue;
         };
+        let target_kind = text(&row, "meeting_task_dispatches.target_kind").unwrap_or_default();
         let status = TaskDispatchStatus {
             task_id: task_id.clone(),
+            target_kind: target_kind.clone(),
             task_revision: row
                 .get("meeting_task_dispatches.task_revision")
                 .and_then(Value::as_i64)
                 .unwrap_or_default(),
             status: text(&row, "meeting_task_dispatches.status").unwrap_or_default(),
             external_ref: text(&row, "meeting_task_dispatches.external_ref"),
+            external_url: text(&row, "meeting_task_dispatches.external_url"),
             error_code: text(&row, "meeting_task_dispatches.error_code"),
             finished_at: text(&row, "meeting_task_dispatches.finished_at"),
         };
-        // A send that reached Zuri outranks any later check or failure.
+        // A send that reached the destination outranks any later check or failure.
         let rank = |s: &TaskDispatchStatus| if s.status == STATUS_SENT { 1 } else { 0 };
         let order = format!(
             "{}{}",
@@ -615,16 +626,17 @@ pub(crate) fn dispatch_status(
                 .or_else(|| text(&row, "meeting_task_dispatches.created_at"))
                 .unwrap_or_default()
         );
-        match latest.get(&task_id) {
+        let key = (task_id, target_kind);
+        match latest.get(&key) {
             Some((existing, _)) if existing >= &order => {}
             _ => {
-                latest.insert(task_id, (order, status));
+                latest.insert(key, (order, status));
             }
         }
     }
     let mut statuses: Vec<TaskDispatchStatus> =
         latest.into_values().map(|(_, status)| status).collect();
-    statuses.sort_by(|a, b| a.task_id.cmp(&b.task_id));
+    statuses.sort_by(|a, b| (&a.task_id, &a.target_kind).cmp(&(&b.task_id, &b.target_kind)));
     Ok(statuses)
 }
 
@@ -706,7 +718,7 @@ pub(crate) fn build_preview(
     let listing = meeting_tasks::list_for_recording(storage, project_id, recording_id)?;
     let sent: Vec<String> = dispatch_status(storage, project_id, recording_id)?
         .into_iter()
-        .filter(|status| status.status == STATUS_SENT)
+        .filter(|status| status.status == STATUS_SENT && status.target_kind == KIND_ZURI)
         .map(|status| status.task_id)
         .collect();
     let (pending, already_sent): (Vec<MeetingTask>, Vec<MeetingTask>) = listing
@@ -754,6 +766,18 @@ pub(crate) trait ZuriTransport {
 }
 
 pub(crate) struct HttpsTransport;
+
+/// The client every task destination uses: https only, no proxy, no redirects.
+pub(crate) fn pinned_client() -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT)
+        .build()
+        .map_err(|_| "client_unavailable".to_string())
+}
 
 impl ZuriTransport for HttpsTransport {
     fn post(&self, url: &str, token: &str, body: &Value) -> Result<HttpReply, String> {
@@ -825,7 +849,7 @@ pub(crate) fn error_code_for(reply: &HttpReply) -> String {
     code.to_owned()
 }
 
-fn short_text(value: &str) -> String {
+pub(crate) fn short_text(value: &str) -> String {
     let mut out: String = value
         .chars()
         .filter(|ch| !ch.is_control())

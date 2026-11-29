@@ -20,6 +20,15 @@ import {
   type MeetingTaskDraft,
   type RecordingMeetingTasks,
 } from "./lib/meetingTasks.ts";
+import {
+  destinationPayload,
+  type CommitOutcome,
+  type DispatchPreview,
+  type DryRunOutcome,
+  type TaskDestination,
+  type TaskDestinationForm,
+  type TaskDispatchStatus,
+} from "./lib/taskDispatch.ts";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import type {
@@ -359,6 +368,40 @@ export async function updateMeetingTask(projectId: string, taskId: string, expec
 
 export async function cancelMeetingTask(projectId: string, taskId: string, expectedRevision: number): Promise<MeetingTask> {
   return invoke<MeetingTask>("cancel_meeting_task", { projectId, taskId, expectedRevision });
+}
+
+// Sending tasks to Zuri (FR-121, FR-123). Rust makes every network call.
+export async function taskDispatchEnabled(): Promise<boolean> {
+  if (!canInvoke()) return false;
+  return invoke<boolean>("task_dispatch_enabled");
+}
+
+export async function getTaskDestination(projectId: string): Promise<TaskDestination | null> {
+  return invoke<TaskDestination | null>("get_task_destination", { projectId });
+}
+
+export async function saveTaskDestination(projectId: string, form: TaskDestinationForm): Promise<TaskDestination> {
+  return invoke<TaskDestination>("save_task_destination", { projectId, input: destinationPayload(form) });
+}
+
+export async function deleteTaskDestination(projectId: string): Promise<void> {
+  await invoke("delete_task_destination", { projectId });
+}
+
+export async function taskDispatchPreview(projectId: string, recordingId: string): Promise<DispatchPreview> {
+  return invoke<DispatchPreview>("task_dispatch_preview", { projectId, recordingId });
+}
+
+export async function taskDispatchStatus(projectId: string, recordingId: string): Promise<TaskDispatchStatus[]> {
+  return invoke<TaskDispatchStatus[]>("task_dispatch_status", { projectId, recordingId });
+}
+
+export async function taskDispatchDryRun(projectId: string, recordingId: string, previewHash: string): Promise<DryRunOutcome> {
+  return invoke<DryRunOutcome>("task_dispatch_dry_run", { projectId, recordingId, previewHash });
+}
+
+export async function taskDispatchCommit(projectId: string, recordingId: string, previewHash: string): Promise<CommitOutcome> {
+  return invoke<CommitOutcome>("task_dispatch_commit", { projectId, recordingId, previewHash });
 }
 
 export async function createProject(name: string): Promise<Project> {

@@ -83,6 +83,7 @@ mod meeting_tasks;
 mod mobile;
 mod product_mcp;
 mod product_mcp_transport;
+mod task_dispatch;
 #[rustfmt::skip]
 mod native_auth;
 mod native_recorder;
@@ -1107,6 +1108,8 @@ pub(crate) struct AppState {
     pub(crate) jobs: job_engine::JobEngine,
     pub(crate) external_mcp: external_mcp_commands::ExternalMcpRuntime,
     pub(crate) external_meeting_tools_enabled: bool,
+    /// `FUNG_TASK_DISPATCH=1` turns on sending tasks to Zuri (FR-121).
+    pub(crate) task_dispatch_enabled: bool,
     pub(crate) product_mcp: Mutex<product_mcp::Runtime>,
     pub(crate) product_mcp_workspace_id: String,
     pub(crate) product_mcp_operations: Arc<Mutex<()>>,
@@ -1778,6 +1781,7 @@ fn app_state(app: &tauri::App) -> AppResult<AppState> {
             env::var("FUNG_EXTERNAL_MEETING_TOOLS").as_deref(),
             Ok("1")
         ),
+        task_dispatch_enabled: matches!(env::var("FUNG_TASK_DISPATCH").as_deref(), Ok("1")),
         product_mcp: Mutex::new(product_mcp::Runtime::default()),
         product_mcp_workspace_id,
         product_mcp_operations: Arc::new(Mutex::new(())),
@@ -2254,6 +2258,150 @@ fn cancel_meeting_task(
         expected_revision,
         &now(),
     )
+    .map_err(AppError::InvalidInput)
+}
+
+fn require_task_dispatch(state: &AppState) -> AppResult<()> {
+    if state.task_dispatch_enabled {
+        Ok(())
+    } else {
+        Err(AppError::InvalidInput("task_dispatch_disabled".into()))
+    }
+}
+
+/// @req FR-121
+#[tauri::command]
+fn task_dispatch_enabled(state: State<'_, AppState>) -> bool {
+    state.task_dispatch_enabled
+}
+
+/// @req FR-121
+#[tauri::command]
+fn get_task_destination(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<Option<task_dispatch::TaskDestination>> {
+    require_task_dispatch(&state)?;
+    task_dispatch::get_destination(
+        &state.genesis,
+        &task_dispatch::KeyringCredentials,
+        &project_id,
+    )
+    .map_err(AppError::InvalidInput)
+}
+
+/// @req FR-121
+#[tauri::command]
+fn save_task_destination(
+    project_id: String,
+    input: task_dispatch::TaskDestinationInput,
+    state: State<'_, AppState>,
+) -> AppResult<task_dispatch::TaskDestination> {
+    require_task_dispatch(&state)?;
+    task_dispatch::save_destination(
+        &state.genesis,
+        &task_dispatch::KeyringCredentials,
+        &project_id,
+        input,
+        &now(),
+    )
+    .map_err(AppError::InvalidInput)
+}
+
+/// @req FR-121
+#[tauri::command]
+fn delete_task_destination(project_id: String, state: State<'_, AppState>) -> AppResult<()> {
+    require_task_dispatch(&state)?;
+    task_dispatch::delete_destination(
+        &state.genesis,
+        &task_dispatch::KeyringCredentials,
+        &project_id,
+        &now(),
+    )
+    .map_err(AppError::InvalidInput)
+}
+
+/// The local preview of what would be sent. No network.
+/// @req FR-121
+#[tauri::command]
+fn task_dispatch_preview(
+    project_id: String,
+    recording_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<task_dispatch::DispatchPreview> {
+    require_task_dispatch(&state)?;
+    task_dispatch::build_preview(
+        &state.genesis,
+        &task_dispatch::KeyringCredentials,
+        &project_id,
+        &recording_id,
+    )
+    .map_err(AppError::InvalidInput)
+}
+
+/// @req FR-123
+#[tauri::command]
+fn task_dispatch_status(
+    project_id: String,
+    recording_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<task_dispatch::TaskDispatchStatus>> {
+    require_task_dispatch(&state)?;
+    task_dispatch::dispatch_status(&state.genesis, &project_id, &recording_id)
+        .map_err(AppError::InvalidInput)
+}
+
+/// Sends the previewed tasks to Zuri's dry-run. Runs off the UI thread.
+/// @req FR-121
+#[tauri::command]
+async fn task_dispatch_dry_run(
+    project_id: String,
+    recording_id: String,
+    preview_hash: String,
+    state: State<'_, AppState>,
+) -> AppResult<task_dispatch::DryRunOutcome> {
+    require_task_dispatch(&state)?;
+    let storage = state.genesis.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        task_dispatch::dry_run(
+            &storage,
+            &task_dispatch::KeyringCredentials,
+            &task_dispatch::HttpsTransport,
+            &project_id,
+            &recording_id,
+            &preview_hash,
+            &now(),
+        )
+    })
+    .await
+    .map_err(|_| AppError::InvalidInput("task_dispatch_interrupted".into()))?
+    .map_err(AppError::InvalidInput)
+}
+
+/// Commits the tasks that passed dry-run with the same preview hash.
+/// @req FR-121, FR-123
+#[tauri::command]
+async fn task_dispatch_commit(
+    project_id: String,
+    recording_id: String,
+    preview_hash: String,
+    state: State<'_, AppState>,
+) -> AppResult<task_dispatch::CommitOutcome> {
+    require_task_dispatch(&state)?;
+    let storage = state.genesis.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        task_dispatch::commit(
+            &storage,
+            &task_dispatch::KeyringCredentials,
+            &task_dispatch::HttpsTransport,
+            &project_id,
+            &recording_id,
+            &preview_hash,
+            &now(),
+        )
+    })
+    .await
+    .map_err(|_| AppError::InvalidInput("task_dispatch_interrupted".into()))?
     .map_err(AppError::InvalidInput)
 }
 
@@ -7431,6 +7579,14 @@ pub fn run() {
             create_meeting_task,
             update_meeting_task,
             cancel_meeting_task,
+            task_dispatch_enabled,
+            get_task_destination,
+            save_task_destination,
+            delete_task_destination,
+            task_dispatch_preview,
+            task_dispatch_status,
+            task_dispatch_dry_run,
+            task_dispatch_commit,
             create_job,
             cancel_job,
             runnable_job_types,

@@ -837,7 +837,7 @@ mod tests {
 
     #[test]
     fn schema_v18_adds_meeting_tasks() {
-        let current = ga::schema();
+        let current = ga::schema_v18();
         assert_eq!(current.schema_version, 18);
         assert_eq!(current.previous_version, Some(17));
         let table = current

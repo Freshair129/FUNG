@@ -13,8 +13,12 @@ import {
   createMeetingTask,
   listRecordingMeetingTasks,
   rejectMeetingTaskProposal,
+  taskDispatchEnabled,
+  taskDispatchStatus,
   updateMeetingTask,
 } from "../../tauri.ts";
+import { dispatchStatusLabel, taskDispatchUiEnabled, type TaskDispatchStatus } from "../../lib/taskDispatch.ts";
+import { TaskDispatchSection } from "./TaskDispatchSection.tsx";
 import {
   PRIORITY_OPTIONS,
   draftFromProposal,
@@ -60,6 +64,8 @@ export function MeetingTasksPanel({ projectId, recordingId }: MeetingTasksPanelP
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string>("");
   const [confirmAllPending, setConfirmAllPending] = useState(false);
+  const [dispatchOn, setDispatchOn] = useState(false);
+  const [dispatchStatuses, setDispatchStatuses] = useState<Map<string, TaskDispatchStatus>>(new Map());
   const requestRef = useRef(0);
   const formId = useId();
   const suggestionsId = `${formId}-assignees`;
@@ -77,6 +83,26 @@ export function MeetingTasksPanel({ projectId, recordingId }: MeetingTasksPanelP
       }
     }
   }, [projectId, recordingId]);
+
+  // Sending to Zuri needs both the build flag and the native flag.
+  useEffect(() => {
+    if (!taskDispatchUiEnabled(import.meta.env as Record<string, unknown> | undefined)) return;
+    void taskDispatchEnabled().then(setDispatchOn).catch(() => setDispatchOn(false));
+  }, []);
+
+  const reloadDispatch = useCallback(async () => {
+    if (!dispatchOn || !projectId || !recordingId) return;
+    try {
+      const statuses = await taskDispatchStatus(projectId, recordingId);
+      setDispatchStatuses(new Map(statuses.map((status) => [status.taskId, status])));
+    } catch {
+      setDispatchStatuses(new Map());
+    }
+  }, [dispatchOn, projectId, recordingId]);
+
+  useEffect(() => {
+    void reloadDispatch();
+  }, [reloadDispatch]);
 
   useEffect(() => {
     setEditing(null);
@@ -264,6 +290,9 @@ export function MeetingTasksPanel({ projectId, recordingId }: MeetingTasksPanelP
                       {` · ${dueDateLabel(task.dueDate)} · ${priorityLabel(task.priority)}`}
                       {task.sourceNodeId ? ` · หลักฐาน ${task.evidenceSegmentIds.length.toLocaleString("th-TH")} ช่วงเสียง` : " · เพิ่มเอง"}
                     </span>
+                    {dispatchOn && dispatchStatuses.has(task.id) ? (
+                      <span className="meeting-tasks__sent">{dispatchStatusLabel(dispatchStatuses.get(task.id))}</span>
+                    ) : null}
                     {task.description ? <p>{task.description}</p> : null}
                   </div>
                   <div className="meeting-tasks__item-actions">
@@ -280,6 +309,15 @@ export function MeetingTasksPanel({ projectId, recordingId }: MeetingTasksPanelP
           );
         })}
       </ul>
+
+      {dispatchOn ? (
+        <TaskDispatchSection
+          projectId={projectId}
+          recordingId={recordingId}
+          confirmedCount={tasks.length}
+          onChanged={() => void reloadDispatch()}
+        />
+      ) : null}
     </section>
   );
 }

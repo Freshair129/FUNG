@@ -1,5 +1,5 @@
 ---
-version: "0.4.1"
+version: "0.4.2"
 created_at: "2026-11-27"
 last_update: "2026-11-29"
 status: "beta"
@@ -225,6 +225,18 @@ Zuri มี contract รับงานจาก FUNG อยู่แล้ว (
 3. ใน FUNG: เพิ่มปลายทาง Zuri ใส่ base URL และ API key แล้วเลือก workspace/project/workstream ต่อโปรเจกต์
 4. FUNG ทดสอบการเชื่อมต่อด้วย `dry-run` ของงานทดสอบหลังผู้ใช้กดเอง (ไม่บันทึกอะไรใน Zuri)
 
+#### รายละเอียดที่กำหนดตอนทำ P3 (2026-11-29)
+
+- หนึ่งโปรเจกต์ FUNG มีปลายทาง Zuri ได้หนึ่งที่ (`task_destinations.id = zuri:<project_id>`); การลงทะเบียนปลายทางถือเป็น grant ของโปรเจกต์นั้น
+  ยังไม่มีวันหมดอายุของ grant — ลบปลายทางได้จาก panel ซึ่งลบ API key ออกจาก keyring ด้วย
+- `source.userId` สร้างครั้งแรกตอนลงทะเบียน (`fung-<uuid>`) และแสดงใน panel ให้ owner ของ Zuri นำไปผูกกับ Person
+- `assignee.sourceUserId` = `fung-name:<ชื่อตัวพิมพ์เล็ก>` เพราะ §11 Q2 ใช้ชื่อในโปรเจกต์ ไม่มี id ผู้ใช้; ถ้ายังไม่ผูก Zuri ขึ้น warning
+- `meeting.transcriptRevision` = hash ของ id + `updated_at` ของ transcript segments ในบันทึก (`fung-seg-…`)
+- `trace.correlationId` = `trace.idempotencyKey` เพื่อให้ `dry-run` และ `commit` ส่ง byte เดียวกันได้
+- งานที่ส่งสำเร็จแล้วไม่ถูกรวมในชุดถัดไป (แก้งานหลังส่งจะไม่ส่งซ้ำ เพราะ v1 ไม่มีการแก้งานในปลายทาง)
+- error body ของ Zuri มีแค่ข้อความ FUNG จึงแยกกรณีจาก HTTP status + ข้อความ; `external_ref` = `executionRunId` ของ Zuri (ไม่มี URL ต่องาน)
+- ตั้งค่าปลายทางอยู่ในแท็บ "งาน" ของบันทึก (ส่วน "ส่งเข้า Zuri Mission Control") ยังไม่มีหน้าแยกใน Settings
+
 #### Hosting
 
 - ปัจจุบัน Zuri self-host ด้วย Docker Compose และเปิดสู่ internet ผ่าน ngrok (ADR-058 ฝั่ง zuri.ai: เลิกพึ่ง Vercel)
@@ -402,6 +414,7 @@ P4 (ต่อ adapter)
 | 0.3.4b | Q8 (P4 adapter order) deferred until before P4; all other questions answered, spec ready for owner approval. |
 | 0.4.0 | Owner approved the spec; status beta; FR-118..FR-123 confirmed unused. |
 | 0.4.1 | P1 implementation detail: rejected proposals keep a `meeting_tasks` row (`rejected`) so a re-extraction cannot bring them back. |
+| 0.4.2 | Recorded P3 implementation choices for the Zuri adapter (per-project destination, generated source user id, derived assignee id, transcript revision hash, no resend after success). |
 
 ## CHANGELOG
 
@@ -420,4 +433,5 @@ P4 (ต่อ adapter)
 | 0.3.3b | 2026-11-29 | draft | Owner answered Q5: `.md` is enough. Q8 open. | 5e14794 | Claude |
 | 0.3.4b | 2026-11-29 | draft | Owner deferred Q8 to before P4. Awaiting owner approval. | 804d16b | Claude |
 | 0.4.0 | 2026-11-29 | beta | Owner approved the spec; implementation may start with P1. | 3e26669 | Claude |
-| 0.4.1 | 2026-11-29 | beta | Recorded the `rejected` task status found necessary during P1 implementation. | pending | Claude |
+| 0.4.1 | 2026-11-29 | beta | Recorded the `rejected` task status found necessary during P1 implementation. | 6027d8f | Claude |
+| 0.4.2 | 2026-11-29 | beta | Recorded P3 implementation choices for the Zuri adapter. | pending | Claude |

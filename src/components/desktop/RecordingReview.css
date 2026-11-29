@@ -994,3 +994,64 @@
 .meeting-tasks__form textarea {
   resize: vertical;
 }
+
+/* Sending confirmed tasks to Zuri (FR-121, FR-123). */
+.meeting-tasks__dispatch {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--review-border);
+}
+
+.meeting-tasks__sent {
+  color: var(--review-accent);
+}
+
+.meeting-tasks__note code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--review-surface-raised);
+  font-size: 0.78rem;
+  user-select: all;
+}
+
+.meeting-tasks__preview {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--review-border);
+  border-radius: 14px;
+  background: var(--review-surface-raised);
+}
+
+.meeting-tasks__preview table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.meeting-tasks__preview caption {
+  margin-bottom: 6px;
+  color: var(--review-muted);
+  text-align: start;
+}
+
+.meeting-tasks__preview th,
+.meeting-tasks__preview td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--review-border);
+  text-align: start;
+  vertical-align: top;
+}
+
+.meeting-tasks__check ul {
+  margin: 4px 0 0;
+  padding-inline-start: 18px;
+  font-size: 0.8rem;
+}
+
+.meeting-tasks__check p {
+  margin: 0;
+  font-size: 0.82rem;
+}

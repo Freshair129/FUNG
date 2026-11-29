@@ -1722,13 +1722,73 @@ fn schema_v11() -> RelationalSchemaPackage {
 }
 
 pub(crate) fn schema() -> RelationalSchemaPackage {
-    schema_v18()
+    schema_v19()
+}
+
+/// Task destinations and send records (FR-121, FR-123). One destination per
+/// project; its token lives in the OS keyring, never in these rows.
+fn schema_v19() -> RelationalSchemaPackage {
+    use RelationalColumnType::{Integer, Text};
+    let mut package = schema_v18();
+    package.schema_version = 19;
+    package.previous_version = Some(18);
+    package.package_id = "d861388c-de18-4068-9064-b7ce102b08e5".into();
+    package.tables.push(table(
+        "task_destinations",
+        vec![
+            required("id", Text),
+            required("project_id", Text),
+            required("kind", Text),
+            required("label", Text),
+            required("base_url", Text),
+            required("workspace_code", Text),
+            nullable("project_code", Text),
+            nullable("workstream_code", Text),
+            required("source_user_id", Text),
+            required("credential_account", Text),
+            required("created_at", Text),
+            required("updated_at", Text),
+        ],
+        vec![fk("project_id", "projects")],
+        vec![],
+    ));
+    package.tables.push(table(
+        "meeting_task_dispatches",
+        vec![
+            required("id", Text),
+            required("project_id", Text),
+            required("recording_id", Text),
+            required("task_id", Text),
+            required("task_revision", Integer),
+            required("target_kind", Text),
+            required("destination_id", Text),
+            required("preview_hash", Text),
+            required("idempotency_key", Text),
+            required("status", Text),
+            nullable("external_ref", Text),
+            nullable("external_url", Text),
+            nullable("error_code", Text),
+            required("created_at", Text),
+            nullable("finished_at", Text),
+        ],
+        vec![
+            fk("project_id", "projects"),
+            fk("recording_id", "recordings"),
+            fk("task_id", "meeting_tasks"),
+        ],
+        vec![RelationalIndex {
+            name: "idx_meeting_task_dispatches_recording".into(),
+            columns: vec!["project_id".into(), "recording_id".into()],
+            unique: false,
+        }],
+    ));
+    package
 }
 
 /// Confirmed meeting tasks (FR-118/FR-119). A row exists once a person has
 /// reviewed an AI proposal (confirmed or rejected) or added a task by hand,
 /// so re-running extraction cannot resurrect a reviewed proposal.
-fn schema_v18() -> RelationalSchemaPackage {
+pub(crate) fn schema_v18() -> RelationalSchemaPackage {
     use RelationalColumnType::{Integer, Json, Text};
     let mut package = schema_v17();
     package.schema_version = 18;
@@ -2183,6 +2243,7 @@ pub(crate) fn install(storage: &Storage) -> Result<(), String> {
         schema_v15(),
         schema_v16(),
         schema_v17(),
+        schema_v18(),
         schema(),
     ];
     let last_index = packages.len() - 1;
@@ -15098,6 +15159,7 @@ mod tests {
             schema_v15(),
             schema_v16(),
             schema_v17(),
+            schema_v18(),
             schema(),
         ];
         for (index, package) in chain.iter().enumerate() {
@@ -15442,7 +15504,7 @@ mod tests {
         .unwrap();
         install(&storage).unwrap();
         install(&storage).unwrap();
-        assert_eq!(schema().schema_version, 18);
+        assert_eq!(schema().schema_version, 19);
         assert_eq!(
             query(
                 &storage,
@@ -15570,7 +15632,7 @@ mod tests {
         assert_eq!(schema_v12().schema_version, 12);
         assert_eq!(schema_v13().schema_version, 13);
         assert_eq!(schema_v14().schema_version, 14);
-        assert_eq!(schema().schema_version, 18);
+        assert_eq!(schema().schema_version, 19);
         let old_runs = schema_v12()
             .tables
             .into_iter()

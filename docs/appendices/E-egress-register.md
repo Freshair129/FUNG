@@ -1,7 +1,7 @@
 ---
-version: "0.2.2b"
+version: "0.2.3b"
 created_at: "2026-09-21T03:45:30+07:00,RWANG,base-b336f33"
-last_update: "2026-11-26,Claude"
+last_update: "2026-11-29,Claude"
 status: "candidate"
 superseded_by: null
 attributes:
@@ -291,6 +291,21 @@ the Tauri command boundary. This entry is separate from the cloud STT/LLM
 paths above because it sends authorization material and metadata, not meeting
 audio or transcript content.
 
+### 1.11 Task dispatch to Zuri Mission Control — confirmed task fields leave the machine
+
+| Path | Payload | Destination | Consent gate |
+|---|---|---|---|
+| `task_dispatch.rs` (`HttpsTransport`) | `meeting-action-intake.v1` built from **confirmed** tasks only. Each task sends title, optional description, assignee display name with a derived `fung-name:` id, optional due date, and evidence as segment id + start/end ms (no quote text). Each request also carries the meeting title, recording id, a transcript revision hash, the FUNG source user id and the Zuri workspace/project/workstream codes. The Zuri API key goes in the `Authorization` header. | The `https://` base URL registered for the project, and only `POST /api/import/meeting-actions/dry-run` and `POST /api/import/meeting-actions/commit` on it. Zuri is self-hosted on the internet today (zuri.ai ADR-058). | Off unless `FUNG_TASK_DISPATCH=1` (native) and `VITE_FUNG_TASK_DISPATCH=1` (UI). Each send takes three user presses: the local preview, "ตรวจกับ Zuri" (dry-run) and "ส่งเข้า Zuri" (commit). Commit is refused unless the same preview hash passed dry-run. |
+
+The client is `https_only`, follows no redirects, uses no proxy and verifies
+certificates with the pinned rustls backend. Its timeouts are 10 s to connect
+and 20 s per request, and it reads at most 1 MB of the response. The key
+lives in the OS keyring under `task-destinations/<destination id>`. GenesisBlockDB
+stores only the destination settings and per-task send outcomes. Audit
+events store hashes, counts and error codes, not the request body. AI
+proposals that were not confirmed, transcript text, audio and local paths are
+never part of the payload. Spec: `docs/specs/2026-11-27-meeting-task-assignment-and-dispatch.md` §6.2.
+
 ---
 
 ## 2. Inbound exposure
@@ -466,6 +481,7 @@ Required negative verification: local-only zero new egress; no bytes before appl
 | 0.1.0b → 0.2.0b | Registered the implemented local Ollama Meeting Agent path separately from proposed external paths. |
 | 0.2.0b → 0.2.1b | Registered the local Meeting & Task Manager action-draft model path (§1.3b). |
 | 0.2.1b → 0.2.2b | Registered the in-app diarization add-on download, model fetch and fixed Hugging Face pages (§1.8). |
+| 0.2.2b → 0.2.3b | Registered confirmed-task dispatch to Zuri Mission Control over HTTPS (§1.11). |
 
 ## CHANGELOG
 
@@ -475,3 +491,4 @@ Required negative verification: local-only zero new egress; no bytes before appl
 | 0.2.0b | 2026-09-25 | candidate | Registered bounded local Meeting Agent model proposal egress and consent gate. | working-tree | RWANG |
 | 0.2.1b | 2026-10-01 | candidate | Registered the bearer-gated, loopback-only Meeting & Task Manager action-draft egress. | working-tree | RWANG |
 | 0.2.2b | 2026-11-26 | candidate | Registered the user-initiated diarization add-on (PyPI wheels), `--fetch-only` model fetch and fixed Hugging Face page opener (#137). | pending | Claude |
+| 0.2.3b | 2026-11-29 | candidate | Registered the flag-gated, three-step dry-run/commit dispatch of confirmed tasks to Zuri (`task_dispatch.rs`). | pending | Claude |

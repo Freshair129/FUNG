@@ -1,5 +1,5 @@
 ---
-version: "0.4.2"
+version: "0.4.3"
 created_at: "2026-11-27"
 last_update: "2026-11-29"
 status: "beta"
@@ -126,6 +126,18 @@ Zuri รันบนอีกเครื่อง และผู้ใช้�
   (ตกลง 2026-11-29, §11 Q5)
 - เขียนไฟล์ลงที่ที่ผู้ใช้เลือกผ่าน dialog เดิม ไม่มี network
 - ส่งออกเฉพาะงานที่ยืนยันแล้ว; ข้อเสนอ AI ที่ยังไม่ตรวจไม่อยู่ในไฟล์
+
+**สิ่งที่ตัดสินใจตอนทำ P2 (2026-11-29):**
+- "สรุป 3 มุม" ใน Minute of Note ใช้ `whole_story` และ `timeline` ส่วนมุม `decisions_actions` ไม่ใส่ตรง ๆ
+  เพราะรายการนั้นปนงานที่ AI เสนอแต่ยังไม่ตรวจ; มุมนี้แทนด้วยตารางมติ + ตารางงานที่ยืนยันแล้ว
+- ตารางมติมาจาก node `decision` ของการประชุมใน graph ไม่รวมรายการที่ถูกปฏิเสธ (`disputed`);
+  ในไฟล์มีป้ายว่าสรุปส่วนนี้สร้างโดย AI
+- ไม่มี transcript ฉบับเต็มในไฟล์ หลักฐานแสดงเป็นช่วงเวลา (เช่น `0:01:01–0:01:05`) ไม่ใช่ข้อความ
+- CSV: UTF-8 with BOM, บรรทัดแบบ CRLF, ทุกช่องอยู่ในเครื่องหมายคำพูด;
+  ช่องที่ขึ้นต้นด้วย `= + - @` ถูกใส่ `'` นำหน้า เพื่อไม่ให้ Excel รันเป็นสูตร
+- Markdown: escape อักขระ Markdown และ HTML ในข้อความทุกช่อง
+- Rust เปิด save dialog และเขียนไฟล์เอง; บันทึก `export_artifacts` และ audit `meeting_tasks.exported`
+  ที่เก็บ hash และจำนวนงาน ไม่เก็บเนื้อหาไฟล์
 
 ## 6. P3 — ส่งงานไปยังระบบปลายทางผ่าน API
 
@@ -415,6 +427,7 @@ P4 (ต่อ adapter)
 | 0.4.0 | Owner approved the spec; status beta; FR-118..FR-123 confirmed unused. |
 | 0.4.1 | P1 implementation detail: rejected proposals keep a `meeting_tasks` row (`rejected`) so a re-extraction cannot bring them back. |
 | 0.4.2 | Recorded P3 implementation choices for the Zuri adapter (per-project destination, generated source user id, derived assignee id, transcript revision hash, no resend after success). |
+| 0.4.3 | Recorded P2 implementation choices: Minute of Note sections, decisions from graph nodes, CSV formula guard, hash-only export audit. |
 
 ## CHANGELOG
 
@@ -434,4 +447,5 @@ P4 (ต่อ adapter)
 | 0.3.4b | 2026-11-29 | draft | Owner deferred Q8 to before P4. Awaiting owner approval. | 804d16b | Claude |
 | 0.4.0 | 2026-11-29 | beta | Owner approved the spec; implementation may start with P1. | 3e26669 | Claude |
 | 0.4.1 | 2026-11-29 | beta | Recorded the `rejected` task status found necessary during P1 implementation. | 6027d8f | Claude |
-| 0.4.2 | 2026-11-29 | beta | Recorded P3 implementation choices for the Zuri adapter. | pending | Claude |
+| 0.4.2 | 2026-11-29 | beta | Recorded P3 implementation choices for the Zuri adapter. | d4921b7 | Claude |
+| 0.4.3 | 2026-11-29 | beta | Recorded P2 implementation choices for task file export. | pending | Claude |

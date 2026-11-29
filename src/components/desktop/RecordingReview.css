@@ -995,7 +995,8 @@
   resize: vertical;
 }
 
-/* Sending confirmed tasks to Zuri (FR-121, FR-123). */
+/* Exporting (FR-120) and sending confirmed tasks to Zuri (FR-121, FR-123). */
+.meeting-tasks__export,
 .meeting-tasks__dispatch {
   display: grid;
   gap: 8px;

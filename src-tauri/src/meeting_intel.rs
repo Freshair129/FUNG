@@ -1456,8 +1456,8 @@ fn write_markdown_export(
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SummaryRow {
     id: String,
-    kind: String,
-    content: String,
+    pub(crate) kind: String,
+    pub(crate) content: String,
     evidence_count: usize,
     created_at: String,
     /// The recording this summary describes, resolved through its
@@ -1471,7 +1471,7 @@ pub(crate) struct SummaryRow {
     /// several recaps of one meeting — the manual retry button appended one
     /// per press. They are reported rather than hidden or deleted: the user
     /// can see that an older version exists and which one is current.
-    superseded: bool,
+    pub(crate) superseded: bool,
 }
 
 /// One recording's summaries, plus what the query deliberately left out.
@@ -1611,10 +1611,19 @@ pub(crate) fn meeting_summaries(
     recording_id: String,
     state: State<'_, AppState>,
 ) -> AppResult<MeetingSummaries> {
-    let run_ids = |filters: Vec<_>| -> AppResult<HashSet<String>> {
+    summaries_for_recording(&state.genesis, &project_id, &recording_id).map_err(AppError::Genesis)
+}
+
+/// The storage-level read behind [`meeting_summaries`], shared with the
+/// Minute of Note export so both show the same recap.
+pub(crate) fn summaries_for_recording(
+    storage: &genesis_block_native::Storage,
+    project_id: &str,
+    recording_id: &str,
+) -> Result<MeetingSummaries, String> {
+    let run_ids = |filters: Vec<_>| -> Result<HashSet<String>, String> {
         Ok(
-            genesis_adapter::query_all(&state.genesis, "model_runs", &["id"], filters)
-                .map_err(AppError::Genesis)?
+            genesis_adapter::query_all(storage, "model_runs", &["id"], filters)?
                 .iter()
                 .filter_map(|row| row.get("model_runs.id").and_then(serde_json::Value::as_str))
                 .map(str::to_owned)
@@ -1635,7 +1644,7 @@ pub(crate) fn meeting_summaries(
     let attribution_complete = true;
 
     let summary_rows = genesis_adapter::query_all(
-        &state.genesis,
+        storage,
         "summaries",
         &[
             "id",
@@ -1650,12 +1659,11 @@ pub(crate) fn meeting_summaries(
             "project_id",
             serde_json::json!(project_id),
         )],
-    )
-    .map_err(AppError::Genesis)?;
+    )?;
 
     Ok(attribute_summaries(
         &summary_rows,
-        &recording_id,
+        recording_id,
         &runs_for_recording,
         &known_runs,
         attribution_complete,

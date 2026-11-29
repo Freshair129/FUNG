@@ -1,5 +1,5 @@
 ---
-version: "0.3.1b"
+version: "0.3.2b"
 created_at: "2026-08-11T10:37:54+07:00,Agent: ATHER"
 last_update: "2026-11-29,Agent: Claude"
 status: "candidate"
@@ -113,6 +113,7 @@ When the network or connector is unavailable, FUNG explains the failure without 
 | FR-116 | Settings shall expose connector health, granted read capabilities, credential-reference state, last diagnostic, and revoke/disconnect. | Should | Code-level default-off settings lifecycle exposes list/register/disconnect/revoke, granted capabilities, and credential-reference state; detailed health diagnostics and real UAT remain open. |
 | FR-118 | A person shall review each AI-proposed meeting action item and confirm it as a task (with edits), reject it, or add a task the AI did not propose; reviewed proposals shall not reappear after extraction runs again, and the step uses no network. | Must | `meeting_tasks.rs` (Genesis schema v18 `meeting_tasks`), six Tauri commands and `MeetingTasksPanel` in Review › สรุปและถาม › งาน; Rust unit/integration tests and `npm run test:meeting-tasks`. Visual/keyboard UAT on an installed build remains open. Spec: `docs/specs/2026-11-27-meeting-task-assignment-and-dispatch.md` §4. |
 | FR-119 | A confirmed task shall carry an assignee chosen from names in the project or typed freely, an optional due date and a priority; edits shall be revisioned and audited, and a stale edit shall be refused. | Must | Same implementation as FR-118; revision guard and audit events covered by Rust tests. Installed-build UAT remains open. |
+| FR-120 | A person shall export a recording's confirmed tasks to a file they choose: a CSV that Excel opens with correct Thai text, or a Minute of Note `.md` with the meeting header, AI recap, decisions and the confirmed-task table. Unreviewed AI proposals and cancelled tasks shall not appear in either file, and export uses no network. | Must | `task_export.rs` (render, native save dialog, `export_artifacts` row and hash-only audit), `export_meeting_tasks` command, export buttons in `MeetingTasksPanel`; Rust tests and `npm run test:task-export`. Opening the CSV in Excel on an installed build remains open. |
 | FR-121 | FUNG shall send confirmed tasks to Zuri Mission Control through Zuri's `meeting-action-intake.v1` API. The person first sees a local preview of every field that leaves the machine, then a Zuri dry-run, and the commit is sent only after their confirmation. The request goes only to the registered https host. | Must | `task_dispatch.rs` (`HttpsTransport`, dry-run/commit), schema v19, `TaskDispatchSection`, behind `FUNG_TASK_DISPATCH=1` + `VITE_FUNG_TASK_DISPATCH=1`; Rust tests with a fake Zuri and `npm run test:task-dispatch`. No real-Zuri or installed-build UAT yet. |
 | FR-123 | Each task shall show its send state (checked, sent, failed with reason). Sending the same tasks again shall not create duplicates in the destination. | Must | `meeting_task_dispatches` rows, `trace.idempotencyKey` derived from task revisions, Zuri `replay` handling; Rust tests cover timeout-then-replay and stale previews. Real-Zuri UAT open. |
 
@@ -170,12 +171,14 @@ When the network or connector is unavailable, FUNG explains the failure without 
 | FR-115 | Architecture + current meeting intelligence | `meeting_intel.rs` plus `LiveMeetingPanel.tsx` | Base rows survive relaunch; summary/export review after restart remains open because the UAT dataset has no persisted summary row. |
 | FR-116 | External retrieval security design | Current working tree: default-off operator list/register/disconnect/revoke lifecycle with non-secret connector summaries and credential-reference state. | Detailed health diagnostics, visual/keyboard, real-connector, and device UAT remain open. |
 | FR-118–FR-119 | `docs/specs/2026-11-27-meeting-task-assignment-and-dispatch.md` §4 | `meeting_tasks.rs`, `genesis_adapter.rs` schema v18, `lib.rs` commands, `src/lib/meetingTasks.ts`, `MeetingTasksPanel.tsx` | Rust module tests and `tests/meetingTasks.test.mjs` exist; installed-build visual/keyboard UAT remains open. |
+| FR-120 | spec §5 | `task_export.rs`, `lib.rs` `export_meeting_tasks`, `src/lib/taskExport.ts`, `MeetingTasksPanel.tsx` | Rust module tests and `tests/taskExport.test.mjs` exist; Excel check on an installed build remains open. |
 | FR-121, FR-123 | spec §6.2, §7, §9; egress register §1.11 | `task_dispatch.rs`, `genesis_adapter.rs` schema v19, `lib.rs` commands, `src/lib/taskDispatch.ts`, `TaskDispatchSection.tsx` | Rust module tests and `tests/taskDispatch.test.mjs` exist; UAT against a real Zuri over HTTPS remains open. |
 
 ## Version Diff
 
 | Version | Change |
 |---|---|
+| 0.3.2b | Added FR-120 for exporting confirmed tasks to `.csv` and a Minute of Note `.md` (P2). |
 | 0.3.1b | Added FR-121 and FR-123 for sending confirmed tasks to Zuri (P3). |
 | 0.3.0b | Added FR-118 and FR-119 for local review, confirmation and assignment of AI-proposed meeting tasks (P1 of the meeting task dispatch spec). |
 | 0.2.0b | Linked candidate live/knowledge/Google Meet participation requirements while preserving the existing read-only per-call MCP contract. |
@@ -188,6 +191,7 @@ When the network or connector is unavailable, FUNG explains the failure without 
 
 | Version | Date | Status | Summary | Commit Hash | Agent |
 |---|---|---|---|---|---|
+| 0.3.2b | 2026-11-29 | candidate | Added FR-120 (task file export) with code-level evidence; Excel check on an installed build open. | pending | Claude |
 | 0.3.1b | 2026-11-29 | candidate | Added FR-121 and FR-123 (Zuri dispatch) with code-level evidence; real-Zuri UAT open. | pending | Claude |
 | 0.3.0b | 2026-11-29 | candidate | Added FR-118 and FR-119 (meeting task review and assignment) with code-level evidence; installed-build UAT open. | pending | Claude |
 | 0.2.0b | 2026-09-21 | candidate | Linked candidate live/knowledge/Google Meet participation requirements while preserving the existing read-only per-call MCP contract. | working-tree | RWANG |

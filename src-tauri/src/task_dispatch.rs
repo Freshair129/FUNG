@@ -628,7 +628,7 @@ pub(crate) fn dispatch_status(
     Ok(statuses)
 }
 
-fn transcript_revision(
+pub(crate) fn transcript_revision(
     storage: &Storage,
     recording_id: &str,
 ) -> Result<(String, SegmentSpans), String> {
@@ -672,7 +672,7 @@ fn transcript_revision(
     Ok((format!("fung-seg-{}", &digest[..16]), segments))
 }
 
-fn meeting_title(
+pub(crate) fn meeting_title(
     storage: &Storage,
     project_id: &str,
     recording_id: &str,

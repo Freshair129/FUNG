@@ -117,7 +117,7 @@ export function StudioHome({ project, selectedProjectId, liveStatus, headingRef,
             <ol className="studio-task-pool__items">
               {actionItemsList.slice(0, 4).map((item) => (
                 <li key={item.id}>
-                  <button type="button" className="studio-task" onClick={(event) => onOpenActionItem(item, event.currentTarget)} aria-label={`เปิดบันทึกต้นทางของงาน: ${item.title}`}>
+                  <button type="button" className="studio-task" onClick={(event) => onOpenActionItem(item, event.currentTarget)} aria-label={`ตรวจและมอบหมายงาน: ${item.title}`}>
                     <span className={`studio-task__priority studio-task__priority--${item.priority}`}>{priorityLabel(item.priority)}</span>
                     <strong>{item.title}</strong>
                     <span className="studio-task__source">{item.meetingTitle} · {item.projectName} · {sourceDateLabel(item.meetingCreatedAt)}</span>
@@ -129,7 +129,7 @@ export function StudioHome({ project, selectedProjectId, liveStatus, headingRef,
           ) : null}
         </div>
 
-        <div className="studio-task-pool__footer"><ShieldCheck size={13} /><span>รายการจาก AI เป็นข้อเสนอ ตรวจทานก่อนถือเป็นงานยืนยัน</span><button type="button" onClick={(event) => onNavigate("review", event.currentTarget)}>ดูบันทึก <ArrowRight size={12} /></button></div>
+        <div className="studio-task-pool__footer"><ShieldCheck size={13} /><span>รายการจาก AI เป็นข้อเสนอ เปิดบันทึกแล้วไปที่ “สรุปและถาม › งาน” เพื่อตรวจและมอบหมาย</span><button type="button" onClick={(event) => onNavigate("review", event.currentTarget)}>ตรวจและมอบหมาย <ArrowRight size={12} /></button></div>
       </section>
     </div>
   );

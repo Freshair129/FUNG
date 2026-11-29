@@ -13,6 +13,13 @@ import {
   EMPTY_MEETING_SUMMARIES as EMPTY_SUMMARIES,
   type MeetingSummaries as MeetingSummariesShape,
 } from "./lib/meetingSummaries.ts";
+import {
+  EMPTY_RECORDING_MEETING_TASKS,
+  draftPayload,
+  type MeetingTask,
+  type MeetingTaskDraft,
+  type RecordingMeetingTasks,
+} from "./lib/meetingTasks.ts";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import type {
@@ -326,6 +333,32 @@ export async function listProjects(): Promise<Project[]> {
 export async function listMeetingActionItems(): Promise<DesktopMeetingActionItemSnapshot> {
   if (!canInvoke()) return { items: [], totalCount: 0 };
   return invoke<DesktopMeetingActionItemSnapshot>("list_meeting_action_items");
+}
+
+// Confirmed meeting tasks (FR-118, FR-119). Local only: no network.
+export async function listRecordingMeetingTasks(projectId: string, recordingId: string): Promise<RecordingMeetingTasks> {
+  if (!canInvoke()) return EMPTY_RECORDING_MEETING_TASKS;
+  return invoke<RecordingMeetingTasks>("list_recording_meeting_tasks", { projectId, recordingId });
+}
+
+export async function confirmMeetingTaskProposal(projectId: string, recordingId: string, sourceNodeId: string, draft: MeetingTaskDraft): Promise<MeetingTask> {
+  return invoke<MeetingTask>("confirm_meeting_task_proposal", { projectId, recordingId, sourceNodeId, draft: draftPayload(draft) });
+}
+
+export async function rejectMeetingTaskProposal(projectId: string, recordingId: string, sourceNodeId: string): Promise<void> {
+  await invoke("reject_meeting_task_proposal", { projectId, recordingId, sourceNodeId });
+}
+
+export async function createMeetingTask(projectId: string, recordingId: string, draft: MeetingTaskDraft): Promise<MeetingTask> {
+  return invoke<MeetingTask>("create_meeting_task", { projectId, recordingId, draft: draftPayload(draft) });
+}
+
+export async function updateMeetingTask(projectId: string, taskId: string, expectedRevision: number, draft: MeetingTaskDraft): Promise<MeetingTask> {
+  return invoke<MeetingTask>("update_meeting_task", { projectId, taskId, expectedRevision, draft: draftPayload(draft) });
+}
+
+export async function cancelMeetingTask(projectId: string, taskId: string, expectedRevision: number): Promise<MeetingTask> {
+  return invoke<MeetingTask>("cancel_meeting_task", { projectId, taskId, expectedRevision });
 }
 
 export async function createProject(name: string): Promise<Project> {

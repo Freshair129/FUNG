@@ -84,6 +84,8 @@ in this matrix and are not portable repository evidence.
 | FR-114 | Connector failure isolation | MCP child owns no live-capture lock and process exit terminalizes only its run/preview | Connector-exit test preserves active recording status/duration | Structural/integration evidence; real-device UAT pending |
 | FR-115 | Evidence-backed post-meeting package | `meeting_intel.rs`, `LiveMeetingPanel.tsx` | Headless smoke route exists; relaunch retained base rows | Summary/export review after restart remains partial |
 | FR-116 | Connector settings and diagnostics | Typed non-secret connector summary plus local stdio list/register/revoke/disconnect operator surface | Connector/keyring/grant/disconnect integration and frontend source tests | Core lifecycle implemented; detailed health and real UAT pending |
+| FR-118 | Review AI-proposed meeting tasks | `meeting_tasks.rs` confirm/reject/create, schema v18 `meeting_tasks`, `MeetingTasksPanel.tsx`, Home pool filter in `list_meeting_action_items` | Rust `meeting_tasks::tests` (idempotent confirm, reject survives re-extraction, edge status) and `tests/meetingTasks.test.mjs` | Implemented; installed-build UAT pending |
+| FR-119 | Assign owner, due date and priority | `meeting_tasks.rs` validate/update/cancel with revision guard and audit events | Rust draft-validation and revision tests; frontend draft tests | Implemented; installed-build UAT pending |
 
 ## Non-Functional Requirements
 

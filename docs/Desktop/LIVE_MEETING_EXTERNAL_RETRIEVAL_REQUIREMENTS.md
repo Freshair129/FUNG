@@ -1,7 +1,7 @@
 ---
-version: "0.2.0b"
+version: "0.3.0b"
 created_at: "2026-08-11T10:37:54+07:00,Agent: ATHER"
-last_update: "2026-09-21T03:58:31+07:00,RWANG"
+last_update: "2026-11-29,Agent: Claude"
 status: "candidate"
 superseded_by: null
 attributes:
@@ -111,6 +111,8 @@ When the network or connector is unavailable, FUNG explains the failure without 
 | FR-114 | External connector failure shall not pause, stop, or corrupt capture, transcript persistence, local search, or post-meeting jobs. | Must | Code-level bounded child-process failure isolation and active-recording-row integration evidence exists; restart, real-device capture-isolation, and real-connector gates remain open. |
 | FR-115 | Stopping a meeting shall retain/generate overview, key points, action items, evidence refs, provider provenance, and reviewed Markdown export. | Must | Summary/export path is implemented and annotated; the relaunch smoke retained base transcript rows, but this run had no summary rows, so post-meeting review after restart remains open. |
 | FR-116 | Settings shall expose connector health, granted read capabilities, credential-reference state, last diagnostic, and revoke/disconnect. | Should | Code-level default-off settings lifecycle exposes list/register/disconnect/revoke, granted capabilities, and credential-reference state; detailed health diagnostics and real UAT remain open. |
+| FR-118 | A person shall review each AI-proposed meeting action item and confirm it as a task (with edits), reject it, or add a task the AI did not propose; reviewed proposals shall not reappear after extraction runs again, and the step uses no network. | Must | `meeting_tasks.rs` (Genesis schema v18 `meeting_tasks`), six Tauri commands and `MeetingTasksPanel` in Review › สรุปและถาม › งาน; Rust unit/integration tests and `npm run test:meeting-tasks`. Visual/keyboard UAT on an installed build remains open. Spec: `docs/specs/2026-11-27-meeting-task-assignment-and-dispatch.md` §4. |
+| FR-119 | A confirmed task shall carry an assignee chosen from names in the project or typed freely, an optional due date and a priority; edits shall be revisioned and audited, and a stale edit shall be refused. | Must | Same implementation as FR-118; revision guard and audit events covered by Rust tests. Installed-build UAT remains open. |
 
 ## Non-Functional Requirements
 
@@ -165,11 +167,13 @@ When the network or connector is unavailable, FUNG explains the failure without 
 | FR-106–FR-114 | External retrieval security design | Current working tree: default-off eight-command Rust boundary, allowlisted stdio adapter, policy/grant/keyring/audit/sanitizer path, Genesis entities, and embedded `ExternalMeetingToolsPanel`; the annotation contract covers all 26 FR/NFR IDs across implementation and test intent. | Focused fixture/unit/integration/frontend evidence exists; artifact-secret-scan, visual/keyboard, restart, real-device capture-isolation, and real-connector gates remain open. |
 | FR-115 | Architecture + current meeting intelligence | `meeting_intel.rs` plus `LiveMeetingPanel.tsx` | Base rows survive relaunch; summary/export review after restart remains open because the UAT dataset has no persisted summary row. |
 | FR-116 | External retrieval security design | Current working tree: default-off operator list/register/disconnect/revoke lifecycle with non-secret connector summaries and credential-reference state. | Detailed health diagnostics, visual/keyboard, real-connector, and device UAT remain open. |
+| FR-118–FR-119 | `docs/specs/2026-11-27-meeting-task-assignment-and-dispatch.md` §4 | `meeting_tasks.rs`, `genesis_adapter.rs` schema v18, `lib.rs` commands, `src/lib/meetingTasks.ts`, `MeetingTasksPanel.tsx` | Rust module tests and `tests/meetingTasks.test.mjs` exist; installed-build visual/keyboard UAT remains open. |
 
 ## Version Diff
 
 | Version | Change |
 |---|---|
+| 0.3.0b | Added FR-118 and FR-119 for local review, confirmation and assignment of AI-proposed meeting tasks (P1 of the meeting task dispatch spec). |
 | 0.2.0b | Linked candidate live/knowledge/Google Meet participation requirements while preserving the existing read-only per-call MCP contract. |
 | 0.1.3b | Expanded executable source/test-intent annotations to all 26 FR/NFR IDs, recorded the 195/195 Rust regression, and added bounded restart/UAT evidence without closing blocked visual, device, or real-connector gates. |
 | 0.1.2b | Corrected FR-101 to record that both recording entry points route to `LiveMeetingPanel`, backed by the passing desktop-bootstrap microphone-rail regression; all other UAT and open-gate boundaries are unchanged. |
@@ -180,6 +184,7 @@ When the network or connector is unavailable, FUNG explains the failure without 
 
 | Version | Date | Status | Summary | Commit Hash | Agent |
 |---|---|---|---|---|---|
+| 0.3.0b | 2026-11-29 | candidate | Added FR-118 and FR-119 (meeting task review and assignment) with code-level evidence; installed-build UAT open. | pending | Claude |
 | 0.2.0b | 2026-09-21 | candidate | Linked candidate live/knowledge/Google Meet participation requirements while preserving the existing read-only per-call MCP contract. | working-tree | RWANG |
 | 0.1.4b | 2026-08-12 | candidate | Clarified that FR-101 is test-anchored while the combined implementation/test annotation contract covers all 26 IDs. | pending | ATHER |
 | 0.1.3b | 2026-08-12 | candidate | Expanded all-26 annotation intent, recorded full Rust regression and bounded restart evidence; retained blocked visual/device/real-connector gates. | pending | ATHER |

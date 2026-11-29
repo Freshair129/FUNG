@@ -79,6 +79,7 @@ mod meeting_intelligence_runtime;
 mod meeting_intelligence_schema;
 mod meeting_knowledge;
 mod meeting_task_manager;
+mod meeting_tasks;
 mod mobile;
 mod product_mcp;
 mod product_mcp_transport;
@@ -2028,6 +2029,10 @@ fn list_meeting_action_items(
         })
         .collect::<HashMap<_, _>>();
 
+    // A proposal someone already confirmed or rejected leaves the pool, even
+    // if a later extraction rewrote its edge back to `ai_proposed`.
+    let reviewed =
+        meeting_tasks::reviewed_source_node_ids(&state.genesis).map_err(AppError::Genesis)?;
     let mut items = Vec::new();
     for edge in edges {
         if edge
@@ -2043,6 +2048,9 @@ fn list_meeting_action_items(
         else {
             continue;
         };
+        if reviewed.contains(node_id) {
+            continue;
+        }
         let Some(node) = node_by_id.get(node_id) else {
             continue;
         };
@@ -2147,6 +2155,106 @@ fn list_meeting_action_items(
     let total_count = items.len();
     items.truncate(20);
     Ok(DesktopMeetingActionItemSnapshot { items, total_count })
+}
+
+/// Proposals, confirmed tasks and assignee suggestions for one recording.
+/// @req FR-118, FR-119
+#[tauri::command]
+fn list_recording_meeting_tasks(
+    project_id: String,
+    recording_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<meeting_tasks::RecordingMeetingTasks> {
+    meeting_tasks::list_for_recording(&state.genesis, &project_id, &recording_id)
+        .map_err(AppError::InvalidInput)
+}
+
+/// @req FR-118
+#[tauri::command]
+fn confirm_meeting_task_proposal(
+    project_id: String,
+    recording_id: String,
+    source_node_id: String,
+    draft: meeting_tasks::MeetingTaskDraft,
+    state: State<'_, AppState>,
+) -> AppResult<meeting_tasks::MeetingTask> {
+    meeting_tasks::confirm_proposal(
+        &state.genesis,
+        &project_id,
+        &recording_id,
+        &source_node_id,
+        draft,
+        &now(),
+    )
+    .map_err(AppError::InvalidInput)
+}
+
+/// @req FR-118
+#[tauri::command]
+fn reject_meeting_task_proposal(
+    project_id: String,
+    recording_id: String,
+    source_node_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    meeting_tasks::reject_proposal(
+        &state.genesis,
+        &project_id,
+        &recording_id,
+        &source_node_id,
+        &now(),
+    )
+    .map_err(AppError::InvalidInput)
+}
+
+/// @req FR-118
+#[tauri::command]
+fn create_meeting_task(
+    project_id: String,
+    recording_id: String,
+    draft: meeting_tasks::MeetingTaskDraft,
+    state: State<'_, AppState>,
+) -> AppResult<meeting_tasks::MeetingTask> {
+    meeting_tasks::create_manual(&state.genesis, &project_id, &recording_id, draft, &now())
+        .map_err(AppError::InvalidInput)
+}
+
+/// @req FR-119
+#[tauri::command]
+fn update_meeting_task(
+    project_id: String,
+    task_id: String,
+    expected_revision: i64,
+    draft: meeting_tasks::MeetingTaskDraft,
+    state: State<'_, AppState>,
+) -> AppResult<meeting_tasks::MeetingTask> {
+    meeting_tasks::update_task(
+        &state.genesis,
+        &project_id,
+        &task_id,
+        expected_revision,
+        draft,
+        &now(),
+    )
+    .map_err(AppError::InvalidInput)
+}
+
+/// @req FR-119
+#[tauri::command]
+fn cancel_meeting_task(
+    project_id: String,
+    task_id: String,
+    expected_revision: i64,
+    state: State<'_, AppState>,
+) -> AppResult<meeting_tasks::MeetingTask> {
+    meeting_tasks::cancel_task(
+        &state.genesis,
+        &project_id,
+        &task_id,
+        expected_revision,
+        &now(),
+    )
+    .map_err(AppError::InvalidInput)
 }
 
 /// Queues a job and returns the row that will run.
@@ -7317,6 +7425,12 @@ pub fn run() {
             create_project,
             list_projects,
             list_meeting_action_items,
+            list_recording_meeting_tasks,
+            confirm_meeting_task_proposal,
+            reject_meeting_task_proposal,
+            create_meeting_task,
+            update_meeting_task,
+            cancel_meeting_task,
             create_job,
             cancel_job,
             runnable_job_types,

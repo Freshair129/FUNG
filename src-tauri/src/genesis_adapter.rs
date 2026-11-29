@@ -1722,7 +1722,49 @@ fn schema_v11() -> RelationalSchemaPackage {
 }
 
 pub(crate) fn schema() -> RelationalSchemaPackage {
-    schema_v17()
+    schema_v18()
+}
+
+/// Confirmed meeting tasks (FR-118/FR-119). A row exists once a person has
+/// reviewed an AI proposal (confirmed or rejected) or added a task by hand,
+/// so re-running extraction cannot resurrect a reviewed proposal.
+fn schema_v18() -> RelationalSchemaPackage {
+    use RelationalColumnType::{Integer, Json, Text};
+    let mut package = schema_v17();
+    package.schema_version = 18;
+    package.previous_version = Some(17);
+    package.package_id = "1e5b2132-edf2-436f-9564-b6541c2079eb".into();
+    package.tables.push(table(
+        "meeting_tasks",
+        vec![
+            required("id", Text),
+            required("project_id", Text),
+            required("recording_id", Text),
+            nullable("source_node_id", Text),
+            required("title", Text),
+            nullable("description", Text),
+            nullable("assignee_label", Text),
+            nullable("assignee_ref", Text),
+            nullable("due_date", Text),
+            required("priority", Text),
+            required("status", Text),
+            required("evidence_segment_ids_json", Json),
+            required("revision", Integer),
+            required("confirmed_by", Text),
+            required("confirmed_at", Text),
+            required("updated_at", Text),
+        ],
+        vec![
+            fk("project_id", "projects"),
+            fk("recording_id", "recordings"),
+        ],
+        vec![RelationalIndex {
+            name: "idx_meeting_tasks_recording".into(),
+            columns: vec!["project_id".into(), "recording_id".into()],
+            unique: false,
+        }],
+    ));
+    package
 }
 
 /// Durable provenance for individually exported completed routed sources.
@@ -2140,6 +2182,7 @@ pub(crate) fn install(storage: &Storage) -> Result<(), String> {
         schema_v14(),
         schema_v15(),
         schema_v16(),
+        schema_v17(),
         schema(),
     ];
     let last_index = packages.len() - 1;
@@ -15054,6 +15097,7 @@ mod tests {
             schema_v14(),
             schema_v15(),
             schema_v16(),
+            schema_v17(),
             schema(),
         ];
         for (index, package) in chain.iter().enumerate() {
@@ -15312,7 +15356,7 @@ mod tests {
 
     #[test]
     fn schema_v17_exposes_typed_source_export_provenance() {
-        let current = schema();
+        let current = schema_v17();
         assert_eq!(current.schema_version, 17);
         assert_eq!(current.previous_version, Some(16));
         let bindings = current
@@ -15398,7 +15442,7 @@ mod tests {
         .unwrap();
         install(&storage).unwrap();
         install(&storage).unwrap();
-        assert_eq!(schema().schema_version, 17);
+        assert_eq!(schema().schema_version, 18);
         assert_eq!(
             query(
                 &storage,
@@ -15526,7 +15570,7 @@ mod tests {
         assert_eq!(schema_v12().schema_version, 12);
         assert_eq!(schema_v13().schema_version, 13);
         assert_eq!(schema_v14().schema_version, 14);
-        assert_eq!(schema().schema_version, 17);
+        assert_eq!(schema().schema_version, 18);
         let old_runs = schema_v12()
             .tables
             .into_iter()

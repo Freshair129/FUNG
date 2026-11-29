@@ -5,7 +5,7 @@
 // Review, edit, assign, confirm or reject the AI's proposed tasks for one
 // recording. Everything stays on this machine.
 
-import { Check, ClipboardList, Download, Pencil, Plus, Trash2, X } from "lucide-react";
+import { Check, ClipboardList, Download, ExternalLink, Pencil, Plus, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import {
   cancelMeetingTask,
@@ -13,14 +13,18 @@ import {
   createMeetingTask,
   exportMeetingTasks,
   listRecordingMeetingTasks,
+  openTrackerTask,
   rejectMeetingTaskProposal,
   taskDispatchEnabled,
   taskDispatchStatus,
+  taskDispatchTrackers,
   updateMeetingTask,
 } from "../../tauri.ts";
 import { dispatchStatusLabel, taskDispatchUiEnabled, type TaskDispatchStatus } from "../../lib/taskDispatch.ts";
 import { TASK_EXPORT_OPTIONS, taskExportErrorMessage, taskExportNotice, type TaskExportFormat } from "../../lib/taskExport.ts";
 import { TaskDispatchSection } from "./TaskDispatchSection.tsx";
+import { TrackerDispatchSection } from "./TrackerDispatchSection.tsx";
+import { TRACKER_NAMES, isTrackerKind, trackerErrorMessage, type TrackerKind } from "../../lib/taskTrackers.ts";
 import {
   PRIORITY_OPTIONS,
   draftFromProposal,
@@ -67,7 +71,8 @@ export function MeetingTasksPanel({ projectId, recordingId }: MeetingTasksPanelP
   const [notice, setNotice] = useState<string>("");
   const [confirmAllPending, setConfirmAllPending] = useState(false);
   const [dispatchOn, setDispatchOn] = useState(false);
-  const [dispatchStatuses, setDispatchStatuses] = useState<Map<string, TaskDispatchStatus>>(new Map());
+  const [dispatchStatuses, setDispatchStatuses] = useState<Map<string, TaskDispatchStatus[]>>(new Map());
+  const [trackers, setTrackers] = useState<TrackerKind[]>([]);
   const requestRef = useRef(0);
   const formId = useId();
   const suggestionsId = `${formId}-assignees`;
@@ -90,13 +95,16 @@ export function MeetingTasksPanel({ projectId, recordingId }: MeetingTasksPanelP
   useEffect(() => {
     if (!taskDispatchUiEnabled(import.meta.env as Record<string, unknown> | undefined)) return;
     void taskDispatchEnabled().then(setDispatchOn).catch(() => setDispatchOn(false));
+    void taskDispatchTrackers().then((kinds) => setTrackers(kinds.filter(isTrackerKind))).catch(() => setTrackers([]));
   }, []);
 
   const reloadDispatch = useCallback(async () => {
     if (!dispatchOn || !projectId || !recordingId) return;
     try {
       const statuses = await taskDispatchStatus(projectId, recordingId);
-      setDispatchStatuses(new Map(statuses.map((status) => [status.taskId, status])));
+      const byTask = new Map<string, TaskDispatchStatus[]>();
+      for (const status of statuses) byTask.set(status.taskId, [...(byTask.get(status.taskId) ?? []), status]);
+      setDispatchStatuses(byTask);
     } catch {
       setDispatchStatuses(new Map());
     }
@@ -304,9 +312,24 @@ export function MeetingTasksPanel({ projectId, recordingId }: MeetingTasksPanelP
                       {` · ${dueDateLabel(task.dueDate)} · ${priorityLabel(task.priority)}`}
                       {task.sourceNodeId ? ` · หลักฐาน ${task.evidenceSegmentIds.length.toLocaleString("th-TH")} ช่วงเสียง` : " · เพิ่มเอง"}
                     </span>
-                    {dispatchOn && dispatchStatuses.has(task.id) ? (
-                      <span className="meeting-tasks__sent">{dispatchStatusLabel(dispatchStatuses.get(task.id))}</span>
-                    ) : null}
+                    {dispatchOn ? (dispatchStatuses.get(task.id) ?? []).map((status) => (
+                      <span key={status.targetKind} className="meeting-tasks__sent">
+                        {dispatchStatusLabel(status)}
+                        {status.status === "sent" && status.externalUrl && isTrackerKind(status.targetKind) ? (
+                          <button
+                            type="button"
+                            className="meeting-tasks__link"
+                            onClick={() => {
+                              const kind = status.targetKind as TrackerKind;
+                              void openTrackerTask(projectId, recordingId, task.id, kind).catch((error) => setNotice(trackerErrorMessage(error)));
+                            }}
+                            aria-label={`เปิดใน ${TRACKER_NAMES[status.targetKind]}: ${task.title}`}
+                          >
+                            <ExternalLink size={12} aria-hidden="true" /> เปิดดู
+                          </button>
+                        ) : null}
+                      </span>
+                    )) : null}
                     {task.description ? <p>{task.description}</p> : null}
                   </div>
                   <div className="meeting-tasks__item-actions">
@@ -350,6 +373,17 @@ export function MeetingTasksPanel({ projectId, recordingId }: MeetingTasksPanelP
           onChanged={() => void reloadDispatch()}
         />
       ) : null}
+      {dispatchOn ? trackers.map((kind) => (
+        <TrackerDispatchSection
+          key={kind}
+          projectId={projectId}
+          recordingId={recordingId}
+          kind={kind}
+          confirmedCount={tasks.length}
+          taskTitles={new Map(tasks.map((task) => [task.id, task.title]))}
+          onChanged={() => void reloadDispatch()}
+        />
+      )) : null}
     </section>
   );
 }

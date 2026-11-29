@@ -22,6 +22,15 @@ import {
 } from "./lib/meetingTasks.ts";
 import type { TaskExportFormat, TaskExportResult } from "./lib/taskExport.ts";
 import {
+  trackerPayload,
+  type TrackerDestination,
+  type TrackerDestinationForm,
+  type TrackerKind,
+  type TrackerOptions,
+  type TrackerPreview,
+  type TrackerSendOutcome,
+} from "./lib/taskTrackers.ts";
+import {
   destinationPayload,
   type CommitOutcome,
   type DispatchPreview,
@@ -406,6 +415,40 @@ export async function taskDispatchCommit(projectId: string, recordingId: string,
 }
 
 /** Opens the save dialog in Rust; `null` means the person cancelled. */
+// Sending tasks to Trello and Notion (FR-122, FR-123). Rust makes every network call.
+export async function taskDispatchTrackers(): Promise<TrackerKind[]> {
+  if (!canInvoke()) return [];
+  return invoke<TrackerKind[]>("task_dispatch_trackers");
+}
+
+export async function getTrackerDestination(projectId: string, kind: TrackerKind): Promise<TrackerDestination | null> {
+  return invoke<TrackerDestination | null>("get_tracker_destination", { projectId, kind });
+}
+
+export async function saveTrackerDestination(projectId: string, kind: TrackerKind, form: TrackerDestinationForm, label?: string | null): Promise<TrackerDestination> {
+  return invoke<TrackerDestination>("save_tracker_destination", { projectId, kind, input: trackerPayload(kind, form, label) });
+}
+
+export async function deleteTrackerDestination(projectId: string, kind: TrackerKind): Promise<void> {
+  await invoke("delete_tracker_destination", { projectId, kind });
+}
+
+export async function trackerDestinationOptions(projectId: string, kind: TrackerKind): Promise<TrackerOptions> {
+  return invoke<TrackerOptions>("tracker_destination_options", { projectId, kind });
+}
+
+export async function trackerDispatchPreview(projectId: string, recordingId: string, kind: TrackerKind, retryTaskIds: string[]): Promise<TrackerPreview> {
+  return invoke<TrackerPreview>("tracker_dispatch_preview", { projectId, recordingId, kind, retryTaskIds });
+}
+
+export async function trackerDispatchSend(projectId: string, recordingId: string, kind: TrackerKind, previewHash: string, retryTaskIds: string[]): Promise<TrackerSendOutcome> {
+  return invoke<TrackerSendOutcome>("tracker_dispatch_send", { projectId, recordingId, kind, previewHash, retryTaskIds });
+}
+
+export async function openTrackerTask(projectId: string, recordingId: string, taskId: string, kind: TrackerKind): Promise<void> {
+  await invoke("open_tracker_task", { projectId, recordingId, taskId, kind });
+}
+
 export async function exportMeetingTasks(projectId: string, recordingId: string, format: TaskExportFormat): Promise<TaskExportResult | null> {
   return invoke<TaskExportResult | null>("export_meeting_tasks", { projectId, recordingId, format });
 }

@@ -67,6 +67,7 @@ jobs:
       - run: npm run test:meeting-tasks
       - run: npm run test:task-dispatch
       - run: npm run test:task-export
+      - run: npm run test:task-trackers
       - run: npm run test:diarization
       - run: npm run test:egress
       - run: npm run test:local-api-client

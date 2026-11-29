@@ -1056,3 +1056,51 @@
   margin: 0;
   font-size: 0.82rem;
 }
+
+/* Trello and Notion (FR-122): per-destination status, raw body, resend picks. */
+.meeting-tasks__item-main .meeting-tasks__sent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.meeting-tasks__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  font-size: 0.78rem;
+}
+
+.meeting-tasks__preview td code {
+  font-size: 0.75rem;
+  user-select: all;
+}
+
+.meeting-tasks__json {
+  max-height: 240px;
+  margin: 6px 0 0;
+  padding: 8px;
+  overflow: auto;
+  border: 1px solid var(--review-border);
+  border-radius: 8px;
+  font-size: 0.72rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+fieldset.meeting-tasks__check {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--review-border);
+  border-radius: 10px;
+  font-size: 0.8rem;
+}
+
+fieldset.meeting-tasks__check legend {
+  padding: 0 4px;
+  color: var(--review-muted);
+}

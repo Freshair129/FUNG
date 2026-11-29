@@ -1,5 +1,5 @@
 ---
-version: "0.2.3b"
+version: "0.2.4b"
 created_at: "2026-09-21T03:45:30+07:00,RWANG,base-b336f33"
 last_update: "2026-11-29,Claude"
 status: "candidate"
@@ -306,6 +306,19 @@ events store hashes, counts and error codes, not the request body. AI
 proposals that were not confirmed, transcript text, audio and local paths are
 never part of the payload. Spec: `docs/specs/2026-11-27-meeting-task-assignment-and-dispatch.md` §6.2.
 
+### 1.12 Task dispatch to Trello and Notion — confirmed task fields leave the machine
+
+| Path | Payload | Destination | Consent gate |
+|---|---|---|---|
+| `task_trackers.rs` (`HttpsTrackerTransport`) | One request per **confirmed** task: title, optional description, assignee display name, due date, priority, a source label (project name · meeting title · date) and a FUNG reference derived from the idempotency key. Trello gets a card body (`idList`, `name`, `desc`, `due`, `pos`); Notion gets a page body (database parent, title property, optional date property, text blocks). No transcript, quote, audio, speaker list, local path or confidence. Credentials travel only in headers (Trello `Authorization: OAuth …`, Notion `Bearer`). | `https://api.trello.com` (`GET /1/boards/{id}`, `POST /1/cards`) and `https://api.notion.com` (`GET /v1/databases/{id}`, `POST /v1/pages`) only; any other method, host or path is refused before a connection opens. Internet egress. | Off unless `FUNG_TASK_DISPATCH=1` plus `FUNG_TASK_DISPATCH_TRELLO=1` or `FUNG_TASK_DISPATCH_NOTION=1` (native) and `VITE_FUNG_TASK_DISPATCH=1` (UI). The read call runs only on "ทดสอบการเชื่อมต่อ". A send needs the local preview and one press of "ส่งไป …"; the preview hash must still match. Responses are reduced to an id and a link back into the tracker. |
+
+Both trackers use the same pinned client as §1.11 (https only, no redirects,
+no proxy, 10 s / 20 s timeouts, 1 MB response cap). Neither API takes an
+idempotency key, so a timeout after sending or a 5xx is stored as `unknown`
+and is not resent until the person checks the tracker and asks again. The
+credentials live in the OS keyring under `task-destinations/trello:<project>`
+or `task-destinations/notion:<project>`. Spec: `docs/specs/2026-11-27-meeting-task-assignment-and-dispatch.md` §7.2a.
+
 ---
 
 ## 2. Inbound exposure
@@ -358,6 +371,7 @@ the absolute database path — a small disclosure to any process on the machine
 ---
 
 ## 3. Fixed by this audit
+
 
 ### 3.1 The transcription worker was offline by habit, not by constraint
 
@@ -482,6 +496,7 @@ Required negative verification: local-only zero new egress; no bytes before appl
 | 0.2.0b → 0.2.1b | Registered the local Meeting & Task Manager action-draft model path (§1.3b). |
 | 0.2.1b → 0.2.2b | Registered the in-app diarization add-on download, model fetch and fixed Hugging Face pages (§1.8). |
 | 0.2.2b → 0.2.3b | Registered confirmed-task dispatch to Zuri Mission Control over HTTPS (§1.11). |
+| 0.2.3b → 0.2.4b | Registered confirmed-task dispatch to Trello and Notion (§1.12). |
 
 ## CHANGELOG
 
@@ -491,4 +506,5 @@ Required negative verification: local-only zero new egress; no bytes before appl
 | 0.2.0b | 2026-09-25 | candidate | Registered bounded local Meeting Agent model proposal egress and consent gate. | working-tree | RWANG |
 | 0.2.1b | 2026-10-01 | candidate | Registered the bearer-gated, loopback-only Meeting & Task Manager action-draft egress. | working-tree | RWANG |
 | 0.2.2b | 2026-11-26 | candidate | Registered the user-initiated diarization add-on (PyPI wheels), `--fetch-only` model fetch and fixed Hugging Face page opener (#137). | pending | Claude |
-| 0.2.3b | 2026-11-29 | candidate | Registered the flag-gated, three-step dry-run/commit dispatch of confirmed tasks to Zuri (`task_dispatch.rs`). | pending | Claude |
+| 0.2.3b | 2026-11-29 | candidate | Registered the flag-gated, three-step dry-run/commit dispatch of confirmed tasks to Zuri (`task_dispatch.rs`). | d4921b7 | Claude |
+| 0.2.4b | 2026-11-29 | candidate | Registered the flag-gated, per-tracker dispatch of confirmed tasks to Trello and Notion (`task_trackers.rs`). | pending | Claude |

@@ -20,6 +20,7 @@ import {
   type MeetingTaskDraft,
   type RecordingMeetingTasks,
 } from "./lib/meetingTasks.ts";
+import type { TaskExportFormat, TaskExportResult } from "./lib/taskExport.ts";
 import {
   destinationPayload,
   type CommitOutcome,
@@ -402,6 +403,11 @@ export async function taskDispatchDryRun(projectId: string, recordingId: string,
 
 export async function taskDispatchCommit(projectId: string, recordingId: string, previewHash: string): Promise<CommitOutcome> {
   return invoke<CommitOutcome>("task_dispatch_commit", { projectId, recordingId, previewHash });
+}
+
+/** Opens the save dialog in Rust; `null` means the person cancelled. */
+export async function exportMeetingTasks(projectId: string, recordingId: string, format: TaskExportFormat): Promise<TaskExportResult | null> {
+  return invoke<TaskExportResult | null>("export_meeting_tasks", { projectId, recordingId, format });
 }
 
 export async function createProject(name: string): Promise<Project> {

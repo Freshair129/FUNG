@@ -20,7 +20,7 @@ No new product requirement was allocated by this scaffold.
 
 | Prefix | Existing IDs found | Next candidate | Notes |
 |---|---:|---:|---|
-| `FR` | `101–116`, `118–119`, `121`, `123` | `FR-117` | Existing live-meeting source remains canonical. `FR-120` and `FR-122` are reserved by the approved meeting task dispatch spec (2026-11-27). |
+| `FR` | `101–116`, `118–121`, `123` | `FR-117` | Existing live-meeting source remains canonical. `FR-122` is reserved by the approved meeting task dispatch spec (2026-11-27). |
 | `NFR` | `101–110` | `NFR-111` | Existing live-meeting source remains canonical. |
 | `BR` | `101–108` | `BR-109` | Existing live-meeting source remains canonical. |
 | `AC` | `101–112` | `AC-113` | Existing live-meeting source remains canonical. |

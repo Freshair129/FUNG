@@ -1,16 +1,17 @@
-// @req FR-118, FR-119
-// @spec docs/specs/2026-11-27-meeting-task-assignment-and-dispatch.md §4, §8
+// @req FR-118, FR-119, FR-120
+// @spec docs/specs/2026-11-27-meeting-task-assignment-and-dispatch.md §4, §5, §8
 // @tested tests/meetingTasks.test.mjs
 //
 // Review, edit, assign, confirm or reject the AI's proposed tasks for one
 // recording. Everything stays on this machine.
 
-import { Check, ClipboardList, Pencil, Plus, Trash2, X } from "lucide-react";
+import { Check, ClipboardList, Download, Pencil, Plus, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import {
   cancelMeetingTask,
   confirmMeetingTaskProposal,
   createMeetingTask,
+  exportMeetingTasks,
   listRecordingMeetingTasks,
   rejectMeetingTaskProposal,
   taskDispatchEnabled,
@@ -18,6 +19,7 @@ import {
   updateMeetingTask,
 } from "../../tauri.ts";
 import { dispatchStatusLabel, taskDispatchUiEnabled, type TaskDispatchStatus } from "../../lib/taskDispatch.ts";
+import { TASK_EXPORT_OPTIONS, taskExportErrorMessage, taskExportNotice, type TaskExportFormat } from "../../lib/taskExport.ts";
 import { TaskDispatchSection } from "./TaskDispatchSection.tsx";
 import {
   PRIORITY_OPTIONS,
@@ -140,6 +142,18 @@ export function MeetingTasksPanel({ projectId, recordingId }: MeetingTasksPanelP
       const message = meetingTaskErrorMessage(error);
       if (editing) setFormError(message);
       else setNotice(message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // Export writes a file only after the native save dialog; nothing leaves the machine.
+  const exportTasks = async (format: TaskExportFormat) => {
+    setBusy(`export:${format}`);
+    try {
+      setNotice(taskExportNotice(await exportMeetingTasks(projectId, recordingId, format)));
+    } catch (error) {
+      setNotice(taskExportErrorMessage(error));
     } finally {
       setBusy(null);
     }
@@ -309,6 +323,24 @@ export function MeetingTasksPanel({ projectId, recordingId }: MeetingTasksPanelP
           );
         })}
       </ul>
+
+      <div className="meeting-tasks__export" role="group" aria-label="ส่งออกงาน">
+        <h4 className="meeting-tasks__group"><Download size={14} aria-hidden="true" /> ส่งออกงาน</h4>
+        <p className="meeting-tasks__hint">ไฟล์มีเฉพาะงานที่ยืนยันแล้ว ข้อเสนอ AI ที่ยังไม่ตรวจจะไม่อยู่ในไฟล์</p>
+        <div className="meeting-tasks__item-actions">
+          {TASK_EXPORT_OPTIONS.map((option) => (
+            <button
+              key={option.format}
+              type="button"
+              onClick={() => void exportTasks(option.format)}
+              disabled={busy !== null || !data || (option.format === "csv" && tasks.length === 0)}
+              title={option.hint}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+      </div>
 
       {dispatchOn ? (
         <TaskDispatchSection

@@ -84,6 +84,7 @@ mod mobile;
 mod product_mcp;
 mod product_mcp_transport;
 mod task_dispatch;
+mod task_export;
 #[rustfmt::skip]
 mod native_auth;
 mod native_recorder;
@@ -2258,6 +2259,76 @@ fn cancel_meeting_task(
         expected_revision,
         &now(),
     )
+    .map_err(AppError::InvalidInput)
+}
+
+/// Exports the recording's confirmed tasks to a file the person picks.
+/// Resolves to `None` when the save dialog is cancelled. No network.
+///
+/// @req FR-120
+#[tauri::command]
+async fn export_meeting_tasks(
+    project_id: String,
+    recording_id: String,
+    format: String,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<Option<task_export::ExportResult>> {
+    let format = task_export::ExportFormat::parse(&format).map_err(AppError::InvalidInput)?;
+    let storage = state.genesis.clone();
+    let document = {
+        let storage = storage.clone();
+        let project_id = project_id.clone();
+        let recording_id = recording_id.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            task_export::build_export(&storage, &project_id, &recording_id, format, &now())
+        })
+        .await
+        .map_err(|_| AppError::InvalidInput("export_interrupted".into()))?
+        .map_err(AppError::InvalidInput)?
+    };
+    #[cfg(desktop)]
+    let selected = {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        app.dialog()
+            .file()
+            .add_filter(format.filter_label(), &[format.extension()])
+            .set_file_name(&document.suggested_name)
+            .save_file(move |selection| {
+                let path = selection.and_then(|value| value.into_path().ok());
+                let _ = sender.send(path);
+            });
+        tauri::async_runtime::spawn_blocking(move || {
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(300))
+                .ok()
+                .flatten()
+        })
+        .await
+        .ok()
+        .flatten()
+    };
+    #[cfg(mobile)]
+    let selected: Option<PathBuf> = {
+        let _ = &app;
+        None
+    };
+    let Some(path) = selected else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        task_export::write_export(
+            &storage,
+            &project_id,
+            &recording_id,
+            &document,
+            &path,
+            &now(),
+        )
+    })
+    .await
+    .map_err(|_| AppError::InvalidInput("export_interrupted".into()))?
+    .map(Some)
     .map_err(AppError::InvalidInput)
 }
 
@@ -7579,6 +7650,7 @@ pub fn run() {
             create_meeting_task,
             update_meeting_task,
             cancel_meeting_task,
+            export_meeting_tasks,
             task_dispatch_enabled,
             get_task_destination,
             save_task_destination,

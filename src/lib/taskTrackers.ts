@@ -34,11 +34,19 @@ export type TrackerDestinationForm = {
   token: string;
 };
 
-export type TrackerOptions = {
-  containerName: string | null;
-  lists: Array<{ id: string; name: string }>;
+export type NotionDataSource = {
+  id: string;
+  name: string;
   titleProperty: string | null;
   dateProperties: string[];
+};
+
+export type TrackerOptions = {
+  containerName: string | null;
+  /** Trello: the open lists of the board. */
+  lists: Array<{ id: string; name: string }>;
+  /** Notion: the database's data sources; the task goes into one of them. */
+  dataSources: NotionDataSource[];
 };
 
 export type TrackerPreviewItem = {
@@ -109,7 +117,9 @@ export function trackerPayload(kind: TrackerKind, form: TrackerDestinationForm, 
 export function trackerLabel(kind: TrackerKind, options: TrackerOptions | null, target: string): string {
   const name = TRACKER_NAMES[kind];
   if (!options?.containerName) return name;
-  const list = kind === "trello" ? options.lists.find((item) => item.id === target)?.name : null;
+  const list = kind === "trello"
+    ? options.lists.find((item) => item.id === target)?.name
+    : options.dataSources.length > 1 ? options.dataSources.find((item) => item.id === target)?.name : null;
   return list ? `${name} · ${options.containerName} / ${list}` : `${name} · ${options.containerName}`;
 }
 
@@ -155,7 +165,8 @@ const COMMON: Record<string, string> = {
   trello_key_and_token_required: "ใส่ทั้ง API key และ token ของ Trello",
   trello_key_invalid: "API key ของ Trello มีรูปแบบไม่ถูกต้อง",
   notion_database_invalid: "ใส่ลิงก์ database ของ Notion หรือรหัส database",
-  notion_title_property_invalid: "ชื่อ property หัวเรื่องไม่ถูกต้อง",
+  notion_data_source_invalid: "เลือกแหล่งข้อมูลจากรายการหลังทดสอบการเชื่อมต่อ",
+  notion_no_data_source: "database นี้ไม่มีแหล่งข้อมูลที่ integration เข้าถึงได้",
   notion_date_property_invalid: "ชื่อ property วันที่ไม่ถูกต้อง",
 };
 
@@ -165,7 +176,7 @@ const PER_KIND: Record<string, (name: string) => string> = {
   not_found: (name) => name === "Notion"
     ? "ไม่พบ database หรือยังไม่ได้เชิญ integration เข้า database นี้ (Connections ใน Notion)"
     : "ไม่พบบอร์ดหรือลิสต์นี้ใน Trello",
-  conflict: (name) => `${name} มีการแก้ไขชนกัน ลองส่งใหม่`,
+  conflict: (name) => `${name} มีการแก้ไขชนกัน ไม่แน่ใจว่างานถูกสร้างหรือยัง`,
   rate_limited: (name) => `${name} จำกัดจำนวนคำขอ รอสักครู่แล้วส่งงานที่เหลือ`,
   rejected: (name) => `${name} ไม่รับข้อมูลงานนี้`,
   server: (name) => `${name} ขัดข้อง ไม่แน่ใจว่างานถูกสร้างหรือยัง`,

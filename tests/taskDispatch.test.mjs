@@ -60,7 +60,12 @@ test("an empty key keeps the stored one and codes read in Thai", () => {
     { baseUrl: "https://z.example.com", workspaceCode: "WS", projectCode: null, workstreamCode: null, token: null },
   );
   assert.match(dispatchErrorMessage(new Error("invalid input: zuri_identity_not_linked")), /ยังไม่ถูกผูก/);
-  assert.match(dispatchErrorMessage("invalid input: zuri_timeout"), /ไม่เกิดงานซ้ำ/);
+  // The outcome of a timed-out commit is unknown: never promise it is safe.
+  assert.match(dispatchErrorMessage("invalid input: zuri_timeout"), /ไม่แน่ใจว่างานถูกบันทึกหรือยัง/);
+  assert.match(dispatchErrorMessage("invalid input: zuri_key_invalid"), /apik_/);
+  const unknown = { taskId: "t", taskRevision: 1, status: "unknown", externalRef: null, errorCode: "zuri_timeout", finishedAt: null };
+  assert.match(dispatchStatusLabel(unknown), /^ไม่แน่ใจว่าส่งถึง Zuri ไหม/);
+  assert.match(dispatchStatusLabel({ ...unknown, errorCode: "zuri_idempotency_conflict" }), /เคยรับงานชุดนี้ไปแล้ว/);
   assert.equal(dispatchErrorMessage("something else"), "ส่งงานไม่สำเร็จ ลองอีกครั้ง");
   assert.equal(dispatchStatusLabel({ taskId: "t", taskRevision: 1, status: "sent", externalRef: null, errorCode: null, finishedAt: null }), "ส่งเข้า Zuri แล้ว");
 });

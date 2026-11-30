@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "model": {
+    "id": "pyannote/wespeaker-voxceleb-resnet34-LM",
+    "revision": "<pinned-in-P2>",
+    "sha256": "<pinned-in-P2>"
+  },
+  "preprocessingId": "pcm16k-mono-vad-v1",
+  "dimension": 4,
+  "embeddings": [
+    { "spanId": "span-1", "speechMs": 12400, "vector": [0.12, -0.40, 0.88, 0.05] },
+    { "spanId": "span-2", "speechMs": 3100, "vector": null, "error": "AUDIO_TOO_SHORT" }
+  ]
+}

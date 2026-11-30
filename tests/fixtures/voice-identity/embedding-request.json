@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "operation": "embed",
+  "model": {
+    "id": "pyannote/wespeaker-voxceleb-resnet34-LM",
+    "revision": "<pinned-in-P2>",
+    "sha256": "<pinned-in-P2>"
+  },
+  "preprocessingId": "pcm16k-mono-vad-v1",
+  "audioFormat": { "encoding": "pcm_s16le", "sampleRate": 16000, "channels": 1 },
+  "spans": [
+    { "spanId": "span-1", "byteLength": 396800 },
+    { "spanId": "span-2", "byteLength": 99200 }
+  ]
+}

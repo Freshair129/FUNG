@@ -28,6 +28,7 @@
     "test:desktop-bootstrap": "node --test --experimental-strip-types tests/desktopBootstrap.test.mjs",
     "test:release": "node --test --experimental-strip-types tests/releaseDistribution.test.mjs",
     "test:meeting-intelligence-contract": "node --test --experimental-strip-types tests/meetingIntelligenceContract.test.mjs tests/meetingIntelligenceUi.test.mjs",
+    "test:voice-identity-contract": "node --test tests/voiceIdentityContract.test.mjs",
     "test:knowledge-extract": "python tests/knowledge_extract.test.py",
     "test:transcribe-live-window": "python tests/transcribeLiveWindow.test.py",
     "test:transcribe-transformers-candidate": "python tests/transcribeTransformersCandidate.test.py",

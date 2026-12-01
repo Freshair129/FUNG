@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "corpusId": "fung-voice-p2-example",
+  "speakers": [
+    { "code": "spk-01", "inGallery": true, "consent": { "ref": "consent-spk-01", "signedOn": "2026-12-02", "withdrawn": false } },
+    { "code": "spk-02", "inGallery": true, "consent": { "ref": "consent-spk-02", "signedOn": "2026-12-02", "withdrawn": false } },
+    { "code": "spk-03", "inGallery": false, "consent": { "ref": "consent-spk-03", "signedOn": "2026-12-02", "withdrawn": false } }
+  ],
+  "items": [
+    { "id": "e-spk-01-1", "split": "enrollment", "speaker": "spk-01", "audio": "enrollment/spk-01-1.wav" },
+    { "id": "e-spk-01-2", "split": "enrollment", "speaker": "spk-01", "audio": "enrollment/spk-01-2.wav" },
+    { "id": "e-spk-01-3", "split": "enrollment", "speaker": "spk-01", "audio": "enrollment/spk-01-3.wav" },
+    { "id": "e-spk-02-1", "split": "enrollment", "speaker": "spk-02", "audio": "enrollment/spk-02-1.wav" },
+    { "id": "e-spk-02-2", "split": "enrollment", "speaker": "spk-02", "audio": "enrollment/spk-02-2.wav" },
+    { "id": "e-spk-02-3", "split": "enrollment", "speaker": "spk-02", "audio": "enrollment/spk-02-3.wav" },
+    { "id": "m-s2-01", "split": "calibration", "audio": "calibration/m-s2-01.wav", "reference": "calibration/m-s2-01.rttm", "conditions": ["thai", "shared_mic", "overlap"] },
+    { "id": "m-s2-02", "split": "calibration", "audio": "calibration/m-s2-02.wav", "reference": "calibration/m-s2-02.rttm", "conditions": ["code_switch", "system_channel"] },
+    { "id": "m-s3-01", "split": "test", "audio": "test/m-s3-01.wav", "reference": "test/m-s3-01.rttm", "conditions": ["thai", "code_switch", "shared_mic", "overlap"] },
+    { "id": "m-s3-02", "split": "test", "audio": "test/m-s3-02.wav", "reference": "test/m-s3-02.rttm", "conditions": ["system_channel"] }
+  ]
+}

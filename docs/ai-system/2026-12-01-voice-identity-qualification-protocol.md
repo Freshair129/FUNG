@@ -1,5 +1,5 @@
 ---
-version: "0.1.0b"
+version: "0.1.1b"
 created_at: "2026-12-01"
 last_update: "2026-12-01"
 status: "draft"
@@ -76,14 +76,24 @@ attributes:
 - ถ้าไม่มี candidate ผ่าน gate: P3 ยังเริ่มได้เฉพาะ manual workflow; automatic suggestions ปิดไว้ตาม domain design §8
 - Owner รับทราบผลก่อนเริ่ม P3
 
+## 7. Harness
+
+- Logic: `scripts/voice_identity_qualification.py` (tests: `npm run test:voice-identity-qualification`)
+- Runner: `scripts/qualify_voice_identity.py --stage calibrate|test` (offline, model ต้องอยู่ใน cache ที่ revision ที่ pin)
+- Manifest ตัวอย่าง: `tests/fixtures/voice-identity/qualification-manifest.example.json`
+- แบบฟอร์มยินยอม (ร่าง): [voice-identity-p2-consent-form.md](voice-identity-p2-consent-form.md)
+- แผนและขั้นตอนของ owner: [P2 harness plan](../plans/2026-12-01-voice-identity-p2-qualification-harness.md)
+
 ## Version Diff
 
 | Version | Change |
 | --- | --- |
+| 0.1.1b | Linked the P2 harness, manifest example and consent form draft. |
 | 0.1.0b | First P2 protocol from owner decision OD-03. |
 
 ## CHANGELOG
 
 | Version | Date | Status | Summary | Commit Hash | Agent |
 | --- | --- | --- | --- | --- | --- |
+| 0.1.1b | 2026-12-01 | draft | Linked harness, manifest example and consent form draft. | working-tree | CLAUDE |
 | 0.1.0b | 2026-12-01 | draft | Initial qualification protocol for WeSpeaker vs ECAPA on a consented internal Thai corpus. | working-tree | CLAUDE |

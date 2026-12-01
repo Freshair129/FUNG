@@ -1075,12 +1075,15 @@ export class RecordingReviewController {
   public async queueExistingJob(
     selection: RecordingKey,
     jobType: string,
+    options?: { useConfirmedNames?: boolean },
   ): Promise<Job> {
     if (!sameKey(selection, this.currentSelection)) {
       throw reviewError("SCOPE_MISMATCH", "งานนี้ไม่ตรงกับการบันทึกที่เลือก");
     }
     return this.startRequest(() =>
-      this.bridge.createJob(jobType, selection.projectId, selection.recordingId),
+      options?.useConfirmedNames === true
+        ? this.bridge.createJob(jobType, selection.projectId, selection.recordingId, { useConfirmedNames: true })
+        : this.bridge.createJob(jobType, selection.projectId, selection.recordingId),
     );
   }
 
@@ -2485,6 +2488,7 @@ function ReviewActionsPanel({
   actions: RecordingReviewActions;
 }) {
   const [pending, setPending] = useState<string | null>(null);
+  const [confirmedNames, setConfirmedNames] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [detailedReadiness, setDetailedReadiness] =
     useState<DetailedTranscriptionReadiness | null>(null);
@@ -2567,6 +2571,8 @@ function ReviewActionsPanel({
   };
 
   const queue = async (jobType: string, label: string) => {
+    const useConfirmedNames =
+      (jobType === "export.render" || jobType === "summary.generate") && confirmedNames;
     const routedBlockReason = routedTranscriptionBlockReason(
       jobType,
       recordingSource,
@@ -2587,10 +2593,19 @@ function ReviewActionsPanel({
     setPending(jobType);
     setNotice(null);
     try {
-      const job = await actions.queueExistingJob(selection, jobType);
+      const job = await actions.queueExistingJob(
+        selection,
+        jobType,
+        useConfirmedNames ? { useConfirmedNames: true } : undefined,
+      );
       setNotice("สร้างคำขอ" + label + "แล้ว สถานะงาน: " + job.status);
     } catch (error: unknown) {
-      setNotice(normalizeReviewError(error).message);
+      const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+      setNotice(
+        raw.includes("LOCAL_OWNER_LOCKED")
+          ? "กรุณาปลดล็อก local owner vault ก่อนใช้ชื่อบุคคลที่ยืนยันแล้ว"
+          : normalizeReviewError(error).message,
+      );
     } finally {
       setPending(null);
     }
@@ -2607,6 +2622,15 @@ function ReviewActionsPanel({
         </div>
       </div>
       <div className="recording-review__action-grid">
+        <label className="recording-review__muted">
+          <input
+            type="checkbox"
+            checked={confirmedNames}
+            onChange={(event) => setConfirmedNames(event.target.checked)}
+            disabled={pending !== null}
+          />{" "}
+          ใช้ชื่อบุคคลที่ยืนยันแล้ว
+        </label>
         <button
           type="button"
           className="recording-review__button recording-review__button--primary"
@@ -3331,8 +3355,8 @@ export function RecordingReview({
         controller.correctSegment(key, segmentId, correctedText),
       renameSpeaker: (speakerId, displayName) =>
         controller.renameSpeaker(speakerId, displayName),
-      queueExistingJob: (key, jobType) =>
-        controller.queueExistingJob(key, jobType),
+      queueExistingJob: (key, jobType, options) =>
+        controller.queueExistingJob(key, jobType, options),
       diarizationReadiness: () => controller.diarizationReadiness(),
       detailedTranscriptionReadiness: () =>
         controller.detailedTranscriptionReadiness(),

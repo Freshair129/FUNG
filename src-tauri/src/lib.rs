@@ -2688,10 +2688,32 @@ fn create_job(
     job_type: String,
     project_id: Option<String>,
     recording_id: Option<String>,
+    use_confirmed_names: Option<bool>,
     state: State<'_, AppState>,
 ) -> AppResult<Job> {
     let (kind, transcription_mode) =
         job_engine::parse_job_request(&job_type).map_err(AppError::InvalidInput)?;
+    // Person names are opt-in per user action and need the owner unlocked at
+    // this moment; automatic jobs never pass this flag.
+    let use_confirmed_names = use_confirmed_names.unwrap_or(false);
+    if use_confirmed_names {
+        if !matches!(
+            kind,
+            job_engine::JobKind::ExportRender | job_engine::JobKind::SummaryGenerate
+        ) {
+            return Err(AppError::InvalidInput(
+                "useConfirmedNames applies only to export.render and summary.generate".to_string(),
+            ));
+        }
+        let unlocked = state
+            .meeting_owner_session
+            .lock()
+            .expect("meeting owner session mutex poisoned")
+            .is_some();
+        if !unlocked {
+            return Err(AppError::Genesis("LOCAL_OWNER_LOCKED".to_string()));
+        }
+    }
     let project_id =
         project_id.ok_or_else(|| AppError::InvalidInput("job needs a project".to_string()))?;
     let recording_id = recording_id.filter(|value| !value.trim().is_empty());
@@ -2713,11 +2735,12 @@ fn create_job(
     }
     let id = state
         .jobs
-        .enqueue_with_transcription_mode(
+        .enqueue_with_options(
             kind,
             &project_id,
             recording_id.as_deref(),
             transcription_mode,
+            use_confirmed_names,
         )
         .map_err(AppError::Genesis)?;
     job_by_id(&state.genesis, &id)
@@ -3612,6 +3635,38 @@ fn meeting_people_list(
         .as_ref()
         .ok_or_else(|| AppError::Genesis("LOCAL_OWNER_LOCKED".to_string()))?;
     genesis_adapter::list_meeting_people(&state.genesis, session, &request)
+        .map_err(AppError::Genesis)
+}
+
+#[tauri::command]
+fn meeting_people_roster_list(
+    request: meeting_intelligence_schema::MeetingRosterListRequest,
+    state: State<'_, AppState>,
+) -> AppResult<meeting_intelligence_schema::MeetingRosterSnapshot> {
+    let owner = state
+        .meeting_owner_session
+        .lock()
+        .expect("meeting owner session mutex poisoned");
+    let session = owner
+        .as_ref()
+        .ok_or_else(|| AppError::Genesis("LOCAL_OWNER_LOCKED".to_string()))?;
+    genesis_adapter::list_recording_participants(&state.genesis, session, &request.scope)
+        .map_err(AppError::Genesis)
+}
+
+#[tauri::command]
+fn meeting_people_roster_set(
+    request: meeting_intelligence_schema::MeetingRosterSetRequest,
+    state: State<'_, AppState>,
+) -> AppResult<meeting_intelligence_schema::MeetingRosterSnapshot> {
+    let owner = state
+        .meeting_owner_session
+        .lock()
+        .expect("meeting owner session mutex poisoned");
+    let session = owner
+        .as_ref()
+        .ok_or_else(|| AppError::Genesis("LOCAL_OWNER_LOCKED".to_string()))?;
+    genesis_adapter::set_recording_participants(&state.genesis, session, &request)
         .map_err(AppError::Genesis)
 }
 
@@ -7885,6 +7940,8 @@ pub fn run() {
             meeting_knowledge_metric_save,
             meeting_knowledge_metric_compute,
             meeting_people_list,
+            meeting_people_roster_list,
+            meeting_people_roster_set,
             meeting_people_profile_create,
             meeting_people_profile_update,
             meeting_people_profile_archive,

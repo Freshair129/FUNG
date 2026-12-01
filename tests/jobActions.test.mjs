@@ -10,7 +10,7 @@ import {
   resolveJobAction,
 } from "../src/lib/jobActions.ts";
 globalThis.window = {};
-const { beginTranscriptLoad, settleTranscriptLoad } = await import("../src/tauri.ts");
+const { beginTranscriptLoad, settleTranscriptLoad, createJob } = await import("../src/tauri.ts");
 
 /**
  * The whole point of this module is that a button either does something or
@@ -414,4 +414,35 @@ test("export queue records source artifacts and transcodes supported imported fo
     /const artifacts = state\.data \?\? \[\][\s\S]*artifacts\.map\(\(artifact\) => \([\s\S]*\{artifact\.kind\.toUpperCase\(\)\}[\s\S]*exportArtifactFilename\(artifact\.filePath\)/,
     "the review surface must display the persisted artifact kinds, including audio exports",
   );
+});
+
+test("create_job carries useConfirmedNames only when it is explicitly requested", async () => {
+  const calls = [];
+  globalThis.window.__TAURI_INTERNALS__ = {
+    invoke: async (command, args) => {
+      calls.push({ command, args });
+      return { id: "job-1", status: "queued" };
+    },
+  };
+  try {
+    await createJob("summary.generate", "p1", "r1", { useConfirmedNames: true });
+    await createJob("export.render", "p1", "r1");
+    await createJob("export.render", "p1", "r1", { useConfirmedNames: false });
+  } finally {
+    delete globalThis.window.__TAURI_INTERNALS__;
+  }
+  assert.deepEqual(calls.map(({ command, args }) => ({ command, args })), [
+    { command: "create_job", args: { jobType: "summary.generate", projectId: "p1", recordingId: "r1", useConfirmedNames: true } },
+    { command: "create_job", args: { jobType: "export.render", projectId: "p1", recordingId: "r1" } },
+    { command: "create_job", args: { jobType: "export.render", projectId: "p1", recordingId: "r1" } },
+  ]);
+});
+
+test("the review surface offers confirmed names only for export and summary", () => {
+  // The checkbox wiring lives inside a React component the node runner cannot
+  // render; the controller and bridge halves are covered behaviourally above
+  // and in callmdRecordingReview.test.mjs.
+  const review = readFileSync("src/components/desktop/RecordingReview.tsx", "utf8");
+  assert.match(review, /ใช้ชื่อบุคคลที่ยืนยันแล้ว/);
+  assert.match(review, /\(jobType === "export\.render" \|\| jobType === "summary\.generate"\) && confirmedNames/);
 });

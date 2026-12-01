@@ -5,17 +5,25 @@ import type {
   MeetingPeopleLink,
   MeetingPeopleProfile,
   MeetingPeopleSnapshot,
-  NativeMeetingScope,
+  MeetingScope,
 } from "../lib/meetingIntelligence.ts";
+import { keepActiveRosterSelection, peopleErrorMessage, rosterErrorMessage } from "../lib/meetingIntelligence.ts";
 
 type Props = {
   projectId: string;
-  scope: NativeMeetingScope | null;
+  /** Recording-wide: links bind to the speakers this recording's transcript shows. */
+  scope: MeetingScope | null;
   service: MeetingIntelligenceService;
   enabled: boolean;
   accountLifecycleRevision: number;
   accountLifecycleRef: { current: number };
 };
+
+/** Chosen by the link's format, not by whether its name could be decrypted. */
+function linkTitle(link: MeetingPeopleLink): string {
+  if (link.earlierFormat) return "ลิงก์รูปแบบเดิม · ไม่ใช้ตั้งชื่อ";
+  return link.displayName || "อ่านชื่อไม่ได้ในตอนนี้";
+}
 
 function linkStatusLabel(link: MeetingPeopleLink): string {
   if (link.status === "stale") return "หลักฐานหรือโปรไฟล์เปลี่ยนแล้ว · ตรวจทานใหม่";
@@ -32,18 +40,22 @@ export function MeetingPeoplePanel({ projectId, scope, service, enabled, account
   const [profileId, setProfileId] = useState("");
   const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState("");
+  const [rosterRevision, setRosterRevision] = useState(0);
+  const [rosterSelected, setRosterSelected] = useState<string[]>([]);
+  const [rosterError, setRosterError] = useState<string | null>(null);
+  const [rosterNotice, setRosterNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const currentSnapshot = enabled ? snapshot : null;
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (): Promise<MeetingPeopleSnapshot | null> => {
     if (!scope || !enabled) {
       setSnapshot(null);
-      return;
+      return null;
     }
     const accountLifecycle = accountLifecycleRevision;
     const result = await service.people(scope);
-    if (accountLifecycleRef.current !== accountLifecycle) return;
+    if (accountLifecycleRef.current !== accountLifecycle) return null;
     setSnapshot(result);
     setSpeakerId((current) => current && result.speakers.some((row) => row.speakerId === current)
       ? current
@@ -51,6 +63,7 @@ export function MeetingPeoplePanel({ projectId, scope, service, enabled, account
     setProfileId((current) => current && result.profiles.some((row) => row.profileId === current)
       ? current
       : result.profiles[0]?.profileId ?? "");
+    return result;
   }, [accountLifecycleRef, accountLifecycleRevision, enabled, scope, service]);
 
   useEffect(() => {
@@ -80,6 +93,54 @@ export function MeetingPeoplePanel({ projectId, scope, service, enabled, account
     return () => { cancelled = true; };
   }, [accountLifecycleRef, accountLifecycleRevision, enabled, scope, service]);
 
+  const loadRoster = useCallback(async () => {
+    if (!scope || !enabled) {
+      setRosterRevision(0);
+      setRosterSelected([]);
+      return;
+    }
+    const accountLifecycle = accountLifecycleRevision;
+    try {
+      const roster = await service.rosterList(scope);
+      if (accountLifecycleRef.current !== accountLifecycle) return;
+      setRosterRevision(roster.revision);
+      setRosterSelected(roster.profileIds);
+      setRosterError(null);
+    } catch (cause) {
+      if (accountLifecycleRef.current === accountLifecycle) setRosterError(rosterErrorMessage(cause));
+    }
+  }, [accountLifecycleRef, accountLifecycleRevision, enabled, scope, service]);
+
+  useEffect(() => {
+    setRosterNotice(null);
+    setRosterError(null);
+    void loadRoster();
+  }, [loadRoster]);
+
+  const saveRoster = useCallback(async () => {
+    if (!scope || !enabled || busy) return;
+    const accountLifecycle = accountLifecycleRevision;
+    setBusy(true);
+    setRosterError(null);
+    setRosterNotice(null);
+    try {
+      const roster = await service.rosterSet(scope, rosterSelected, rosterRevision);
+      if (accountLifecycleRef.current !== accountLifecycle) return;
+      setRosterRevision(roster.revision);
+      setRosterSelected(roster.profileIds);
+      setRosterNotice("บันทึกรายชื่อผู้เข้าประชุมแล้ว");
+    } catch (cause) {
+      if (accountLifecycleRef.current === accountLifecycle) setRosterError(rosterErrorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  }, [accountLifecycleRef, accountLifecycleRevision, busy, enabled, rosterRevision, rosterSelected, scope, service]);
+
+  const toggleRoster = (id: string) => {
+    setRosterNotice(null);
+    setRosterSelected((current) => current.includes(id) ? current.filter((value) => value !== id) : [...current, id]);
+  };
+
   const run = useCallback(async (operation: () => Promise<unknown>) => {
     if (busy) return;
     const accountLifecycle = accountLifecycleRevision;
@@ -88,9 +149,12 @@ export function MeetingPeoplePanel({ projectId, scope, service, enabled, account
     try {
       await operation();
       if (accountLifecycleRef.current !== accountLifecycle) return;
-      await refresh();
-    } catch {
-      if (accountLifecycleRef.current === accountLifecycle) setError("รายการ People ไม่สำเร็จ อาจมีการแก้ revision หรือหลักฐาน transcript เปลี่ยนแล้ว");
+      const result = await refresh();
+      // Keep unsaved roster ticks; only drop profiles that are no longer
+      // active (an archived profile cannot be saved on a roster).
+      if (result) setRosterSelected((current) => keepActiveRosterSelection(current, result.profiles));
+    } catch (cause) {
+      if (accountLifecycleRef.current === accountLifecycle) setError(peopleErrorMessage(cause));
     } finally {
       setBusy(false);
     }
@@ -125,6 +189,8 @@ export function MeetingPeoplePanel({ projectId, scope, service, enabled, account
     });
   };
 
+  const speakerLabel = (id: string) => currentSnapshot?.speakers.find((row) => row.speakerId === id)?.displayLabel ?? "ผู้พูดที่ไม่อยู่ใน transcript แล้ว";
+
   const proposeLink = () => {
     const speaker = currentSnapshot?.speakers.find((row) => row.speakerId === speakerId);
     if (!speaker || !profileId || !enabled) return;
@@ -153,6 +219,24 @@ export function MeetingPeoplePanel({ projectId, scope, service, enabled, account
       <p className="meeting-intelligence__muted">ชื่อจัดเก็บใน vault ที่เข้ารหัส การยืนยันเป็นการตรวจทานด้วยมือและผูกกับ revision ของ transcript</p>
       {!enabled && <p className="meeting-intelligence__warning">ปลดล็อก local owner vault ผ่านแผงนี้เพื่อจัดการ People</p>}
       {error && <p className="meeting-intelligence__error" role="alert">{error}</p>}
+      {!!currentSnapshot?.skippedLinkCount && <p className="meeting-intelligence__warning">มี {currentSnapshot.skippedLinkCount} รายการที่อ่านไม่ได้และไม่ได้แสดง</p>}
+
+      <fieldset className="meeting-people__roster" disabled={!enabled || busy}>
+        <legend>ผู้เข้าประชุมนี้</legend>
+        {rosterError && <p className="meeting-intelligence__error" role="alert">{rosterError}</p>}
+        {rosterNotice && <p className="meeting-intelligence__muted" role="status">{rosterNotice}</p>}
+        {!currentSnapshot?.profiles.length && <p className="meeting-intelligence__empty">ยังไม่มีโปรไฟล์ให้เลือก</p>}
+        {currentSnapshot?.profiles.map((profile) => (
+          <label key={profile.profileId} className="meeting-people__roster-item">
+            <input type="checkbox" checked={rosterSelected.includes(profile.profileId)} onChange={() => toggleRoster(profile.profileId)} />
+            {profile.displayName}
+          </label>
+        ))}
+        <div className="meeting-intelligence__actions">
+          <button type="button" className="meeting-intelligence__button meeting-intelligence__button--primary" onClick={() => void saveRoster()}>บันทึกผู้เข้าประชุม</button>
+          <button type="button" className="meeting-intelligence__button" onClick={() => { setRosterNotice(null); void loadRoster(); }}>โหลดใหม่</button>
+        </div>
+      </fieldset>
 
       <form className="meeting-people__create" onSubmit={createProfile}>
         <label className="meeting-intelligence__field">
@@ -191,7 +275,7 @@ export function MeetingPeoplePanel({ projectId, scope, service, enabled, account
           ผู้พูดจากหลักฐานปัจจุบัน
           <select value={speakerId} disabled={!enabled || busy || !currentSnapshot?.speakers.length} onChange={(event) => setSpeakerId(event.target.value)}>
             {!currentSnapshot?.speakers.length && <option value="">ไม่มี speaker attribution</option>}
-            {currentSnapshot?.speakers.map((speaker) => <option key={speaker.speakerId} value={speaker.speakerId}>{speaker.displayLabel} · rev {speaker.evidenceRevision}</option>)}
+            {currentSnapshot?.speakers.map((speaker) => <option key={speaker.speakerId} value={speaker.speakerId}>{speaker.displayLabel}</option>)}
           </select>
         </label>
         <label className="meeting-intelligence__field">
@@ -208,7 +292,7 @@ export function MeetingPeoplePanel({ projectId, scope, service, enabled, account
         {!currentSnapshot?.links.length && <li className="meeting-intelligence__empty">ยังไม่มี speaker link ใน recording นี้</li>}
         {currentSnapshot?.links.map((link) => (
           <li key={link.linkId}>
-            <span><strong>{link.displayName}</strong><small>{linkStatusLabel(link)} · evidence rev {link.evidenceRevision} · link rev {link.revision}</small></span>
+            <span><strong>{linkTitle(link)}</strong><small>{speakerLabel(link.speakerId)} · {linkStatusLabel(link)} · link rev {link.revision}</small></span>
             {link.status === "pending_review" && (
               <div className="meeting-intelligence__actions">
                 <button type="button" className="meeting-intelligence__button" disabled={!enabled || busy} onClick={() => mutateLink(link, "confirm")}>ยืนยัน</button>

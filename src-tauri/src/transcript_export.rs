@@ -174,10 +174,22 @@ pub(crate) fn to_vtt(cues: &[Cue]) -> String {
 
 /// Reads one recording's segments whole, with speaker names resolved, in
 /// playback order.
+#[cfg(test)]
 pub(crate) fn load_cues(
     storage: &genesis_block_native::Storage,
     project_id: &str,
     recording_id: &str,
+) -> Result<Vec<Cue>, String> {
+    load_cues_named(storage, project_id, recording_id, None)
+}
+
+/// [`load_cues`] where `names` (speaker id to label) wins over the
+/// project-level `speakers.display_name`.
+pub(crate) fn load_cues_named(
+    storage: &genesis_block_native::Storage,
+    project_id: &str,
+    recording_id: &str,
+    names: Option<&std::collections::HashMap<String, String>>,
 ) -> Result<Vec<Cue>, String> {
     let speaker_names: std::collections::HashMap<String, String> = genesis_adapter::query(
         storage,
@@ -222,7 +234,11 @@ pub(crate) fn load_cues(
                 speaker: row
                     .get("transcript_segments.speaker_id")
                     .and_then(serde_json::Value::as_str)
-                    .and_then(|id| speaker_names.get(id))
+                    .and_then(|id| {
+                        names
+                            .and_then(|names| names.get(id))
+                            .or_else(|| speaker_names.get(id))
+                    })
                     .cloned(),
                 text: row
                     .get("transcript_segments.text")?
@@ -244,12 +260,27 @@ pub(crate) fn load_cues(
 /// Idempotent: the filenames derive from the recording id, so a second run
 /// overwrites the first rather than accumulating `-1`, `-2` copies. That
 /// matters because the job engine retries.
+#[cfg(test)]
 pub(crate) fn render_subtitles(
     storage: &genesis_block_native::Storage,
     project_id: &str,
     recording_id: &str,
 ) -> Result<SubtitleExport, String> {
-    let cues = load_cues(storage, project_id, recording_id)?;
+    render_subtitles_named(storage, project_id, recording_id, None)
+}
+
+/// [`render_subtitles`] with optional per-speaker label overrides (speaker id
+/// to label), used only for exports the owner asked to name. Named files get
+/// their own `-named` stem so an anonymous export never carries a name and a
+/// later anonymous run never silently replaces the named one.
+pub(crate) fn render_subtitles_named(
+    storage: &genesis_block_native::Storage,
+    project_id: &str,
+    recording_id: &str,
+    names: Option<&std::collections::HashMap<String, String>>,
+) -> Result<SubtitleExport, String> {
+    let names = names.filter(|names| !names.is_empty());
+    let cues = load_cues_named(storage, project_id, recording_id, names)?;
     if cues.is_empty() {
         return Err("ยังไม่มี transcript ของการบันทึกนี้ — ถอดเสียงก่อนจึงจะส่งออกซับไตเติลได้".to_string());
     }
@@ -259,7 +290,11 @@ pub(crate) fn render_subtitles(
     std::fs::create_dir_all(&exports_dir)
         .map_err(|error| format!("create exports dir failed: {error}"))?;
 
-    let stem = format!("transcript-{}", &recording_id[..8.min(recording_id.len())]);
+    let stem = format!(
+        "transcript-{}{}",
+        &recording_id[..8.min(recording_id.len())],
+        if names.is_some() { "-named" } else { "" }
+    );
     let srt_path = exports_dir.join(format!("{stem}.srt"));
     let vtt_path = exports_dir.join(format!("{stem}.vtt"));
 
@@ -733,6 +768,61 @@ mod tests {
             ));
         }
         genesis_adapter::commit_rows(storage, rows).unwrap();
+    }
+
+    fn seed_named_speaker(storage: &genesis_block_native::Storage) {
+        genesis_adapter::commit_rows(
+            storage,
+            vec![
+                genesis_adapter::upsert(
+                    "speakers",
+                    serde_json::json!({
+                        "id": "sp-1", "project_id": "p1", "key": "sp-1",
+                        "display_name": "Speaker 1", "confidence": null,
+                        "created_at": "t", "updated_at": "t",
+                    }),
+                ),
+                genesis_adapter::upsert(
+                    "transcript_segments",
+                    serde_json::json!({
+                        "id": "s0", "project_id": "p1", "recording_id": "r1",
+                        "speaker_id": "sp-1", "start_ms": 0, "end_ms": 900,
+                        "text": "hello", "confidence": 0.9,
+                        "created_at": "t", "updated_at": "t",
+                    }),
+                ),
+            ],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn named_cues_override_the_project_speaker_name_only_when_asked() {
+        let (path, storage) = open_storage();
+        let project_dir = path.join("project");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        seed(&storage, &project_dir, 0);
+        seed_named_speaker(&storage);
+        let names = std::collections::HashMap::from([("sp-1".to_string(), "Alice".to_string())]);
+
+        let plain = load_cues(&storage, "p1", "r1").unwrap();
+        assert_eq!(plain[0].speaker.as_deref(), Some("Speaker 1"));
+        let unnamed = load_cues_named(&storage, "p1", "r1", None).unwrap();
+        assert_eq!(unnamed[0].speaker.as_deref(), Some("Speaker 1"));
+        let named = load_cues_named(&storage, "p1", "r1", Some(&names)).unwrap();
+        assert_eq!(named[0].speaker.as_deref(), Some("Alice"));
+
+        let export = render_subtitles_named(&storage, "p1", "r1", Some(&names)).unwrap();
+        assert!(std::fs::read_to_string(&export.srt_path)
+            .unwrap()
+            .contains("Alice: hello"));
+        let export = render_subtitles(&storage, "p1", "r1").unwrap();
+        assert!(std::fs::read_to_string(&export.srt_path)
+            .unwrap()
+            .contains("Speaker 1: hello"));
+
+        drop(storage);
+        let _ = std::fs::remove_dir_all(path);
     }
 
     #[test]

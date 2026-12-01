@@ -477,6 +477,7 @@ export async function createJob(
   jobType: string,
   projectId?: string,
   recordingId?: string,
+  options?: { useConfirmedNames?: boolean },
 ): Promise<Job> {
   if (!canInvoke()) {
     const now = new Date().toISOString();
@@ -501,6 +502,7 @@ export async function createJob(
     jobType,
     projectId: projectId ?? null,
     recordingId: recordingId ?? null,
+    ...(options?.useConfirmedNames === true ? { useConfirmedNames: true } : {}),
   });
 }
 

@@ -974,6 +974,17 @@ fn load_segments(
     project_id: &str,
     recording_id: &str,
 ) -> Result<Vec<SegmentView>, String> {
+    load_segments_named(storage, project_id, recording_id, None)
+}
+
+/// [`load_segments`] where `names` (speaker id to label) wins over the
+/// project-level `speakers.display_name`.
+fn load_segments_named(
+    storage: &genesis_block_native::Storage,
+    project_id: &str,
+    recording_id: &str,
+    names: Option<&std::collections::HashMap<String, String>>,
+) -> Result<Vec<SegmentView>, String> {
     let speaker_names: std::collections::HashMap<String, String> = genesis_adapter::query(
         storage,
         "speakers",
@@ -1017,7 +1028,11 @@ fn load_segments(
                 speaker: row
                     .get("transcript_segments.speaker_id")
                     .and_then(serde_json::Value::as_str)
-                    .and_then(|id| speaker_names.get(id))
+                    .and_then(|id| {
+                        names
+                            .and_then(|names| names.get(id))
+                            .or_else(|| speaker_names.get(id))
+                    })
                     .cloned()
                     .unwrap_or_else(|| "ไม่ระบุ".to_string()),
                 start_ms: row
@@ -1029,6 +1044,23 @@ fn load_segments(
         .collect();
     segments.sort_by_key(|segment| segment.start_ms);
     Ok(segments)
+}
+
+/// `(segment id, speaker label)` exactly as a named summary would see them;
+/// lets other modules' tests check the summary input without a model.
+#[cfg(test)]
+pub(crate) fn segment_speakers_named(
+    storage: &genesis_block_native::Storage,
+    project_id: &str,
+    recording_id: &str,
+    names: Option<&std::collections::HashMap<String, String>>,
+) -> Result<Vec<(String, String)>, String> {
+    Ok(
+        load_segments_named(storage, project_id, recording_id, names)?
+            .into_iter()
+            .map(|segment| (segment.id, segment.speaker))
+            .collect(),
+    )
 }
 
 fn refs_to_segment_ids(
@@ -1230,7 +1262,27 @@ pub(crate) fn summarize_and_export(
     project_id: &str,
     recording_id: &str,
 ) -> Result<String, String> {
-    let segments = load_segments(storage, project_id, recording_id)?;
+    summarize_and_export_named(storage, project_id, recording_id, None)
+}
+
+/// [`summarize_and_export`] with optional per-speaker label overrides, used
+/// only for summaries the owner asked to name.
+///
+/// A named run is kept apart from the anonymous summary: it writes only its
+/// own Markdown file (`meeting-<id>-named.md`, listed with the recording's
+/// exports) and never the `summaries` rows. Those rows feed the summary panel
+/// and task export, which must stay anonymous, and would otherwise keep a
+/// person's name after the link is withdrawn or the vault is locked. With no
+/// usable names the run is an ordinary anonymous summary.
+pub(crate) fn summarize_and_export_named(
+    storage: &genesis_block_native::Storage,
+    project_id: &str,
+    recording_id: &str,
+    names: Option<&std::collections::HashMap<String, String>>,
+) -> Result<String, String> {
+    let names = names.filter(|names| !names.is_empty());
+    let named = names.is_some();
+    let segments = load_segments_named(storage, project_id, recording_id, names)?;
     if segments.is_empty() {
         return Err(
             "ยังไม่มี transcript ของเซสชันนี้ — ถ้าถอดสดล้มเหลว ให้ถอดจากไฟล์ chunk ย้อนหลังก่อน".to_string(),
@@ -1327,11 +1379,19 @@ pub(crate) fn summarize_and_export(
             ));
             persisted.push((kind.to_string(), content));
         }
-        genesis_adapter::commit_rows(storage, mutations)?;
+        if !named {
+            genesis_adapter::commit_rows(storage, mutations)?;
+        }
 
         // Markdown export closes the loop.
-        let export_path =
-            write_markdown_export(storage, project_id, recording_id, &persisted, &segments)?;
+        let export_path = write_markdown_export(
+            storage,
+            project_id,
+            recording_id,
+            &persisted,
+            &segments,
+            named,
+        )?;
         Ok(export_path)
     })();
 
@@ -1353,6 +1413,7 @@ fn write_markdown_export(
     recording_id: &str,
     summaries: &[(String, String)],
     segments: &[SegmentView],
+    named: bool,
 ) -> Result<String, String> {
     let project = genesis_adapter::query(
         storage,
@@ -1430,8 +1491,9 @@ fn write_markdown_export(
     std::fs::create_dir_all(&exports_dir)
         .map_err(|error| format!("create exports dir failed: {error}"))?;
     let file_path = exports_dir.join(format!(
-        "meeting-{}.md",
-        &recording_id[..8.min(recording_id.len())]
+        "meeting-{}{}.md",
+        &recording_id[..8.min(recording_id.len())],
+        if named { "-named" } else { "" }
     ));
     std::fs::write(&file_path, body).map_err(|error| format!("write export failed: {error}"))?;
 
@@ -2275,6 +2337,148 @@ mod tests {
         assert_eq!(
             segments.last().unwrap().text,
             format!("บรรทัด {}", total - 1)
+        );
+
+        drop(storage);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    fn seed_named_speaker(storage: &genesis_block_native::Storage) {
+        genesis_adapter::commit_rows(
+            storage,
+            vec![
+                genesis_adapter::upsert(
+                    "speakers",
+                    serde_json::json!({
+                        "id": "sp-1", "project_id": "p1", "key": "sp-1",
+                        "display_name": "Speaker 1", "confidence": null,
+                        "created_at": "t", "updated_at": "t",
+                    }),
+                ),
+                genesis_adapter::upsert(
+                    "transcript_segments",
+                    serde_json::json!({
+                        "id": "s0", "project_id": "p1", "recording_id": "r1",
+                        "speaker_id": "sp-1", "start_ms": 0, "end_ms": 900,
+                        "text": "hello", "confidence": 0.9,
+                        "created_at": "t", "updated_at": "t",
+                    }),
+                ),
+            ],
+        )
+        .unwrap();
+    }
+
+    /// A local stand-in for Ollama: one `/api/tags` answer, then one chat
+    /// answer per summary kind, for each run.
+    fn serve_summary_runs(stories: Vec<&'static str>) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let mut bodies = Vec::new();
+        for story in stories {
+            bodies.push(r#"{"models":[{"name":"llama3.1:8b"}]}"#.to_string());
+            for content in [
+                serde_json::json!({"story": story, "refs": [0]}).to_string(),
+                serde_json::json!({"points": [{"point": story, "refs": [0]}]}).to_string(),
+                serde_json::json!({"items": [{"item": story, "owner": null, "refs": [0]}]})
+                    .to_string(),
+            ] {
+                bodies.push(serde_json::json!({"message": {"content": content}}).to_string());
+            }
+        }
+        std::thread::spawn(move || {
+            for body in bodies {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut request = [0u8; 65536];
+                let _ = stream.read(&mut request);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn a_named_summary_never_writes_the_anonymous_summary_rows() {
+        let (path, storage) = open_storage();
+        seed(&storage, 0);
+        seed_named_speaker(&storage);
+        let project_dir = path.join("project");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        let endpoint = serve_summary_runs(vec!["Alice agreed", "Speaker 1 agreed"]);
+        genesis_adapter::commit_rows(
+            &storage,
+            vec![
+                genesis_adapter::upsert(
+                    "projects",
+                    serde_json::json!({"id":"p1","name":"m","storage_path":project_dir.display().to_string(),"active_recording_id":null,"created_at":"t","updated_at":"t"}),
+                ),
+                genesis_adapter::upsert(
+                    "model_providers",
+                    serde_json::json!({
+                        "id": "ollama-summary-intent", "label": "test", "runtime_location": "local",
+                        "kind": "llm", "enabled": true,
+                        "config_json": serde_json::json!({"endpoint": endpoint, "model": "llama3.1:8b"}).to_string(),
+                        "created_at": "t", "updated_at": "t",
+                    }),
+                ),
+            ],
+        )
+        .unwrap();
+        let names = std::collections::HashMap::from([("sp-1".to_string(), "Alice".to_string())]);
+
+        let named_path = summarize_and_export_named(&storage, "p1", "r1", Some(&names)).unwrap();
+        assert!(named_path.ends_with("meeting-r1-named.md"));
+        assert!(std::fs::read_to_string(&named_path)
+            .unwrap()
+            .contains("**Alice**: hello"));
+        assert!(
+            summaries_for_recording(&storage, "p1", "r1")
+                .unwrap()
+                .rows
+                .is_empty(),
+            "a named run must not write the rows task export and the panel read"
+        );
+
+        let anonymous_path = summarize_and_export(&storage, "p1", "r1").unwrap();
+        assert!(anonymous_path.ends_with("meeting-r1.md"));
+        let rows = summaries_for_recording(&storage, "p1", "r1").unwrap().rows;
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|row| !row.content.contains("Alice")));
+        // The anonymous run did not replace the named file either.
+        assert!(std::fs::read_to_string(&named_path)
+            .unwrap()
+            .contains("Alice"));
+
+        drop(storage);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn named_segments_override_the_project_speaker_name_only_when_asked() {
+        let (path, storage) = open_storage();
+        seed(&storage, 0);
+        seed_named_speaker(&storage);
+        let names = std::collections::HashMap::from([("sp-1".to_string(), "Alice".to_string())]);
+
+        assert_eq!(
+            load_segments(&storage, "p1", "r1").unwrap()[0].speaker,
+            "Speaker 1"
+        );
+        assert_eq!(
+            load_segments_named(&storage, "p1", "r1", None).unwrap()[0].speaker,
+            "Speaker 1"
+        );
+        assert_eq!(
+            load_segments_named(&storage, "p1", "r1", Some(&names)).unwrap()[0].speaker,
+            "Alice"
         );
 
         drop(storage);

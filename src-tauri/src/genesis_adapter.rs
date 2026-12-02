@@ -8911,13 +8911,538 @@ fn find_people_profile(
     Ok(row)
 }
 
+/// Evidence prefix of a person link bound to one recording speaker (the
+/// `speakers` row a recording's `transcript_segments` point at). Links stored
+/// with any other evidence format (the earlier per-track snapshot links, keyed
+/// by the ingest placeholder speaker) are listed as stale and never name
+/// anyone.
+const RECORDING_SPEAKER_EVIDENCE_PREFIX: &str = "recording-speaker:v1:";
+/// Placeholder speaker keys that identify nobody.
+const UNATTRIBUTED_SPEAKER_IDS: &[&str] = &["unknown"];
+
+const IDENTITY_LINK_COLUMNS: &[&str] = &[
+    "id",
+    "project_id",
+    "recording_id",
+    "meeting_session_id",
+    "speaker_id",
+    "vault_id",
+    "person_ref_ciphertext_ref",
+    "person_ref_ciphertext_sha256",
+    "person_ref_ciphertext_json",
+    "person_ref_key_ref",
+    "match_source",
+    "status",
+    "match_score",
+    "threshold_policy_id",
+    "model_run_id",
+    "evidence_ciphertext_ref",
+    "evidence_ciphertext_sha256",
+    "reviewer_ref_ciphertext_ref",
+    "actor_ref_ciphertext_ref",
+    "expected_revision",
+    "supersedes_id",
+    "d8_policy_revision",
+    "revision",
+    "locked_at",
+    "revoked_at",
+    "contract_version",
+    "created_at",
+    "updated_at",
+];
+
+fn is_attributable_speaker_id(speaker_id: &str) -> bool {
+    !speaker_id.trim().is_empty()
+        && speaker_id.len() <= 256
+        && !UNATTRIBUTED_SPEAKER_IDS.contains(&speaker_id)
+}
+
+/// The `speakers` row of this project, or `None` when the id names no speaker
+/// of the project.
+fn project_speaker_row(
+    storage: &Storage,
+    project_id: &str,
+    speaker_id: &str,
+) -> Result<Option<Value>, String> {
+    Ok(query(
+        storage,
+        "speakers",
+        &["id", "project_id", "display_name"],
+        vec![eq("speakers", "id", json!(speaker_id))],
+        1,
+    )?
+    .into_iter()
+    .next()
+    .filter(|row| row.get("speakers.project_id").and_then(Value::as_str) == Some(project_id)))
+}
+
+/// The speakers users see in one recording's transcript: the distinct
+/// `transcript_segments.speaker_id` values of the recording that name a
+/// `speakers` row of the project, in order of first appearance, with the
+/// label the transcript shows for them.
+fn recording_transcript_speakers(
+    storage: &Storage,
+    project_id: &str,
+    recording_id: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let segments = query_all(
+        storage,
+        "transcript_segments",
+        &["id", "project_id", "speaker_id", "start_ms"],
+        vec![eq(
+            "transcript_segments",
+            "recording_id",
+            json!(recording_id),
+        )],
+    )?;
+    let mut first_seen = BTreeMap::<String, (i64, String)>::new();
+    for row in &segments {
+        if row
+            .get("transcript_segments.project_id")
+            .and_then(Value::as_str)
+            != Some(project_id)
+        {
+            continue;
+        }
+        let Some(speaker_id) = row
+            .get("transcript_segments.speaker_id")
+            .and_then(Value::as_str)
+            .filter(|speaker_id| is_attributable_speaker_id(speaker_id))
+        else {
+            continue;
+        };
+        let position = (
+            row.get("transcript_segments.start_ms")
+                .and_then(Value::as_i64)
+                .unwrap_or(i64::MAX),
+            row.get("transcript_segments.id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        );
+        let entry = first_seen
+            .entry(speaker_id.to_string())
+            .or_insert_with(|| position.clone());
+        if position < *entry {
+            *entry = position;
+        }
+    }
+    let mut ordered = Vec::with_capacity(first_seen.len());
+    for (speaker_id, position) in first_seen {
+        let Some(row) = project_speaker_row(storage, project_id, &speaker_id)? else {
+            continue;
+        };
+        let label = row
+            .get("speakers.display_name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .map(ToOwned::to_owned);
+        ordered.push((position, speaker_id, label));
+    }
+    ordered.sort();
+    Ok(ordered
+        .into_iter()
+        .enumerate()
+        .map(|(index, (_, speaker_id, label))| {
+            (
+                speaker_id,
+                label.unwrap_or_else(|| format!("ผู้พูด {}", index + 1)),
+            )
+        })
+        .collect())
+}
+
+/// Evidence for one speaker of one recording: a digest of every row that
+/// decides which parts of the recording belong to that speaker — its
+/// `transcript_segments` (ids and time ranges) and `speaker_turns` (ids,
+/// ranges, status, revision, run). Re-diarization, reassignment or retiming
+/// changes it; a text-only correction does not, because design §6.2.2 keeps
+/// transcript text revisions apart from speaker evidence. The returned token
+/// is a 48-bit prefix of the digest, used as the optimistic-concurrency value
+/// the UI echoes back.
+fn recording_speaker_evidence(
+    storage: &Storage,
+    project_id: &str,
+    recording_id: &str,
+    speaker_id: &str,
+) -> Result<(i64, String), String> {
+    if !is_attributable_speaker_id(speaker_id) {
+        return Err("PEOPLE_SPEAKER_ID_INVALID".to_string());
+    }
+    if project_speaker_row(storage, project_id, speaker_id)?.is_none() {
+        return Err("PEOPLE_SPEAKER_NOT_FOUND".to_string());
+    }
+    let by_speaker = |table: &str| {
+        vec![
+            eq(table, "recording_id", json!(recording_id)),
+            eq(table, "speaker_id", json!(speaker_id)),
+        ]
+    };
+    let mut segments = query_all(
+        storage,
+        "transcript_segments",
+        &["id", "project_id", "start_ms", "end_ms"],
+        by_speaker("transcript_segments"),
+    )?
+    .into_iter()
+    .filter(|row| {
+        row.get("transcript_segments.project_id")
+            .and_then(Value::as_str)
+            == Some(project_id)
+    })
+    .map(|row| {
+        json!([
+            row.get("transcript_segments.id"),
+            row.get("transcript_segments.start_ms"),
+            row.get("transcript_segments.end_ms"),
+        ])
+    })
+    .collect::<Vec<_>>();
+    if segments.is_empty() {
+        return Err("PEOPLE_SPEAKER_EVIDENCE_UNAVAILABLE".to_string());
+    }
+    segments.sort_by_key(Value::to_string);
+    let mut turns = query_all(
+        storage,
+        "speaker_turns",
+        &[
+            "id",
+            "project_id",
+            "start_ms",
+            "end_ms",
+            "status",
+            "revision",
+            "model_run_id",
+        ],
+        by_speaker("speaker_turns"),
+    )?
+    .into_iter()
+    .filter(|row| row.get("speaker_turns.project_id").and_then(Value::as_str) == Some(project_id))
+    .map(|row| {
+        json!([
+            row.get("speaker_turns.id"),
+            row.get("speaker_turns.start_ms"),
+            row.get("speaker_turns.end_ms"),
+            row.get("speaker_turns.status"),
+            row.get("speaker_turns.revision"),
+            row.get("speaker_turns.model_run_id"),
+        ])
+    })
+    .collect::<Vec<_>>();
+    turns.sort_by_key(Value::to_string);
+    let canonical = json!({
+        "version": 1,
+        "project_id": project_id,
+        "recording_id": recording_id,
+        "speaker_id": speaker_id,
+        "segments": segments,
+        "turns": turns,
+    });
+    let bytes = serde_json::to_vec(&canonical)
+        .map_err(|_| "PEOPLE_SPEAKER_EVIDENCE_INVALID".to_string())?;
+    let digest = Sha256::digest(bytes);
+    let token = digest[..6]
+        .iter()
+        .fold(0_i64, |token, byte| (token << 8) | i64::from(*byte));
+    Ok((token, format!("{digest:x}")))
+}
+
+fn recording_speaker_evidence_reference(token: i64, digest: &str) -> String {
+    format!("{RECORDING_SPEAKER_EVIDENCE_PREFIX}{token}:{digest}")
+}
+
+/// `None` for any evidence that is not a recording-speaker reference,
+/// including the earlier per-track snapshot format.
+fn parse_recording_speaker_evidence(value: &str) -> Option<(i64, String)> {
+    let (token, digest) = value
+        .strip_prefix(RECORDING_SPEAKER_EVIDENCE_PREFIX)?
+        .split_once(':')?;
+    let token = token.parse::<i64>().ok().filter(|token| *token >= 0)?;
+    (digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| (token, digest.to_string()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recording_speaker_link_aad(
+    trusted: &TrustedIdentityContext,
+    project_id: &str,
+    recording_id: &str,
+    meeting_session_id: &str,
+    link_id: &str,
+    revision: i64,
+    speaker_id: &str,
+    evidence_digest: &str,
+) -> IdentityAadContext {
+    IdentityAadContext {
+        account_ref: trusted.account_ref.clone(),
+        scope: format!("{project_id}::{recording_id}::{meeting_session_id}::recording_speaker"),
+        vault_id: trusted.vault_id.clone(),
+        entity_id: link_id.to_string(),
+        revision,
+        model_context: format!("recording_speaker:{speaker_id}:{evidence_digest}"),
+    }
+}
+
+/// What one stored link means right now.
+struct RecordingLinkView {
+    /// The decrypted person; `None` for earlier-format or unreadable links.
+    person: Option<AuthorizedPerson>,
+    /// The evidence token stored with the link (0 for earlier formats).
+    evidence_revision: i64,
+    /// The link predates recording-speaker evidence (or is not a manual
+    /// review). Such a link is never decrypted and never names anyone.
+    earlier_format: bool,
+    /// The link's evidence still matches the recording and its profile is
+    /// unchanged and active. Only a current link may name anyone.
+    current: bool,
+}
+
+fn recording_link_profile_is_current(
+    storage: &Storage,
+    trusted: &TrustedIdentityContext,
+    backend: &dyn IdentityKeyBackend,
+    person: &AuthorizedPerson,
+) -> bool {
+    let Ok(Some(profile)) = find_people_profile(storage, trusted, &person.profile_id) else {
+        return false;
+    };
+    if profile
+        .get("participant_profiles.status")
+        .and_then(Value::as_str)
+        != Some("active")
+        || profile
+            .get("participant_profiles.revision")
+            .and_then(Value::as_i64)
+            != Some(person.profile_revision)
+    {
+        return false;
+    }
+    let Ok(mut payload) = read_people_profile_payload(storage, trusted, &profile, backend) else {
+        return false;
+    };
+    let current = payload.person_id == person.person_id
+        && payload.display_name == person.display_name
+        && !person.display_name.trim().is_empty();
+    payload.zeroize();
+    current
+}
+
+fn view_recording_link(
+    storage: &Storage,
+    trusted: &TrustedIdentityContext,
+    backend: &dyn IdentityKeyBackend,
+    row: &Value,
+) -> Result<RecordingLinkView, String> {
+    let unusable = RecordingLinkView {
+        person: None,
+        evidence_revision: 0,
+        earlier_format: true,
+        current: false,
+    };
+    if string(row, "speaker_identity_links.match_source")? != "manual_review" {
+        return Ok(unusable);
+    }
+    let Some((token, digest)) =
+        optional_row_value(row, "speaker_identity_links.evidence_ciphertext_ref")
+            .and_then(Value::as_str)
+            .and_then(parse_recording_speaker_evidence)
+    else {
+        return Ok(unusable);
+    };
+    if optional_row_value(row, "speaker_identity_links.evidence_ciphertext_sha256")
+        .and_then(Value::as_str)
+        != Some(digest.as_str())
+    {
+        return Ok(unusable);
+    }
+    let project_id = string(row, "speaker_identity_links.project_id")?;
+    let recording_id = string(row, "speaker_identity_links.recording_id")?;
+    let meeting_session_id = string(row, "speaker_identity_links.meeting_session_id")?;
+    let speaker_id = string(row, "speaker_identity_links.speaker_id")?;
+    let link_id = string(row, "speaker_identity_links.id")?;
+    let revision = integer(row, "speaker_identity_links.revision")?;
+    let context = recording_speaker_link_aad(
+        trusted,
+        &project_id,
+        &recording_id,
+        &meeting_session_id,
+        &link_id,
+        revision,
+        &speaker_id,
+        &digest,
+    );
+    let person = reference_from_identity_row(row).ok().and_then(|reference| {
+        open_person_identity(&reference, &context, &link_id, revision, backend).ok()
+    });
+    let evidence_current =
+        recording_speaker_evidence(storage, &project_id, &recording_id, &speaker_id).is_ok_and(
+            |(current_token, current_digest)| current_token == token && current_digest == digest,
+        );
+    let current = evidence_current
+        && person.as_ref().is_some_and(|person| {
+            recording_link_profile_is_current(storage, trusted, backend, person)
+        });
+    Ok(RecordingLinkView {
+        person,
+        evidence_revision: token,
+        earlier_format: false,
+        current,
+    })
+}
+
+/// Every link row of one recording in this vault, whichever meeting session
+/// it was recorded under.
+fn recording_identity_links(
+    storage: &Storage,
+    trusted: &TrustedIdentityContext,
+    project_id: &str,
+    recording_id: &str,
+) -> Result<Vec<Value>, String> {
+    query_all(
+        storage,
+        "speaker_identity_links",
+        IDENTITY_LINK_COLUMNS,
+        vec![
+            eq("speaker_identity_links", "project_id", json!(project_id)),
+            eq(
+                "speaker_identity_links",
+                "recording_id",
+                json!(recording_id),
+            ),
+            eq(
+                "speaker_identity_links",
+                "vault_id",
+                json!(&trusted.vault_id),
+            ),
+        ],
+    )
+}
+
+fn link_is_open(row: &Value, statuses: &[&str]) -> bool {
+    row.get("speaker_identity_links.status")
+        .and_then(Value::as_str)
+        .is_some_and(|status| statuses.contains(&status))
+        && optional_row_value(row, "speaker_identity_links.locked_at").is_none()
+        && optional_row_value(row, "speaker_identity_links.revoked_at").is_none()
+}
+
+fn list_meeting_people_inner(
+    storage: &Storage,
+    trusted: &TrustedIdentityContext,
+    backend: &dyn IdentityKeyBackend,
+    scope: &meeting_intelligence_schema::MeetingRecordingScope,
+) -> Result<meeting_intelligence_schema::MeetingPeopleSnapshot, String> {
+    scope.validate()?;
+    require_recording_project_scope(storage, &scope.project_id, &scope.recording_id)?;
+    let profile_rows = query_all(
+        storage,
+        "participant_profiles",
+        &[
+            "id",
+            "vault_id",
+            "owner_scope",
+            "profile_payload_ciphertext_ref",
+            "profile_ciphertext_sha256",
+            "key_ref",
+            "status",
+            "revision",
+            "contract_version",
+            "created_at",
+            "updated_at",
+        ],
+        vec![
+            eq("participant_profiles", "vault_id", json!(&trusted.vault_id)),
+            eq("participant_profiles", "status", json!("active")),
+        ],
+    )?;
+    let mut profiles = Vec::with_capacity(profile_rows.len());
+    for row in &profile_rows {
+        profiles.push(native_people_profile(storage, trusted, row, backend)?);
+    }
+
+    let mut speakers = Vec::new();
+    for (speaker_id, display_label) in
+        recording_transcript_speakers(storage, &scope.project_id, &scope.recording_id)?
+    {
+        let (evidence_revision, _) = recording_speaker_evidence(
+            storage,
+            &scope.project_id,
+            &scope.recording_id,
+            &speaker_id,
+        )?;
+        speakers.push(meeting_intelligence_schema::MeetingPeopleSpeaker {
+            speaker_id,
+            display_label,
+            evidence_revision,
+        });
+    }
+
+    let mut links = Vec::new();
+    let mut skipped_link_count = 0_i64;
+    for row in recording_identity_links(storage, trusted, &scope.project_id, &scope.recording_id)? {
+        // One malformed row must not hide every other link of the recording.
+        match people_link_entry(storage, trusted, backend, &row) {
+            Ok(link) => links.push(link),
+            Err(_) => skipped_link_count += 1,
+        }
+    }
+    Ok(meeting_intelligence_schema::MeetingPeopleSnapshot {
+        vault_id: trusted.vault_id.clone(),
+        profiles,
+        speakers,
+        links,
+        skipped_link_count,
+    })
+}
+
+fn people_link_entry(
+    storage: &Storage,
+    trusted: &TrustedIdentityContext,
+    backend: &dyn IdentityKeyBackend,
+    row: &Value,
+) -> Result<meeting_intelligence_schema::MeetingPeopleLink, String> {
+    let status = string(row, "speaker_identity_links.status")?;
+    let view = view_recording_link(storage, trusted, backend, row)?;
+    // Staleness is reported only when it is known: an earlier-format link is
+    // always stale, a readable one when its evidence or profile moved on. A
+    // current-format link that cannot be opened right now keeps its stored
+    // status rather than looking old.
+    let determinable = view.earlier_format || view.person.is_some();
+    let reported_status = if determinable
+        && !view.current
+        && matches!(status.as_str(), "pending_review" | "confirmed")
+    {
+        "stale".to_string()
+    } else {
+        status
+    };
+    Ok(meeting_intelligence_schema::MeetingPeopleLink {
+        link_id: string(row, "speaker_identity_links.id")?,
+        speaker_id: string(row, "speaker_identity_links.speaker_id")?,
+        profile_id: view
+            .person
+            .as_ref()
+            .map(|person| person.profile_id.clone())
+            .unwrap_or_default(),
+        display_name: view
+            .person
+            .as_ref()
+            .map(|person| person.display_name.clone())
+            .unwrap_or_default(),
+        status: reported_status,
+        revision: integer(row, "speaker_identity_links.revision")?,
+        evidence_revision: view.evidence_revision,
+        earlier_format: view.earlier_format,
+    })
+}
+
 pub(crate) fn list_meeting_people(
     storage: &Storage,
     session: &NativeOwnerUnlockSession,
     request: &meeting_intelligence_schema::MeetingPeopleListRequest,
 ) -> Result<meeting_intelligence_schema::MeetingPeopleSnapshot, String> {
     request.scope.validate()?;
-    require_meeting_scope(storage, &request.scope)?;
     let native_capture = capture_native_identity_context(storage, session)?;
     let trusted = native_capture.context.clone();
     let account_guard = native_capture
@@ -8931,204 +9456,12 @@ pub(crate) fn list_meeting_people(
         &NativeLifecycleWitnessSource,
     )?;
     account_guard.with_account_lifecycle_fence(&session.account_witness, || {
-        let backend = OsPeopleMetadataKeyBackend;
-        let profile_rows = query_all(
+        list_meeting_people_inner(
             storage,
-            "participant_profiles",
-            &[
-                "id",
-                "vault_id",
-                "owner_scope",
-                "profile_payload_ciphertext_ref",
-                "profile_ciphertext_sha256",
-                "key_ref",
-                "status",
-                "revision",
-                "contract_version",
-                "created_at",
-                "updated_at",
-            ],
-            vec![
-                eq("participant_profiles", "vault_id", json!(&trusted.vault_id)),
-                eq("participant_profiles", "status", json!("active")),
-            ],
-        )?;
-        let mut profiles = Vec::with_capacity(profile_rows.len());
-        for row in &profile_rows {
-            profiles.push(native_people_profile(storage, &trusted, row, &backend)?);
-        }
-
-        let transcript = meeting_transcript_snapshot(
-            storage,
-            &request.scope.project_id,
-            &request.scope.recording_id,
-        )?;
-        let mut speakers_by_id = BTreeMap::<String, String>::new();
-        for utterance in &transcript.utterances {
-            if utterance
-                .get("speaker_id")
-                .and_then(Value::as_str)
-                .is_none()
-            {
-                continue;
-            }
-            let Some(scope_value) = utterance.get("scope") else {
-                continue;
-            };
-            let Ok(utterance_scope) = serde_json::from_value::<MeetingScope>(scope_value.clone())
-            else {
-                continue;
-            };
-            if utterance_scope != request.scope {
-                continue;
-            }
-            let speaker_id = utterance
-                .get("speaker_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let label = utterance
-                .get("speaker_label")
-                .and_then(Value::as_str)
-                .filter(|value| !value.trim().is_empty())
-                .map(ToOwned::to_owned)
-                .unwrap_or_else(|| format!("ผู้พูด {}", speakers_by_id.len() + 1));
-            speakers_by_id.entry(speaker_id).or_insert(label);
-        }
-        let mut speakers = Vec::with_capacity(speakers_by_id.len());
-        for (speaker_id, display_label) in speakers_by_id {
-            let (evidence_revision, _) =
-                current_speaker_evidence(storage, &request.scope, &speaker_id)?;
-            speakers.push(meeting_intelligence_schema::MeetingPeopleSpeaker {
-                speaker_id,
-                display_label,
-                evidence_revision,
-            });
-        }
-
-        let link_rows = query_all(
-            storage,
-            "speaker_identity_links",
-            &[
-                "id",
-                "project_id",
-                "recording_id",
-                "meeting_session_id",
-                "speaker_id",
-                "vault_id",
-                "person_ref_ciphertext_ref",
-                "person_ref_ciphertext_sha256",
-                "person_ref_ciphertext_json",
-                "person_ref_key_ref",
-                "match_source",
-                "status",
-                "model_run_id",
-                "evidence_ciphertext_ref",
-                "evidence_ciphertext_sha256",
-                "expected_revision",
-                "revision",
-                "locked_at",
-                "revoked_at",
-            ],
-            vec![
-                eq(
-                    "speaker_identity_links",
-                    "project_id",
-                    json!(&request.scope.project_id),
-                ),
-                eq(
-                    "speaker_identity_links",
-                    "recording_id",
-                    json!(&request.scope.recording_id),
-                ),
-                eq(
-                    "speaker_identity_links",
-                    "meeting_session_id",
-                    json!(&request.scope.meeting_session_id),
-                ),
-                eq(
-                    "speaker_identity_links",
-                    "vault_id",
-                    json!(&trusted.vault_id),
-                ),
-            ],
-        )?;
-        let mut links = Vec::with_capacity(link_rows.len());
-        for row in &link_rows {
-            let link_id = string(row, "speaker_identity_links.id")?;
-            let speaker_id = string(row, "speaker_identity_links.speaker_id")?;
-            let status = string(row, "speaker_identity_links.status")?;
-            let revision = integer(row, "speaker_identity_links.revision")?;
-            let source = string(row, "speaker_identity_links.match_source")?;
-            let (evidence_revision, digest, mut stale) = if source == "manual_review" {
-                let (stored_cursor, stored_digest) = parse_evidence_reference(&string(
-                    row,
-                    "speaker_identity_links.evidence_ciphertext_ref",
-                )?)?;
-                let current = current_speaker_evidence(storage, &request.scope, &speaker_id);
-                let stale = current
-                    .as_ref()
-                    .map(|(cursor, current_digest)| {
-                        *cursor != stored_cursor || current_digest != &stored_digest
-                    })
-                    .unwrap_or(true);
-                (stored_cursor, stored_digest, stale)
-            } else {
-                (0, String::new(), false)
-            };
-            let reference = reference_from_identity_row(row)?;
-            let context = IdentityAadContext {
-                account_ref: trusted.account_ref.clone(),
-                scope: identity_scope_key(&request.scope),
-                vault_id: trusted.vault_id.clone(),
-                entity_id: link_id.clone(),
-                revision,
-                model_context: if source == "manual_review" {
-                    manual_identity_model_context(&speaker_id, &digest)
-                } else {
-                    optional_row_value(row, "speaker_identity_links.model_run_id")
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned)
-                        .unwrap_or_else(|| "none".to_string())
-                },
-            };
-            let person = open_person_identity(&reference, &context, &link_id, revision, &backend)?;
-            if source == "manual_review" {
-                let current_profile = find_people_profile(storage, &trusted, &person.profile_id)?;
-                let profile_is_current = current_profile.is_some_and(|profile| {
-                    profile
-                        .get("participant_profiles.status")
-                        .and_then(Value::as_str)
-                        == Some("active")
-                        && profile
-                            .get("participant_profiles.revision")
-                            .and_then(Value::as_i64)
-                            == Some(person.profile_revision)
-                });
-                stale |= !profile_is_current;
-            }
-            let reported_status =
-                if stale && matches!(status.as_str(), "pending_review" | "confirmed") {
-                    "stale".to_string()
-                } else {
-                    status
-                };
-            links.push(meeting_intelligence_schema::MeetingPeopleLink {
-                link_id,
-                speaker_id,
-                profile_id: person.profile_id.clone(),
-                display_name: person.display_name.clone(),
-                status: reported_status,
-                revision,
-                evidence_revision,
-            });
-        }
-        Ok(meeting_intelligence_schema::MeetingPeopleSnapshot {
-            vault_id: trusted.vault_id,
-            profiles,
-            speakers,
-            links,
-        })
+            &trusted,
+            &OsPeopleMetadataKeyBackend,
+            &request.scope,
+        )
     })
 }
 
@@ -9499,90 +9832,65 @@ pub(crate) fn archive_meeting_people_profile(
     Ok(())
 }
 
-pub(crate) fn propose_meeting_people_link(
+fn propose_meeting_people_link_inner(
     storage: &Storage,
-    session: &NativeOwnerUnlockSession,
+    trusted: &TrustedIdentityContext,
+    backend: &dyn IdentityKeyBackend,
     request: &meeting_intelligence_schema::MeetingPeopleLinkProposalRequest,
+    committed_at: &str,
 ) -> Result<meeting_intelligence_schema::MeetingPeopleLink, String> {
     request.scope.validate()?;
-    require_meeting_scope(storage, &request.scope)?;
-    let (evidence_revision, evidence_digest) =
-        current_speaker_evidence(storage, &request.scope, &request.speaker_id)?;
-    if evidence_revision != request.expected_evidence_revision {
-        return Err("PEOPLE_SPEAKER_EVIDENCE_REVISION_CONFLICT".to_string());
-    }
+    // The frontier is read before any validation read; the commit below is a
+    // compare-and-set against it.
     let attempt = begin_meeting_commit(
         storage,
         &format!("people-link-propose::{}", Uuid::new_v4()),
-        &chrono::Utc::now().to_rfc3339(),
+        committed_at,
     )?;
-    let trusted = capture_native_identity_context(storage, session)?.context;
-    let _owner_fence = session.begin_operation_fence()?;
-    revalidate_native_local_owner_session_under_fence(
-        storage,
-        session,
-        &NativeLifecycleWitnessSource,
-    )?;
-    let backend = OsPeopleMetadataKeyBackend;
-    let profile = find_people_profile(storage, &trusted, &request.profile_id)?
+    let project_id = &request.scope.project_id;
+    let recording_id = &request.scope.recording_id;
+    require_recording_project_scope(storage, project_id, recording_id)?;
+    let (evidence_revision, evidence_digest) =
+        recording_speaker_evidence(storage, project_id, recording_id, &request.speaker_id)?;
+    if evidence_revision != request.expected_evidence_revision {
+        return Err("PEOPLE_SPEAKER_EVIDENCE_REVISION_CONFLICT".to_string());
+    }
+    let profile = find_people_profile(storage, trusted, &request.profile_id)?
         .ok_or_else(|| "PEOPLE_PROFILE_NOT_FOUND".to_string())?;
     if string(&profile, "participant_profiles.status")? != "active" {
         return Err("PEOPLE_PROFILE_NOT_ACTIVE".to_string());
     }
-    let profile_payload = read_people_profile_payload(storage, &trusted, &profile, &backend)?;
-    let duplicate = query_all(
-        storage,
-        "speaker_identity_links",
-        &["id", "speaker_id", "status"],
-        vec![
-            eq(
-                "speaker_identity_links.project_id",
-                "project_id",
-                json!(&request.scope.project_id),
-            ),
-            eq(
-                "speaker_identity_links.recording_id",
-                "recording_id",
-                json!(&request.scope.recording_id),
-            ),
-            eq(
-                "speaker_identity_links.meeting_session_id",
-                "meeting_session_id",
-                json!(&request.scope.meeting_session_id),
-            ),
-            eq(
-                "speaker_identity_links.speaker_id",
-                "speaker_id",
-                json!(&request.speaker_id),
-            ),
-        ],
-    )?;
-    if duplicate.iter().any(|row| {
-        matches!(
-            row.get("speaker_identity_links.status")
-                .and_then(Value::as_str),
-            Some("pending_review" | "confirmed")
-        )
-    }) {
-        return Err("PEOPLE_SPEAKER_LINK_ALREADY_EXISTS".to_string());
+    let mut profile_payload = read_people_profile_payload(storage, trusted, &profile, backend)?;
+    // One open review per speaker per recording. Stale and earlier-format
+    // links do not block a fresh proposal; they stay listed as stale.
+    for row in recording_identity_links(storage, trusted, project_id, recording_id)? {
+        if row
+            .get("speaker_identity_links.speaker_id")
+            .and_then(Value::as_str)
+            == Some(request.speaker_id.as_str())
+            && link_is_open(&row, &["pending_review", "confirmed"])
+            && view_recording_link(storage, trusted, backend, &row)?.current
+        {
+            profile_payload.zeroize();
+            return Err("PEOPLE_SPEAKER_LINK_ALREADY_EXISTS".to_string());
+        }
     }
-    let session_row = query(
-        storage,
-        "meeting_sessions",
-        &["revision"],
-        vec![eq(
-            "meeting_sessions",
-            "id",
-            json!(&request.scope.meeting_session_id),
-        )],
-        1,
-    )?
-    .into_iter()
-    .next()
-    .ok_or_else(|| "meeting scope references a missing meeting session".to_string())?;
+    // `speaker_identity_links.meeting_session_id` is a required reference; the
+    // link records the recording's current meeting session. Live captures
+    // have one from the start and file recordings get one from stream
+    // adoption at startup.
+    let meeting =
+        meeting_session_for_recording(storage, project_id, recording_id).map_err(|error| {
+            if error == "MEETING_SESSION_UNAVAILABLE" {
+                "PEOPLE_MEETING_SESSION_UNAVAILABLE".to_string()
+            } else {
+                error
+            }
+        })?;
+    let meeting_session_id = string(&meeting, "meeting_sessions.id")?;
     let link_id = format!("identity-link:{}", Uuid::new_v4().simple());
     let profile_revision = integer(&profile, "participant_profiles.revision")?;
-    let payload = meeting_intelligence_schema::PersonIdentityPayload {
+    let mut payload = meeting_intelligence_schema::PersonIdentityPayload {
         link_id: link_id.clone(),
         profile_id: profile_payload.profile_id.clone(),
         person_id: profile_payload.person_id.clone(),
@@ -9592,25 +9900,28 @@ pub(crate) fn propose_meeting_people_link(
         relationship_revision: 1,
         profile_revision,
     };
-    let context = IdentityAadContext {
-        account_ref: trusted.account_ref.clone(),
-        scope: identity_scope_key(&request.scope),
-        vault_id: trusted.vault_id.clone(),
-        entity_id: link_id.clone(),
-        revision: 1,
-        model_context: manual_identity_model_context(&request.speaker_id, &evidence_digest),
-    };
+    let context = recording_speaker_link_aad(
+        trusted,
+        project_id,
+        recording_id,
+        &meeting_session_id,
+        &link_id,
+        1,
+        &request.speaker_id,
+        &evidence_digest,
+    );
     let key_ref = people_metadata_key_ref(&trusted.vault_id)?;
     let reference =
-        meeting_intelligence_schema::seal_person_identity(&payload, &context, &key_ref, &backend)?;
+        meeting_intelligence_schema::seal_person_identity(&payload, &context, &key_ref, backend)?;
+    zeroize::Zeroize::zeroize(&mut payload);
     let envelope_json = serde_json::to_string(&reference.envelope)
         .map_err(|_| "PEOPLE_LINK_SERIALIZATION_FAILED".to_string())?;
     let timestamp = attempt.committed_at.clone();
     let row = json!({
         "id": link_id,
-        "project_id": request.scope.project_id,
-        "recording_id": request.scope.recording_id,
-        "meeting_session_id": request.scope.meeting_session_id,
+        "project_id": project_id,
+        "recording_id": recording_id,
+        "meeting_session_id": meeting_session_id,
         "speaker_id": request.speaker_id,
         "vault_id": trusted.vault_id,
         "person_ref_ciphertext_ref": reference.encrypted_blob_ref,
@@ -9622,19 +9933,19 @@ pub(crate) fn propose_meeting_people_link(
         "match_score": null,
         "threshold_policy_id": null,
         "model_run_id": null,
-        "evidence_ciphertext_ref": evidence_reference(evidence_revision, &evidence_digest),
+        "evidence_ciphertext_ref": recording_speaker_evidence_reference(evidence_revision, &evidence_digest),
         "evidence_ciphertext_sha256": evidence_digest,
         "reviewer_ref_ciphertext_ref": null,
         "actor_ref_ciphertext_ref": null,
         "expected_revision": 0,
         "supersedes_id": null,
-        "d8_policy_revision": integer(&session_row, "meeting_sessions.revision")?,
+        "d8_policy_revision": integer(&meeting, "meeting_sessions.revision")?,
         "revision": 1,
         "locked_at": null,
         "revoked_at": null,
         "contract_version": meeting_intelligence_schema::CONTRACT_VERSION,
         "created_at": timestamp,
-        "updated_at": attempt.committed_at,
+        "updated_at": timestamp,
     });
     commit_rows_at_frontier(
         storage,
@@ -9649,26 +9960,18 @@ pub(crate) fn propose_meeting_people_link(
         status: "pending_review".to_string(),
         revision: 1,
         evidence_revision,
+        earlier_format: false,
     };
+    profile_payload.zeroize();
     Ok(result)
 }
 
-pub(crate) fn mutate_meeting_people_link(
+pub(crate) fn propose_meeting_people_link(
     storage: &Storage,
     session: &NativeOwnerUnlockSession,
-    request: &meeting_intelligence_schema::MeetingPeopleLinkMutationRequest,
-    action: &str,
-) -> Result<(), String> {
-    if !matches!(action, "confirm" | "reject" | "unlink") {
-        return Err("PEOPLE_LINK_ACTION_UNSUPPORTED".to_string());
-    }
+    request: &meeting_intelligence_schema::MeetingPeopleLinkProposalRequest,
+) -> Result<meeting_intelligence_schema::MeetingPeopleLink, String> {
     request.scope.validate()?;
-    require_meeting_scope(storage, &request.scope)?;
-    let attempt = begin_meeting_commit(
-        storage,
-        &format!("people-link-{action}::{}", Uuid::new_v4()),
-        &chrono::Utc::now().to_rfc3339(),
-    )?;
     let trusted = capture_native_identity_context(storage, session)?.context;
     let _owner_fence = session.begin_operation_fence()?;
     revalidate_native_local_owner_session_under_fence(
@@ -9676,39 +9979,41 @@ pub(crate) fn mutate_meeting_people_link(
         session,
         &NativeLifecycleWitnessSource,
     )?;
+    propose_meeting_people_link_inner(
+        storage,
+        &trusted,
+        &OsPeopleMetadataKeyBackend,
+        request,
+        &chrono::Utc::now().to_rfc3339(),
+    )
+}
+
+fn mutate_meeting_people_link_inner(
+    storage: &Storage,
+    trusted: &TrustedIdentityContext,
+    backend: &dyn IdentityKeyBackend,
+    request: &meeting_intelligence_schema::MeetingPeopleLinkMutationRequest,
+    action: &str,
+    committed_at: &str,
+) -> Result<(), String> {
+    if !matches!(action, "confirm" | "reject" | "unlink") {
+        return Err("PEOPLE_LINK_ACTION_UNSUPPORTED".to_string());
+    }
+    request.scope.validate()?;
+    let attempt = begin_meeting_commit(
+        storage,
+        &format!("people-link-{action}::{}", Uuid::new_v4()),
+        committed_at,
+    )?;
+    require_recording_project_scope(
+        storage,
+        &request.scope.project_id,
+        &request.scope.recording_id,
+    )?;
     let row = query(
         storage,
         "speaker_identity_links",
-        &[
-            "id",
-            "project_id",
-            "recording_id",
-            "meeting_session_id",
-            "speaker_id",
-            "vault_id",
-            "person_ref_ciphertext_ref",
-            "person_ref_ciphertext_sha256",
-            "person_ref_ciphertext_json",
-            "person_ref_key_ref",
-            "match_source",
-            "status",
-            "match_score",
-            "threshold_policy_id",
-            "model_run_id",
-            "evidence_ciphertext_ref",
-            "evidence_ciphertext_sha256",
-            "reviewer_ref_ciphertext_ref",
-            "actor_ref_ciphertext_ref",
-            "expected_revision",
-            "supersedes_id",
-            "d8_policy_revision",
-            "revision",
-            "locked_at",
-            "revoked_at",
-            "contract_version",
-            "created_at",
-            "updated_at",
-        ],
+        IDENTITY_LINK_COLUMNS,
         vec![eq("speaker_identity_links", "id", json!(&request.link_id))],
         1,
     )?
@@ -9718,8 +10023,6 @@ pub(crate) fn mutate_meeting_people_link(
     let revision = integer(&row, "speaker_identity_links.revision")?;
     if string(&row, "speaker_identity_links.project_id")? != request.scope.project_id
         || string(&row, "speaker_identity_links.recording_id")? != request.scope.recording_id
-        || string(&row, "speaker_identity_links.meeting_session_id")?
-            != request.scope.meeting_session_id
         || string(&row, "speaker_identity_links.vault_id")? != trusted.vault_id
         || string(&row, "speaker_identity_links.match_source")? != "manual_review"
     {
@@ -9729,100 +10032,126 @@ pub(crate) fn mutate_meeting_people_link(
         return Err("PEOPLE_LINK_REVISION_CONFLICT".to_string());
     }
     let status = string(&row, "speaker_identity_links.status")?;
-    match action {
-        "confirm" if status != "pending_review" => {
-            return Err("PEOPLE_LINK_STATE_CONFLICT".to_string());
-        }
-        "reject" if status != "pending_review" => {
-            return Err("PEOPLE_LINK_STATE_CONFLICT".to_string());
-        }
-        "unlink" if status != "confirmed" => {
-            return Err("PEOPLE_LINK_STATE_CONFLICT".to_string());
-        }
-        _ => {}
+    let view = view_recording_link(storage, trusted, backend, &row)?;
+    // A current-format link that cannot be opened (vault key unavailable,
+    // corrupted envelope) keeps its state: a read failure is never a reason
+    // to withdraw or reject a confirmed link.
+    if !view.earlier_format && view.person.is_none() {
+        return Err("PEOPLE_LINK_UNREADABLE".to_string());
     }
+    let next_status = match (action, status.as_str()) {
+        // An earlier-format link can never be put into use.
+        ("confirm", "pending_review") if view.earlier_format => {
+            return Err("PEOPLE_LINK_EVIDENCE_STALE".to_string())
+        }
+        ("confirm", "pending_review") => "confirmed",
+        ("reject", "pending_review") => "rejected",
+        // Closing a stale confirmed link (evidence or profile changed, or an
+        // earlier-format link) withdraws it.
+        ("reject", "confirmed") if !view.current => "revoked",
+        ("unlink", "confirmed") => "revoked",
+        _ => return Err("PEOPLE_LINK_STATE_CONFLICT".to_string()),
+    };
     let next_revision = revision
         .checked_add(1)
         .ok_or_else(|| "PEOPLE_LINK_REVISION_OVERFLOW".to_string())?;
-    let mut mutations = Vec::new();
-    if action == "confirm" {
+    let mut values = row
+        .as_object()
+        .ok_or_else(|| "PEOPLE_LINK_ROW_MALFORMED".to_string())?
+        .iter()
+        .filter_map(|(key, value)| {
+            key.strip_prefix("speaker_identity_links.")
+                .map(|column| (column.to_string(), value.clone()))
+        })
+        .collect::<serde_json::Map<String, Value>>();
+    values.insert("status".to_string(), json!(next_status));
+    values.insert("revision".to_string(), json!(next_revision));
+    values.insert("expected_revision".to_string(), json!(revision));
+    values.insert("updated_at".to_string(), json!(&attempt.committed_at));
+    if next_status == "revoked" {
+        values.insert("revoked_at".to_string(), json!(&attempt.committed_at));
+    }
+    // Every transition of a current-format link reseals the person reference
+    // at the new revision, so a rejected or withdrawn link stays readable
+    // (with its name) in the review history. Earlier-format links are closed
+    // without being opened.
+    if !view.earlier_format {
         let speaker_id = string(&row, "speaker_identity_links.speaker_id")?;
-        let (cursor, digest) = parse_evidence_reference(&string(
-            &row,
-            "speaker_identity_links.evidence_ciphertext_ref",
-        )?)?;
-        if digest != string(&row, "speaker_identity_links.evidence_ciphertext_sha256")? {
-            return Err("PEOPLE_LINK_EVIDENCE_INVALID".to_string());
-        }
-        let (current_cursor, current_digest) =
-            current_speaker_evidence(storage, &request.scope, &speaker_id)?;
-        if cursor != current_cursor || digest != current_digest {
+        let Some((_, digest)) =
+            optional_row_value(&row, "speaker_identity_links.evidence_ciphertext_ref")
+                .and_then(Value::as_str)
+                .and_then(parse_recording_speaker_evidence)
+        else {
             return Err("PEOPLE_LINK_EVIDENCE_STALE".to_string());
-        }
-        let reference = reference_from_identity_row(&row)?;
-        let old_context = IdentityAadContext {
-            account_ref: trusted.account_ref.clone(),
-            scope: identity_scope_key(&request.scope),
-            vault_id: trusted.vault_id.clone(),
-            entity_id: request.link_id.clone(),
-            revision,
-            model_context: manual_identity_model_context(&speaker_id, &digest),
         };
-        let backend = OsPeopleMetadataKeyBackend;
-        let existing_person = open_person_identity(
-            &reference,
-            &old_context,
-            &request.link_id,
-            revision,
-            &backend,
-        )?;
-        let profile = find_people_profile(storage, &trusted, &existing_person.profile_id)?
-            .ok_or_else(|| "PEOPLE_PROFILE_NOT_FOUND".to_string())?;
-        if string(&profile, "participant_profiles.status")? != "active"
-            || integer(&profile, "participant_profiles.revision")?
-                != existing_person.profile_revision
-        {
-            return Err("PEOPLE_LINK_PROFILE_REVISION_STALE".to_string());
-        }
-        let profile_payload = read_people_profile_payload(storage, &trusted, &profile, &backend)?;
-        if profile_payload.person_id != existing_person.person_id
-            || profile_payload.display_name != existing_person.display_name
-        {
-            return Err("PEOPLE_LINK_PROFILE_REVISION_STALE".to_string());
+        let person = view
+            .person
+            .as_ref()
+            .ok_or_else(|| "PEOPLE_LINK_UNREADABLE".to_string())?;
+        if next_status == "confirmed" {
+            let evidence_current = recording_speaker_evidence(
+                storage,
+                &request.scope.project_id,
+                &request.scope.recording_id,
+                &speaker_id,
+            )
+            .is_ok_and(|(token, current)| token == view.evidence_revision && current == digest);
+            if !evidence_current {
+                return Err("PEOPLE_LINK_EVIDENCE_STALE".to_string());
+            }
+            if !view.current {
+                return Err("PEOPLE_LINK_PROFILE_REVISION_STALE".to_string());
+            }
+            // Design §6.2.3: at most one confirmed person per speaker in a
+            // recording.
+            for other in recording_identity_links(
+                storage,
+                trusted,
+                &request.scope.project_id,
+                &request.scope.recording_id,
+            )? {
+                if other
+                    .get("speaker_identity_links.id")
+                    .and_then(Value::as_str)
+                    != Some(request.link_id.as_str())
+                    && other
+                        .get("speaker_identity_links.speaker_id")
+                        .and_then(Value::as_str)
+                        == Some(speaker_id.as_str())
+                    && link_is_open(&other, &["confirmed"])
+                    && view_recording_link(storage, trusted, backend, &other)?.current
+                {
+                    return Err("PEOPLE_SPEAKER_LINK_ALREADY_CONFIRMED".to_string());
+                }
+            }
         }
         let mut next_payload = meeting_intelligence_schema::PersonIdentityPayload {
             link_id: request.link_id.clone(),
-            profile_id: profile_payload.profile_id.clone(),
-            person_id: profile_payload.person_id.clone(),
-            display_name: profile_payload.display_name.clone(),
+            profile_id: person.profile_id.clone(),
+            person_id: person.person_id.clone(),
+            display_name: person.display_name.clone(),
             account_ref: trusted.account_ref.clone(),
             vault_id: trusted.vault_id.clone(),
             relationship_revision: next_revision,
-            profile_revision: profile_payload.revision,
+            profile_revision: person.profile_revision,
         };
-        let next_context = IdentityAadContext {
-            revision: next_revision,
-            ..old_context
-        };
+        let next_context = recording_speaker_link_aad(
+            trusted,
+            &request.scope.project_id,
+            &request.scope.recording_id,
+            &string(&row, "speaker_identity_links.meeting_session_id")?,
+            &request.link_id,
+            next_revision,
+            &speaker_id,
+            &digest,
+        );
         let next_reference = meeting_intelligence_schema::seal_person_identity(
             &next_payload,
             &next_context,
             &people_metadata_key_ref(&trusted.vault_id)?,
-            &backend,
+            backend,
         )?;
-        let mut values = row
-            .as_object()
-            .ok_or_else(|| "PEOPLE_LINK_ROW_MALFORMED".to_string())?
-            .iter()
-            .filter_map(|(key, value)| {
-                key.strip_prefix("speaker_identity_links.")
-                    .map(|column| (column.to_string(), value.clone()))
-            })
-            .collect::<serde_json::Map<String, Value>>();
-        values.insert("status".to_string(), json!("confirmed"));
-        values.insert("revision".to_string(), json!(next_revision));
-        values.insert("expected_revision".to_string(), json!(revision));
-        values.insert("updated_at".to_string(), json!(&attempt.committed_at));
+        zeroize::Zeroize::zeroize(&mut next_payload);
         values.insert(
             "person_ref_ciphertext_ref".to_string(),
             json!(next_reference.encrypted_blob_ref),
@@ -9840,35 +10169,461 @@ pub(crate) fn mutate_meeting_people_link(
             "person_ref_key_ref".to_string(),
             json!(next_reference.envelope.key_ref),
         );
-        mutations.push(upsert("speaker_identity_links", Value::Object(values)));
-        zeroize::Zeroize::zeroize(&mut next_payload);
-    } else {
-        let mut values = row
-            .as_object()
-            .ok_or_else(|| "PEOPLE_LINK_ROW_MALFORMED".to_string())?
-            .iter()
-            .filter_map(|(key, value)| {
-                key.strip_prefix("speaker_identity_links.")
-                    .map(|column| (column.to_string(), value.clone()))
-            })
-            .collect::<serde_json::Map<String, Value>>();
-        values.insert(
-            "status".to_string(),
-            json!(if action == "reject" {
-                "rejected"
-            } else {
-                "revoked"
-            }),
-        );
-        values.insert("revision".to_string(), json!(next_revision));
-        values.insert("expected_revision".to_string(), json!(revision));
-        values.insert("updated_at".to_string(), json!(&attempt.committed_at));
-        if action == "unlink" {
-            values.insert("revoked_at".to_string(), json!(&attempt.committed_at));
-        }
-        mutations.push(upsert("speaker_identity_links", Value::Object(values)));
     }
-    commit_rows_at_frontier(storage, attempt.expected_frontier, mutations)
+    commit_rows_at_frontier(
+        storage,
+        attempt.expected_frontier,
+        vec![upsert("speaker_identity_links", Value::Object(values))],
+    )
+}
+
+pub(crate) fn mutate_meeting_people_link(
+    storage: &Storage,
+    session: &NativeOwnerUnlockSession,
+    request: &meeting_intelligence_schema::MeetingPeopleLinkMutationRequest,
+    action: &str,
+) -> Result<(), String> {
+    request.scope.validate()?;
+    let trusted = capture_native_identity_context(storage, session)?.context;
+    let _owner_fence = session.begin_operation_fence()?;
+    revalidate_native_local_owner_session_under_fence(
+        storage,
+        session,
+        &NativeLifecycleWitnessSource,
+    )?;
+    mutate_meeting_people_link_inner(
+        storage,
+        &trusted,
+        &OsPeopleMetadataKeyBackend,
+        request,
+        action,
+        &chrono::Utc::now().to_rfc3339(),
+    )
+}
+
+const ROSTER_MAX_PROFILES: usize = 256;
+const ROSTER_COLUMNS: &[&str] = &[
+    "id",
+    "vault_id",
+    "project_id",
+    "recording_id",
+    "person_ref_ciphertext_ref",
+    "person_ref_ciphertext_sha256",
+    "person_ref_ciphertext_json",
+    "role_alias_ciphertext_ref",
+    "match_enabled",
+    "consent_ref_ciphertext_ref",
+    "revision",
+    "contract_version",
+    "created_at",
+    "updated_at",
+];
+
+pub(crate) const RESOLVED_NAME_SOURCE: &str = "person_confirmed";
+
+/// The label chosen for one speaker of one recording, from a link the owner
+/// confirmed. `source` is always [`RESOLVED_NAME_SOURCE`] in P1.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ResolvedName {
+    pub label: String,
+    pub source: String,
+    pub link_revision: i64,
+}
+
+fn roster_aad(
+    trusted: &TrustedIdentityContext,
+    project_id: &str,
+    recording_id: &str,
+    entry_id: &str,
+    revision: i64,
+) -> IdentityAadContext {
+    IdentityAadContext {
+        account_ref: trusted.account_ref.clone(),
+        scope: format!("{project_id}::{recording_id}::recording_roster"),
+        vault_id: trusted.vault_id.clone(),
+        entity_id: entry_id.to_string(),
+        revision,
+        model_context: "recording_roster".to_string(),
+    }
+}
+
+struct RosterEntry {
+    row_id: String,
+    created_at: String,
+    /// Row carries a sealed person ref (an inactive revision carries none).
+    active: bool,
+    /// The decrypted person; `None` for inactive rows or unreadable ones.
+    person: Option<AuthorizedPerson>,
+}
+
+fn roster_reference(row: &Value) -> Result<PrivateIdentityReference, String> {
+    let reference = PrivateIdentityReference {
+        encrypted_blob_ref: string(row, "recording_participants.person_ref_ciphertext_ref")?,
+        ciphertext_sha256: string(row, "recording_participants.person_ref_ciphertext_sha256")?,
+        envelope: serde_json::from_str(&string(
+            row,
+            "recording_participants.person_ref_ciphertext_json",
+        )?)
+        .map_err(|_| "PEOPLE_ROSTER_ENVELOPE_MALFORMED".to_string())?,
+    };
+    meeting_intelligence_schema::validate_private_identity_reference(&reference)?;
+    Ok(reference)
+}
+
+/// Read every roster row of one recording. Returns the roster revision (the
+/// highest row revision, 0 when nothing was ever saved) and the entries.
+fn read_roster(
+    storage: &Storage,
+    trusted: &TrustedIdentityContext,
+    backend: &dyn IdentityKeyBackend,
+    project_id: &str,
+    recording_id: &str,
+) -> Result<(i64, Vec<RosterEntry>), String> {
+    let rows = query_all(
+        storage,
+        "recording_participants",
+        ROSTER_COLUMNS,
+        vec![
+            eq(
+                "recording_participants",
+                "vault_id",
+                json!(&trusted.vault_id),
+            ),
+            eq("recording_participants", "project_id", json!(project_id)),
+            eq(
+                "recording_participants",
+                "recording_id",
+                json!(recording_id),
+            ),
+        ],
+    )?;
+    let mut revision = 0_i64;
+    let mut entries = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let row_id = string(row, "recording_participants.id")?;
+        let row_revision = integer(row, "recording_participants.revision")?;
+        revision = revision.max(row_revision);
+        let active =
+            optional_row_value(row, "recording_participants.person_ref_ciphertext_json").is_some();
+        let person = if active {
+            roster_reference(row).ok().and_then(|reference| {
+                let context = roster_aad(trusted, project_id, recording_id, &row_id, row_revision);
+                open_person_identity(&reference, &context, &row_id, row_revision, backend).ok()
+            })
+        } else {
+            None
+        };
+        entries.push(RosterEntry {
+            row_id,
+            created_at: string(row, "recording_participants.created_at")?,
+            active,
+            person,
+        });
+    }
+    Ok((revision, entries))
+}
+
+fn roster_profile_is_active(
+    storage: &Storage,
+    trusted: &TrustedIdentityContext,
+    profile_id: &str,
+) -> bool {
+    find_people_profile(storage, trusted, profile_id)
+        .ok()
+        .flatten()
+        .is_some_and(|profile| {
+            profile
+                .get("participant_profiles.status")
+                .and_then(Value::as_str)
+                == Some("active")
+        })
+}
+
+fn list_recording_participants_inner(
+    storage: &Storage,
+    trusted: &TrustedIdentityContext,
+    backend: &dyn IdentityKeyBackend,
+    scope: &meeting_intelligence_schema::MeetingRecordingScope,
+) -> Result<meeting_intelligence_schema::MeetingRosterSnapshot, String> {
+    scope.validate()?;
+    require_recording_project_scope(storage, &scope.project_id, &scope.recording_id)?;
+    let (revision, entries) = read_roster(
+        storage,
+        trusted,
+        backend,
+        &scope.project_id,
+        &scope.recording_id,
+    )?;
+    let mut profile_ids = entries
+        .iter()
+        .filter(|entry| entry.active)
+        .filter_map(|entry| entry.person.as_ref())
+        .filter(|person| roster_profile_is_active(storage, trusted, &person.profile_id))
+        .map(|person| person.profile_id.clone())
+        .collect::<Vec<_>>();
+    profile_ids.sort();
+    profile_ids.dedup();
+    Ok(meeting_intelligence_schema::MeetingRosterSnapshot {
+        vault_id: trusted.vault_id.clone(),
+        revision,
+        profile_ids,
+    })
+}
+
+fn set_recording_participants_inner(
+    storage: &Storage,
+    trusted: &TrustedIdentityContext,
+    backend: &dyn IdentityKeyBackend,
+    request: &meeting_intelligence_schema::MeetingRosterSetRequest,
+) -> Result<meeting_intelligence_schema::MeetingRosterSnapshot, String> {
+    request.scope.validate()?;
+    if request.profile_ids.len() > ROSTER_MAX_PROFILES {
+        return Err("PEOPLE_ROSTER_TOO_LARGE".to_string());
+    }
+    let mut desired = std::collections::BTreeSet::new();
+    for profile_id in &request.profile_ids {
+        if !profile_id.starts_with("profile:") || !desired.insert(profile_id.clone()) {
+            return Err("PEOPLE_ROSTER_PROFILE_INVALID".to_string());
+        }
+    }
+    // The frontier is read before any validation read; the commit below is a
+    // compare-and-set against it, so a concurrent roster write loses cleanly.
+    let attempt = begin_meeting_commit(
+        storage,
+        &format!("people-roster-set::{}", Uuid::new_v4()),
+        &chrono::Utc::now().to_rfc3339(),
+    )?;
+    require_recording_project_scope(
+        storage,
+        &request.scope.project_id,
+        &request.scope.recording_id,
+    )?;
+    let project_id = &request.scope.project_id;
+    let recording_id = &request.scope.recording_id;
+    let (revision, entries) = read_roster(storage, trusted, backend, project_id, recording_id)?;
+    if revision != request.expected_revision {
+        return Err("PEOPLE_ROSTER_REVISION_CONFLICT".to_string());
+    }
+    let mut desired_profiles = BTreeMap::new();
+    for profile_id in &desired {
+        let profile = find_people_profile(storage, trusted, profile_id)?
+            .ok_or_else(|| "PEOPLE_PROFILE_NOT_FOUND".to_string())?;
+        if string(&profile, "participant_profiles.status")? != "active" {
+            return Err("PEOPLE_PROFILE_NOT_ACTIVE".to_string());
+        }
+        let payload = read_people_profile_payload(storage, trusted, &profile, backend)?;
+        desired_profiles.insert(profile_id.clone(), payload);
+    }
+    let mut current = std::collections::BTreeSet::new();
+    let mut removals = Vec::new();
+    for entry in entries.iter().filter(|entry| entry.active) {
+        match entry.person.as_ref() {
+            Some(person)
+                if desired.contains(&person.profile_id)
+                    && current.insert(person.profile_id.clone()) => {}
+            // Removed, duplicated or unreadable entries become inactive.
+            _ => removals.push(entry),
+        }
+    }
+    let additions = desired
+        .iter()
+        .filter(|profile_id| !current.contains(*profile_id))
+        .collect::<Vec<_>>();
+    if removals.is_empty() && additions.is_empty() {
+        return Ok(meeting_intelligence_schema::MeetingRosterSnapshot {
+            vault_id: trusted.vault_id.clone(),
+            revision,
+            profile_ids: desired.into_iter().collect(),
+        });
+    }
+    let next_revision = revision
+        .checked_add(1)
+        .ok_or_else(|| "PEOPLE_ROSTER_REVISION_OVERFLOW".to_string())?;
+    let key_ref = people_metadata_key_ref(&trusted.vault_id)?;
+    let timestamp = attempt.committed_at.clone();
+    let roster_row = |id: &str, reference: Option<&PrivateIdentityReference>, created_at: &str| {
+        let envelope_json = reference
+            .map(|reference| serde_json::to_string(&reference.envelope))
+            .transpose()
+            .map_err(|_| "PEOPLE_ROSTER_SERIALIZATION_FAILED".to_string())?;
+        Ok::<Value, String>(json!({
+            "id": id,
+            "vault_id": trusted.vault_id,
+            "project_id": project_id,
+            "recording_id": recording_id,
+            "person_ref_ciphertext_ref": reference.map(|reference| reference.encrypted_blob_ref.clone()),
+            "person_ref_ciphertext_sha256": reference.map(|reference| reference.ciphertext_sha256.clone()),
+            "person_ref_ciphertext_json": envelope_json,
+            "role_alias_ciphertext_ref": null,
+            // Voice matching is not enabled before P4.
+            "match_enabled": false,
+            "consent_ref_ciphertext_ref": null,
+            "revision": next_revision,
+            "contract_version": meeting_intelligence_schema::CONTRACT_VERSION,
+            "created_at": created_at,
+            "updated_at": timestamp,
+        }))
+    };
+    let mut mutations = Vec::with_capacity(removals.len() + additions.len());
+    for entry in removals {
+        mutations.push(upsert(
+            "recording_participants",
+            roster_row(&entry.row_id, None, &entry.created_at)?,
+        ));
+    }
+    for profile_id in additions {
+        let profile = desired_profiles
+            .get(profile_id)
+            .ok_or_else(|| "PEOPLE_PROFILE_NOT_FOUND".to_string())?;
+        let entry_id = format!("roster-entry:{}", Uuid::new_v4().simple());
+        let mut payload = meeting_intelligence_schema::PersonIdentityPayload {
+            link_id: entry_id.clone(),
+            profile_id: profile.profile_id.clone(),
+            person_id: profile.person_id.clone(),
+            display_name: profile.display_name.clone(),
+            account_ref: trusted.account_ref.clone(),
+            vault_id: trusted.vault_id.clone(),
+            relationship_revision: next_revision,
+            profile_revision: profile.revision,
+        };
+        let context = roster_aad(trusted, project_id, recording_id, &entry_id, next_revision);
+        let reference = meeting_intelligence_schema::seal_person_identity(
+            &payload, &context, &key_ref, backend,
+        )?;
+        zeroize::Zeroize::zeroize(&mut payload);
+        mutations.push(upsert(
+            "recording_participants",
+            roster_row(&entry_id, Some(&reference), &timestamp)?,
+        ));
+    }
+    // Losing the compare-and-set means another roster write landed after this
+    // one was read: the same outcome as a stale expected revision.
+    commit_rows_at_frontier(storage, attempt.expected_frontier, mutations).map_err(|error| {
+        if error.contains("expected frontier conflict") {
+            "PEOPLE_ROSTER_REVISION_CONFLICT".to_string()
+        } else {
+            error
+        }
+    })?;
+    for profile in desired_profiles.values_mut() {
+        profile.zeroize();
+    }
+    Ok(meeting_intelligence_schema::MeetingRosterSnapshot {
+        vault_id: trusted.vault_id.clone(),
+        revision: next_revision,
+        profile_ids: desired.into_iter().collect(),
+    })
+}
+
+pub(crate) fn list_recording_participants(
+    storage: &Storage,
+    session: &NativeOwnerUnlockSession,
+    scope: &meeting_intelligence_schema::MeetingRecordingScope,
+) -> Result<meeting_intelligence_schema::MeetingRosterSnapshot, String> {
+    scope.validate()?;
+    let native_capture = capture_native_identity_context(storage, session)?;
+    let trusted = native_capture.context.clone();
+    let account_guard = native_capture
+        .account_guard
+        .as_ref()
+        .ok_or_else(|| "native account operation is unavailable".to_string())?;
+    let _owner_fence = session.begin_operation_fence()?;
+    revalidate_native_local_owner_session_under_fence(
+        storage,
+        session,
+        &NativeLifecycleWitnessSource,
+    )?;
+    account_guard.with_account_lifecycle_fence(&session.account_witness, || {
+        list_recording_participants_inner(storage, &trusted, &OsPeopleMetadataKeyBackend, scope)
+    })
+}
+
+pub(crate) fn set_recording_participants(
+    storage: &Storage,
+    session: &NativeOwnerUnlockSession,
+    request: &meeting_intelligence_schema::MeetingRosterSetRequest,
+) -> Result<meeting_intelligence_schema::MeetingRosterSnapshot, String> {
+    request.scope.validate()?;
+    let trusted = capture_native_identity_context(storage, session)?.context;
+    let _owner_fence = session.begin_operation_fence()?;
+    revalidate_native_local_owner_session_under_fence(
+        storage,
+        session,
+        &NativeLifecycleWitnessSource,
+    )?;
+    set_recording_participants_inner(storage, &trusted, &OsPeopleMetadataKeyBackend, request)
+}
+
+fn resolve_confirmed_speaker_names_inner(
+    storage: &Storage,
+    trusted: &TrustedIdentityContext,
+    backend: &dyn IdentityKeyBackend,
+    project_id: &str,
+    recording_id: &str,
+) -> Result<HashMap<String, ResolvedName>, String> {
+    // The same speaker id is reused by every recording of a project, so links
+    // are always read for this exact recording.
+    let mut candidates = BTreeMap::<String, Vec<ResolvedName>>::new();
+    for row in recording_identity_links(storage, trusted, project_id, recording_id)? {
+        if !link_is_open(&row, &["confirmed"]) {
+            continue;
+        }
+        let Ok(view) = view_recording_link(storage, trusted, backend, &row) else {
+            continue;
+        };
+        let (true, Some(person)) = (view.current, view.person.as_ref()) else {
+            continue;
+        };
+        candidates
+            .entry(string(&row, "speaker_identity_links.speaker_id")?)
+            .or_default()
+            .push(ResolvedName {
+                label: person.display_name.clone(),
+                source: RESOLVED_NAME_SOURCE.to_string(),
+                link_revision: integer(&row, "speaker_identity_links.revision")?,
+            });
+    }
+    // Design §6.2.3 allows one confirmed person per speaker in a recording.
+    // Should two usable confirmed links ever exist, the speaker keeps its
+    // original label instead of the resolver picking one.
+    Ok(candidates
+        .into_iter()
+        .filter_map(|(speaker_id, mut names)| {
+            (names.len() == 1).then(|| (speaker_id, names.remove(0)))
+        })
+        .collect())
+}
+
+/// Names the owner has confirmed for the speakers of one recording, keyed by
+/// speaker id. Requires an active owner unlock; unusable links are skipped so
+/// an export or summary can always fall back to the original labels.
+pub(crate) fn resolve_confirmed_speaker_names(
+    storage: &Storage,
+    session: &NativeOwnerUnlockSession,
+    project_id: &str,
+    recording_id: &str,
+) -> Result<HashMap<String, ResolvedName>, String> {
+    let native_capture = capture_native_identity_context(storage, session)?;
+    let trusted = native_capture.context.clone();
+    let account_guard = native_capture
+        .account_guard
+        .as_ref()
+        .ok_or_else(|| "native account operation is unavailable".to_string())?;
+    let _owner_fence = session.begin_operation_fence()?;
+    revalidate_native_local_owner_session_under_fence(
+        storage,
+        session,
+        &NativeLifecycleWitnessSource,
+    )?;
+    account_guard.with_account_lifecycle_fence(&session.account_witness, || {
+        resolve_confirmed_speaker_names_inner(
+            storage,
+            &trusted,
+            &OsPeopleMetadataKeyBackend,
+            project_id,
+            recording_id,
+        )
+    })
 }
 
 fn reference_from_identity_row(row: &Value) -> Result<PrivateIdentityReference, String> {
@@ -17090,5 +17845,1208 @@ mod tests {
 
         drop(storage);
         let _ = std::fs::remove_dir_all(path);
+    }
+
+    // ---- Voice identity P1: recording roster and recording-scoped resolver ----
+
+    const FIXTURE_NOW: &str = "2026-09-21T10:00:00Z";
+
+    fn fixture_person_id(fixture: &IdentityFixture, profile_id: &str) -> String {
+        if profile_id == fixture.profile_id {
+            "private-person-canary".to_string()
+        } else {
+            profile_id.replace("profile:", "person-")
+        }
+    }
+
+    fn fixture_profile(fixture: &IdentityFixture, hex: &str, name: &str, status: &str) -> String {
+        let profile_id = format!("profile:{hex}");
+        let payload = meeting_intelligence_schema::PersonProfilePayload {
+            profile_id: profile_id.clone(),
+            person_id: fixture_person_id(fixture, &profile_id),
+            display_name: name.to_string(),
+            vault_id: fixture.context.vault_id.clone(),
+            revision: 1,
+        };
+        let context = people_profile_context(&fixture.context, &profile_id, 1);
+        let reference = meeting_intelligence_schema::seal_person_profile(
+            &payload,
+            &context,
+            &fixture.key_ref,
+            &fixture.backend,
+        )
+        .unwrap();
+        let asset_id = Uuid::new_v4().simple().to_string();
+        let (relative, bytes, retention) = write_people_profile_asset(
+            &canonical_data_root(&fixture.storage).unwrap(),
+            &asset_id,
+            &reference,
+        )
+        .unwrap();
+        commit_rows(
+            &fixture.storage,
+            vec![
+                upsert(
+                    "participant_profiles",
+                    identity_profile_row(
+                        &profile_id,
+                        &asset_id,
+                        &fixture.context.vault_id,
+                        &local_owner_collection_scope(&fixture.context.vault_id),
+                        &reference,
+                        &fixture.key_ref,
+                        status,
+                        1,
+                    ),
+                ),
+                upsert(
+                    "meeting_private_assets",
+                    profile_asset_row(
+                        &asset_id,
+                        &fixture.scope.project_id,
+                        &fixture.context,
+                        &profile_id,
+                        1,
+                        &fixture.key_ref,
+                        &relative,
+                        &reference.ciphertext_sha256,
+                        bytes,
+                        retention,
+                        FIXTURE_NOW,
+                    ),
+                ),
+            ],
+        )
+        .unwrap();
+        profile_id
+    }
+
+    /// A second recording of the same project, with the same speaker id.
+    fn fixture_second_recording(fixture: &IdentityFixture) -> MeetingScope {
+        let scope = MeetingScope {
+            project_id: fixture.scope.project_id.clone(),
+            recording_id: "n3-recording-b".to_string(),
+            meeting_session_id: "n3-session-b".to_string(),
+            source_session_id: "n3-source-b".to_string(),
+            track_id: "mic-1".to_string(),
+            source_generation: 1,
+        };
+        let audio = b"n3-finalized-audio-b".to_vec();
+        let path = fixture.audio_root.path().join("audio-b.raw");
+        std::fs::write(&path, &audio).unwrap();
+        commit_rows(
+            &fixture.storage,
+            vec![
+                upsert(
+                    "recordings",
+                    json!({
+                        "id": scope.recording_id,
+                        "project_id": scope.project_id,
+                        "source": "microphone",
+                        "input_path": null,
+                        "canonical_audio_path": fixture.audio_root.path().display().to_string(),
+                        "status": "completed",
+                        "duration_ms": 1000,
+                        "created_at": FIXTURE_NOW,
+                        "updated_at": FIXTURE_NOW,
+                        "language": null
+                    }),
+                ),
+                upsert(
+                    "audio_chunks",
+                    json!({
+                        "id": "n3-chunk-b0",
+                        "recording_id": scope.recording_id,
+                        "sequence_no": 0,
+                        "file_path": path.display().to_string(),
+                        "start_ms": 0,
+                        "end_ms": 1000,
+                        "byte_size": audio.len() as i64,
+                        "checksum": sha256_bytes(&audio),
+                        "created_at": FIXTURE_NOW,
+                        "transcribed_at": null
+                    }),
+                ),
+                upsert(
+                    "meeting_sessions",
+                    json!({
+                        "id": scope.meeting_session_id,
+                        "project_id": scope.project_id,
+                        "recording_id": scope.recording_id,
+                        "session_generation": 1,
+                        "source_mode": "local",
+                        "state": "active",
+                        "owner_scope": "project:n3-project",
+                        "policy_version": "meeting-intelligence-v1",
+                        "revision": 1,
+                        "contract_version": 1,
+                        "created_at": FIXTURE_NOW,
+                        "updated_at": FIXTURE_NOW
+                    }),
+                ),
+                upsert(
+                    "meeting_source_sessions",
+                    json!({
+                        "id": scope.source_session_id,
+                        "project_id": scope.project_id,
+                        "recording_id": scope.recording_id,
+                        "meeting_session_id": scope.meeting_session_id,
+                        "source_kind": "finalized_audio",
+                        "source_generation": scope.source_generation,
+                        "state": "open",
+                        "contract_version": 1,
+                        "created_at": FIXTURE_NOW,
+                        "ended_at": null
+                    }),
+                ),
+            ],
+        )
+        .unwrap();
+        let revision = TranscriptRevisionInput {
+            id: "revision-identity-b".to_string(),
+            utterance_id: "utterance-identity-b".to_string(),
+            revision: 1,
+            supersedes_revision: None,
+            expected_revision: None,
+            origin: TranscriptOrigin::LocalAsr,
+            raw_text: "second recording".to_string(),
+            effective_text: "second recording".to_string(),
+            language: Some("en-US".to_string()),
+            confidence: None,
+            start_ms: 0,
+            end_ms: 1000,
+            model_run_id: None,
+            review_state: "unreviewed".to_string(),
+        };
+        let batch = ingest_batch_request(
+            &scope,
+            "operation-identity-b",
+            audio_source(
+                &scope,
+                "coverage-identity-b",
+                "n3-chunk-b0",
+                &path,
+                0,
+                0,
+                1000,
+                Some(sha256_bytes(&audio)),
+            ),
+            vec![revision],
+        );
+        let attempt = begin_meeting_commit(&fixture.storage, "tx-identity-b", FIXTURE_NOW).unwrap();
+        commit_meeting_ingest_batch(&fixture.storage, &attempt, &batch).unwrap();
+        set_fixture_speaker_evidence(&fixture.storage, "revision-identity-b", "speaker-identity");
+        scope
+    }
+
+    fn recording_scope(scope: &MeetingScope) -> meeting_intelligence_schema::MeetingRecordingScope {
+        meeting_intelligence_schema::MeetingRecordingScope {
+            project_id: scope.project_id.clone(),
+            recording_id: scope.recording_id.clone(),
+        }
+    }
+
+    /// The speaker id diarization gives speaker `key` of the fixture project.
+    fn diarized_speaker(scope: &MeetingScope, key: &str) -> String {
+        crate::live_meeting::speaker_id_for(&scope.project_id, key)
+    }
+
+    /// Writes `speakers` rows and `transcript_segments` the way diarization
+    /// leaves them: `(segment id, speaker key, label, start, end, text)`.
+    fn seed_speaker_segments(
+        fixture: &IdentityFixture,
+        scope: &MeetingScope,
+        segments: &[(&str, &str, &str, i64, i64, &str)],
+    ) {
+        let mut rows = Vec::new();
+        for (segment_id, key, label, start_ms, end_ms, text) in segments {
+            let speaker_id = diarized_speaker(scope, key);
+            rows.push(upsert(
+                "speakers",
+                json!({
+                    "id": speaker_id, "project_id": scope.project_id, "key": key,
+                    "display_name": label, "confidence": null,
+                    "created_at": FIXTURE_NOW, "updated_at": FIXTURE_NOW,
+                }),
+            ));
+            rows.push(upsert(
+                "transcript_segments",
+                json!({
+                    "id": segment_id, "project_id": scope.project_id,
+                    "recording_id": scope.recording_id, "speaker_id": speaker_id,
+                    "start_ms": start_ms, "end_ms": end_ms, "text": text,
+                    "confidence": 0.9, "created_at": FIXTURE_NOW, "updated_at": FIXTURE_NOW,
+                }),
+            ));
+        }
+        commit_rows(&fixture.storage, rows).unwrap();
+    }
+
+    fn people_list(
+        fixture: &IdentityFixture,
+        scope: &MeetingScope,
+    ) -> meeting_intelligence_schema::MeetingPeopleSnapshot {
+        list_meeting_people_inner(
+            &fixture.storage,
+            &fixture.context,
+            &fixture.backend,
+            &recording_scope(scope),
+        )
+        .unwrap()
+    }
+
+    /// Proposes through the same native path the People panel uses, with the
+    /// evidence revision the panel would have just listed.
+    fn people_propose(
+        fixture: &IdentityFixture,
+        scope: &MeetingScope,
+        speaker_id: &str,
+        profile_id: &str,
+    ) -> Result<meeting_intelligence_schema::MeetingPeopleLink, String> {
+        let evidence_revision = people_list(fixture, scope)
+            .speakers
+            .into_iter()
+            .find(|speaker| speaker.speaker_id == speaker_id)
+            .map(|speaker| speaker.evidence_revision)
+            .unwrap_or_default();
+        propose_meeting_people_link_inner(
+            &fixture.storage,
+            &fixture.context,
+            &fixture.backend,
+            &meeting_intelligence_schema::MeetingPeopleLinkProposalRequest {
+                scope: recording_scope(scope),
+                speaker_id: speaker_id.to_string(),
+                profile_id: profile_id.to_string(),
+                expected_evidence_revision: evidence_revision,
+            },
+            FIXTURE_NOW,
+        )
+    }
+
+    fn people_mutate(
+        fixture: &IdentityFixture,
+        scope: &MeetingScope,
+        link_id: &str,
+        expected_revision: i64,
+        action: &str,
+    ) -> Result<(), String> {
+        mutate_meeting_people_link_inner(
+            &fixture.storage,
+            &fixture.context,
+            &fixture.backend,
+            &meeting_intelligence_schema::MeetingPeopleLinkMutationRequest {
+                scope: recording_scope(scope),
+                link_id: link_id.to_string(),
+                expected_revision,
+            },
+            action,
+            FIXTURE_NOW,
+        )
+    }
+
+    fn propose_and_confirm(
+        fixture: &IdentityFixture,
+        scope: &MeetingScope,
+        speaker_id: &str,
+        profile_id: &str,
+    ) -> String {
+        let link = people_propose(fixture, scope, speaker_id, profile_id).unwrap();
+        people_mutate(fixture, scope, &link.link_id, link.revision, "confirm").unwrap();
+        link.link_id
+    }
+
+    /// Rewrites only the status column of a stored link, leaving its sealed
+    /// person reference valid for its revision.
+    fn force_link_status(fixture: &IdentityFixture, link_id: &str, status: &str) {
+        let row = query(
+            &fixture.storage,
+            "speaker_identity_links",
+            IDENTITY_LINK_COLUMNS,
+            vec![eq("speaker_identity_links", "id", json!(link_id))],
+            1,
+        )
+        .unwrap()
+        .remove(0);
+        let mut values = row
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(key, value)| {
+                (
+                    key.strip_prefix("speaker_identity_links.")
+                        .unwrap()
+                        .to_string(),
+                    value.clone(),
+                )
+            })
+            .collect::<serde_json::Map<String, Value>>();
+        values.insert("status".to_string(), json!(status));
+        values.insert("revoked_at".to_string(), Value::Null);
+        commit_rows(
+            &fixture.storage,
+            vec![upsert("speaker_identity_links", Value::Object(values))],
+        )
+        .unwrap();
+    }
+
+    fn roster_set(
+        fixture: &IdentityFixture,
+        scope: &MeetingScope,
+        profile_ids: &[&str],
+        expected_revision: i64,
+    ) -> Result<meeting_intelligence_schema::MeetingRosterSnapshot, String> {
+        set_recording_participants_inner(
+            &fixture.storage,
+            &fixture.context,
+            &fixture.backend,
+            &meeting_intelligence_schema::MeetingRosterSetRequest {
+                scope: recording_scope(scope),
+                profile_ids: profile_ids.iter().map(|id| id.to_string()).collect(),
+                expected_revision,
+            },
+        )
+    }
+
+    fn roster_list(
+        fixture: &IdentityFixture,
+        scope: &MeetingScope,
+    ) -> meeting_intelligence_schema::MeetingRosterSnapshot {
+        list_recording_participants_inner(
+            &fixture.storage,
+            &fixture.context,
+            &fixture.backend,
+            &recording_scope(scope),
+        )
+        .unwrap()
+    }
+
+    fn resolve_names(
+        fixture: &IdentityFixture,
+        scope: &MeetingScope,
+    ) -> HashMap<String, ResolvedName> {
+        resolve_confirmed_speaker_names_inner(
+            &fixture.storage,
+            &fixture.context,
+            &fixture.backend,
+            &scope.project_id,
+            &scope.recording_id,
+        )
+        .unwrap()
+    }
+
+    /// The labels a job would apply: the same gate the export/summary job
+    /// uses, with the fixture key standing in for the unlocked owner session.
+    fn job_names(
+        fixture: &IdentityFixture,
+        scope: &MeetingScope,
+        flagged: bool,
+    ) -> HashMap<String, String> {
+        crate::job_engine::confirmed_name_overrides(flagged, Some(&()), |_| {
+            resolve_confirmed_speaker_names_inner(
+                &fixture.storage,
+                &fixture.context,
+                &fixture.backend,
+                &scope.project_id,
+                &scope.recording_id,
+            )
+        })
+    }
+
+    fn cleanup_fixture(fixture: IdentityFixture) {
+        let path = fixture.path.clone();
+        drop(fixture);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn roster_round_trips_adds_and_removals_as_new_revisions() {
+        let fixture = identity_fixture();
+        let alice = fixture.profile_id.clone();
+        let bob = fixture_profile(&fixture, &"b".repeat(32), "Bob", "active");
+
+        let empty = roster_list(&fixture, &fixture.scope);
+        assert_eq!(empty.revision, 0);
+        assert!(empty.profile_ids.is_empty());
+
+        let saved = roster_set(&fixture, &fixture.scope, &[&bob, &alice], 0).unwrap();
+        assert_eq!(saved.revision, 1);
+        let mut expected = vec![alice.clone(), bob.clone()];
+        expected.sort();
+        assert_eq!(roster_list(&fixture, &fixture.scope).profile_ids, expected);
+
+        // Saving the same set is a no-op and does not advance the revision.
+        let unchanged = roster_set(&fixture, &fixture.scope, &[&alice, &bob], 1).unwrap();
+        assert_eq!(unchanged.revision, 1);
+
+        // A removal is a new revision; the row stays but carries no person ref.
+        let removed = roster_set(&fixture, &fixture.scope, &[&alice], 1).unwrap();
+        assert_eq!(removed.revision, 2);
+        assert_eq!(
+            roster_list(&fixture, &fixture.scope).profile_ids,
+            vec![alice.clone()]
+        );
+        let rows = query_all(
+            &fixture.storage,
+            "recording_participants",
+            ROSTER_COLUMNS,
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        let inactive = rows
+            .iter()
+            .filter(|row| {
+                optional_row_value(row, "recording_participants.person_ref_ciphertext_json")
+                    .is_none()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(inactive.len(), 1);
+        assert_eq!(
+            inactive[0]["recording_participants.revision"].as_i64(),
+            Some(2)
+        );
+
+        // Re-adding creates a fresh active entry at the next revision.
+        let readded = roster_set(&fixture, &fixture.scope, &[&alice, &bob], 2).unwrap();
+        assert_eq!(readded.revision, 3);
+        assert_eq!(roster_list(&fixture, &fixture.scope).profile_ids, expected);
+
+        // Clearing the roster is allowed.
+        let cleared = roster_set(&fixture, &fixture.scope, &[], 3).unwrap();
+        assert_eq!(cleared.revision, 4);
+        assert!(roster_list(&fixture, &fixture.scope).profile_ids.is_empty());
+        cleanup_fixture(fixture);
+    }
+
+    #[test]
+    fn roster_rejects_a_stale_expected_revision() {
+        let fixture = identity_fixture();
+        let alice = fixture.profile_id.clone();
+        assert_eq!(
+            roster_set(&fixture, &fixture.scope, &[&alice], 3).unwrap_err(),
+            "PEOPLE_ROSTER_REVISION_CONFLICT"
+        );
+        assert_eq!(roster_list(&fixture, &fixture.scope).revision, 0);
+        roster_set(&fixture, &fixture.scope, &[&alice], 0).unwrap();
+        assert_eq!(
+            roster_set(&fixture, &fixture.scope, &[], 0).unwrap_err(),
+            "PEOPLE_ROSTER_REVISION_CONFLICT"
+        );
+        assert_eq!(
+            roster_list(&fixture, &fixture.scope).profile_ids,
+            vec![alice]
+        );
+        cleanup_fixture(fixture);
+    }
+
+    #[test]
+    fn roster_rejects_archived_unknown_and_foreign_vault_profiles_without_writing() {
+        let fixture = identity_fixture();
+        let archived = fixture_profile(&fixture, &"c".repeat(32), "Gone", "archived");
+        assert_eq!(
+            roster_set(&fixture, &fixture.scope, &[&archived], 0).unwrap_err(),
+            "PEOPLE_PROFILE_NOT_ACTIVE"
+        );
+        let unknown = format!("profile:{}", "d".repeat(32));
+        assert_eq!(
+            roster_set(&fixture, &fixture.scope, &[&unknown], 0).unwrap_err(),
+            "PEOPLE_PROFILE_NOT_FOUND"
+        );
+        let other_vault = "00000000-0000-0000-0000-000000000002";
+        let foreign = format!("profile:{}", "e".repeat(32));
+        commit_rows(
+            &fixture.storage,
+            vec![
+                upsert(
+                    "identity_vaults",
+                    identity_vault_row(
+                        other_vault,
+                        "principal:device:someone-else",
+                        None,
+                        "active",
+                    ),
+                ),
+                upsert(
+                    "participant_profiles",
+                    identity_profile_row(
+                        &foreign,
+                        &fixture.profile_asset_id,
+                        other_vault,
+                        &local_owner_collection_scope(other_vault),
+                        &fixture.profile_reference,
+                        &fixture.key_ref,
+                        "active",
+                        1,
+                    ),
+                ),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            roster_set(&fixture, &fixture.scope, &[&foreign], 0).unwrap_err(),
+            "PEOPLE_PROFILE_OWNER_MISMATCH"
+        );
+        let alice = fixture.profile_id.clone();
+        assert_eq!(
+            roster_set(&fixture, &fixture.scope, &[&alice, &alice], 0).unwrap_err(),
+            "PEOPLE_ROSTER_PROFILE_INVALID"
+        );
+        assert_eq!(roster_list(&fixture, &fixture.scope).revision, 0);
+        let rows = query_all(
+            &fixture.storage,
+            "recording_participants",
+            ROSTER_COLUMNS,
+            vec![],
+        )
+        .unwrap();
+        assert!(rows.is_empty());
+        cleanup_fixture(fixture);
+    }
+
+    #[test]
+    fn roster_is_not_visible_from_another_recording() {
+        let fixture = identity_fixture();
+        let scope_b = fixture_second_recording(&fixture);
+        let alice = fixture.profile_id.clone();
+        roster_set(&fixture, &fixture.scope, &[&alice], 0).unwrap();
+        let other = roster_list(&fixture, &scope_b);
+        assert_eq!(other.revision, 0);
+        assert!(other.profile_ids.is_empty());
+        // Recording B has its own revision counter.
+        let saved_b = roster_set(&fixture, &scope_b, &[&alice], 0).unwrap();
+        assert_eq!(saved_b.revision, 1);
+        roster_set(&fixture, &fixture.scope, &[], 1).unwrap();
+        assert_eq!(roster_list(&fixture, &scope_b).profile_ids, vec![alice]);
+        cleanup_fixture(fixture);
+    }
+
+    #[test]
+    fn roster_rows_hold_no_plaintext_profile_id_or_name() {
+        let fixture = identity_fixture();
+        let bob = fixture_profile(&fixture, &"b".repeat(32), "Bob Secret", "active");
+        let alice = fixture.profile_id.clone();
+        roster_set(&fixture, &fixture.scope, &[&alice, &bob], 0).unwrap();
+        roster_set(&fixture, &fixture.scope, &[&alice], 1).unwrap();
+        let rows = query_all(
+            &fixture.storage,
+            "recording_participants",
+            ROSTER_COLUMNS,
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        let stored = serde_json::to_string(&rows).unwrap();
+        for secret in [
+            alice.as_str(),
+            bob.as_str(),
+            "22222222222222222222222222222222",
+            "private-label-canary",
+            "private-person-canary",
+            "Bob Secret",
+        ] {
+            assert!(!stored.contains(secret), "stored roster leaks {secret}");
+        }
+        for row in &rows {
+            assert_eq!(
+                row["recording_participants.match_enabled"].as_bool(),
+                Some(false)
+            );
+        }
+        cleanup_fixture(fixture);
+    }
+
+    fn cue_speakers(
+        fixture: &IdentityFixture,
+        scope: &MeetingScope,
+        names: &HashMap<String, String>,
+    ) -> Vec<Option<String>> {
+        crate::transcript_export::load_cues_named(
+            &fixture.storage,
+            &scope.project_id,
+            &scope.recording_id,
+            Some(names),
+        )
+        .unwrap()
+        .into_iter()
+        .map(|cue| cue.speaker)
+        .collect()
+    }
+
+    fn summary_speakers(
+        fixture: &IdentityFixture,
+        scope: &MeetingScope,
+        names: &HashMap<String, String>,
+    ) -> HashMap<String, String> {
+        crate::meeting_intel::segment_speakers_named(
+            &fixture.storage,
+            &scope.project_id,
+            &scope.recording_id,
+            Some(names),
+        )
+        .unwrap()
+        .into_iter()
+        .collect()
+    }
+
+    /// Two diarized speakers in recording A and the first speaker again in
+    /// recording B of the same project (the same `speakers.id`).
+    fn two_speaker_fixture() -> (IdentityFixture, MeetingScope, String, String) {
+        let fixture = identity_fixture();
+        let scope_b = fixture_second_recording(&fixture);
+        seed_speaker_segments(
+            &fixture,
+            &fixture.scope,
+            &[
+                (
+                    "seg-a0",
+                    "s:0",
+                    "Speaker 1",
+                    1000,
+                    2000,
+                    "hello from the first",
+                ),
+                (
+                    "seg-a1",
+                    "s:1",
+                    "Speaker 2",
+                    2000,
+                    3000,
+                    "hi from the second",
+                ),
+                ("seg-a2", "s:0", "Speaker 1", 3000, 4000, "first again"),
+            ],
+        );
+        seed_speaker_segments(
+            &fixture,
+            &scope_b,
+            &[("seg-b0", "s:0", "Speaker 1", 0, 500, "another meeting")],
+        );
+        let first = diarized_speaker(&fixture.scope, "s:0");
+        let second = diarized_speaker(&fixture.scope, "s:1");
+        (fixture, scope_b, first, second)
+    }
+
+    #[test]
+    fn confirmed_person_name_reaches_named_subtitles_and_summary_for_that_recording_only() {
+        let (fixture, scope_b, first, second) = two_speaker_fixture();
+        let bob = fixture_profile(&fixture, &"b".repeat(32), "Bob", "active");
+
+        // The panel lists the transcript's own speakers, not ingest placeholders.
+        let listed = people_list(&fixture, &fixture.scope);
+        let speakers = listed
+            .speakers
+            .iter()
+            .map(|speaker| (speaker.speaker_id.as_str(), speaker.display_label.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            speakers,
+            vec![
+                (first.as_str(), "Speaker 1"),
+                (second.as_str(), "Speaker 2")
+            ]
+        );
+
+        let link_id = propose_and_confirm(&fixture, &fixture.scope, &first, &bob);
+        let listed = people_list(&fixture, &fixture.scope);
+        let link = listed
+            .links
+            .iter()
+            .find(|link| link.link_id == link_id)
+            .unwrap();
+        assert_eq!(
+            (link.status.as_str(), link.display_name.as_str()),
+            ("confirmed", "Bob")
+        );
+        assert_eq!(link.speaker_id, first);
+
+        // Flagged job: the confirmed name replaces only that speaker.
+        let names_a = job_names(&fixture, &fixture.scope, true);
+        assert_eq!(names_a, HashMap::from([(first.clone(), "Bob".to_string())]));
+        let cues = cue_speakers(&fixture, &fixture.scope, &names_a);
+        assert_eq!(
+            cues.iter()
+                .flatten()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["Bob", "Speaker 2", "Bob"]
+        );
+        // The ingest segment without a speaker stays unlabelled.
+        assert_eq!(cues.iter().filter(|speaker| speaker.is_none()).count(), 1);
+        let summary = summary_speakers(&fixture, &fixture.scope, &names_a);
+        assert_eq!(summary["seg-a0"], "Bob");
+        assert_eq!(summary["seg-a1"], "Speaker 2");
+        assert_eq!(summary["seg-a2"], "Bob");
+
+        // Unflagged job: original labels.
+        let unflagged = job_names(&fixture, &fixture.scope, false);
+        assert!(unflagged.is_empty());
+        assert_eq!(
+            summary_speakers(&fixture, &fixture.scope, &unflagged)["seg-a0"],
+            "Speaker 1"
+        );
+
+        // Recording B reuses the same speakers.id and keeps its label.
+        let names_b = job_names(&fixture, &scope_b, true);
+        assert!(names_b.is_empty());
+        // Recording B's own resolution keeps the diarized label.
+        let cues_b = cue_speakers(&fixture, &scope_b, &names_b);
+        assert_eq!(
+            cues_b
+                .iter()
+                .flatten()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["Speaker 1"]
+        );
+        assert_eq!(
+            summary_speakers(&fixture, &scope_b, &names_b)["seg-b0"],
+            "Speaker 1"
+        );
+        // Even recording A's names do not leak into B's link-free speaker list.
+        assert!(people_list(&fixture, &scope_b)
+            .links
+            .iter()
+            .all(|link| link.display_name != "Bob"));
+        // The project-wide speakers row was not renamed.
+        assert_eq!(
+            project_speaker_row(&fixture.storage, &fixture.scope.project_id, &first)
+                .unwrap()
+                .unwrap()["speakers.display_name"],
+            "Speaker 1"
+        );
+        cleanup_fixture(fixture);
+    }
+
+    #[test]
+    fn rediarization_makes_a_link_stale_but_a_text_correction_does_not() {
+        let (fixture, _scope_b, first, _second) = two_speaker_fixture();
+        let bob = fixture_profile(&fixture, &"b".repeat(32), "Bob", "active");
+        let link_id = propose_and_confirm(&fixture, &fixture.scope, &first, &bob);
+
+        // A text correction made through the review surface's own command
+        // keeps the speaker evidence.
+        crate::correct_transcript_segment_in_storage(
+            &fixture.storage,
+            &fixture.scope.project_id,
+            &fixture.scope.recording_id,
+            "seg-a0",
+            "hello, corrected",
+        )
+        .unwrap();
+        let corrected = query(
+            &fixture.storage,
+            "transcript_segments",
+            &["text", "speaker_id"],
+            vec![eq("transcript_segments", "id", json!("seg-a0"))],
+            1,
+        )
+        .unwrap()
+        .remove(0);
+        assert_eq!(corrected["transcript_segments.text"], "hello, corrected");
+        assert_eq!(resolve_names(&fixture, &fixture.scope)[&first].label, "Bob");
+
+        // A diarization turn for the speaker changes its evidence.
+        commit_rows(
+            &fixture.storage,
+            vec![upsert(
+                "speaker_turns",
+                json!({
+                    "id": "turn-a0", "project_id": fixture.scope.project_id,
+                    "recording_id": fixture.scope.recording_id, "speaker_id": first,
+                    "start_ms": 1000, "end_ms": 2000, "confidence": null,
+                    "status": "proposed", "model_run_id": null, "overlap": false,
+                    "revision": 1, "created_at": FIXTURE_NOW, "updated_at": FIXTURE_NOW,
+                }),
+            )],
+        )
+        .unwrap();
+        assert!(resolve_names(&fixture, &fixture.scope).is_empty());
+        let stale = people_list(&fixture, &fixture.scope)
+            .links
+            .into_iter()
+            .find(|link| link.link_id == link_id)
+            .unwrap();
+        assert_eq!(stale.status, "stale");
+        assert_eq!(stale.display_name, "Bob");
+
+        // A stale confirmed link does not block a fresh review and can be closed.
+        people_mutate(&fixture, &fixture.scope, &link_id, stale.revision, "reject").unwrap();
+        let fresh = propose_and_confirm(&fixture, &fixture.scope, &first, &bob);
+        assert_ne!(fresh, link_id);
+        assert_eq!(resolve_names(&fixture, &fixture.scope)[&first].label, "Bob");
+
+        // Moving a segment to another speaker also makes it stale.
+        seed_speaker_segments(
+            &fixture,
+            &fixture.scope,
+            &[("seg-a2", "s:1", "Speaker 2", 3000, 4000, "first again")],
+        );
+        assert!(resolve_names(&fixture, &fixture.scope).is_empty());
+        cleanup_fixture(fixture);
+    }
+
+    #[test]
+    fn earlier_unknown_keyed_links_never_name_anyone() {
+        let fixture = identity_fixture();
+        // Production ingest wrote every revision with the placeholder speaker
+        // "unknown"; an earlier link keyed by it must not name segments that
+        // carry the same placeholder.
+        commit_rows(
+            &fixture.storage,
+            vec![upsert(
+                "speakers",
+                json!({
+                    "id": "unknown", "project_id": fixture.scope.project_id, "key": "unknown",
+                    "display_name": "unknown", "confidence": null,
+                    "created_at": FIXTURE_NOW, "updated_at": FIXTURE_NOW,
+                }),
+            )],
+        )
+        .unwrap();
+        commit_rows(
+            &fixture.storage,
+            vec![upsert(
+                "transcript_segments",
+                json!({
+                    "id": "seg-unknown", "project_id": fixture.scope.project_id,
+                    "recording_id": fixture.scope.recording_id, "speaker_id": "unknown",
+                    "start_ms": 0, "end_ms": 10, "text": "placeholder",
+                    "confidence": null, "created_at": FIXTURE_NOW, "updated_at": FIXTURE_NOW,
+                }),
+            )],
+        )
+        .unwrap();
+        let mut old = identity_link_row(
+            &fixture.scope,
+            &fixture.context,
+            "identity-link:cccccccccccccccccccccccccccccccc",
+            &fixture.reference,
+            &fixture.evidence_ref,
+            &fixture.evidence_sha256,
+            1,
+            "confirmed",
+            None,
+            None,
+        );
+        old["speaker_id"] = json!("unknown");
+        commit_rows(
+            &fixture.storage,
+            vec![upsert("speaker_identity_links", old)],
+        )
+        .unwrap();
+        // The fixture's own earlier link for "speaker-identity" also has a
+        // matching segment now.
+        commit_rows(
+            &fixture.storage,
+            vec![upsert(
+                "transcript_segments",
+                json!({
+                    "id": "seg-speaker-identity", "project_id": fixture.scope.project_id,
+                    "recording_id": fixture.scope.recording_id,
+                    "speaker_id": "speaker-identity", "start_ms": 20, "end_ms": 30,
+                    "text": "x", "confidence": null,
+                    "created_at": FIXTURE_NOW, "updated_at": FIXTURE_NOW,
+                }),
+            )],
+        )
+        .unwrap();
+
+        assert!(resolve_names(&fixture, &fixture.scope).is_empty());
+        assert!(job_names(&fixture, &fixture.scope, true).is_empty());
+        let listed = people_list(&fixture, &fixture.scope);
+        assert!(listed
+            .speakers
+            .iter()
+            .all(|speaker| speaker.speaker_id != "unknown"));
+        assert_eq!(listed.links.len(), 2);
+        for link in &listed.links {
+            assert_eq!(link.status, "stale");
+            assert!(link.display_name.is_empty() && link.profile_id.is_empty());
+        }
+        // Earlier links can still be closed.
+        let old = listed
+            .links
+            .iter()
+            .find(|link| link.speaker_id == "unknown")
+            .unwrap();
+        people_mutate(
+            &fixture,
+            &fixture.scope,
+            &old.link_id,
+            old.revision,
+            "reject",
+        )
+        .unwrap();
+        // ...and can never be confirmed into use.
+        force_link_status(&fixture, &fixture.link_id, "pending_review");
+        assert_eq!(
+            people_mutate(&fixture, &fixture.scope, &fixture.link_id, 1, "confirm").unwrap_err(),
+            "PEOPLE_LINK_EVIDENCE_STALE"
+        );
+
+        // New links refuse the placeholder and speakers missing from `speakers`.
+        let alice = fixture.profile_id.clone();
+        assert_eq!(
+            people_propose(&fixture, &fixture.scope, "unknown", &alice).unwrap_err(),
+            "PEOPLE_SPEAKER_ID_INVALID"
+        );
+        assert_eq!(
+            people_propose(
+                &fixture,
+                &fixture.scope,
+                "n3-project::speaker::ghost",
+                &alice
+            )
+            .unwrap_err(),
+            "PEOPLE_SPEAKER_NOT_FOUND"
+        );
+        cleanup_fixture(fixture);
+    }
+
+    #[test]
+    fn resolver_uses_only_confirmed_current_links() {
+        let (fixture, _scope_b, first, _second) = two_speaker_fixture();
+        let bob = fixture_profile(&fixture, &"b".repeat(32), "Bob", "active");
+        let link_id = propose_and_confirm(&fixture, &fixture.scope, &first, &bob);
+        // The same row resolves while confirmed...
+        assert_eq!(resolve_names(&fixture, &fixture.scope)[&first].label, "Bob");
+        // ...and stops resolving in every other status.
+        for status in ["pending_review", "rejected", "revoked"] {
+            force_link_status(&fixture, &link_id, status);
+            assert!(
+                resolve_names(&fixture, &fixture.scope).is_empty(),
+                "{status} link must not be used"
+            );
+        }
+        force_link_status(&fixture, &link_id, "confirmed");
+        assert_eq!(resolve_names(&fixture, &fixture.scope)[&first].label, "Bob");
+        // An archived profile is not used.
+        let profile = find_people_profile(&fixture.storage, &fixture.context, &bob)
+            .unwrap()
+            .unwrap();
+        let mut values = profile
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(key, value)| {
+                (
+                    key.strip_prefix("participant_profiles.")
+                        .unwrap()
+                        .to_string(),
+                    value.clone(),
+                )
+            })
+            .collect::<serde_json::Map<String, Value>>();
+        values.insert("status".to_string(), json!("archived"));
+        commit_rows(
+            &fixture.storage,
+            vec![upsert("participant_profiles", Value::Object(values))],
+        )
+        .unwrap();
+        assert!(resolve_names(&fixture, &fixture.scope).is_empty());
+        cleanup_fixture(fixture);
+    }
+
+    #[test]
+    fn one_confirmed_person_per_speaker_and_ambiguity_names_nobody() {
+        let (fixture, _scope_b, first, _second) = two_speaker_fixture();
+        let bob = fixture_profile(&fixture, &"b".repeat(32), "Bob", "active");
+        let alice = fixture.profile_id.clone();
+        let pending = people_propose(&fixture, &fixture.scope, &first, &bob).unwrap();
+        assert_eq!(
+            people_propose(&fixture, &fixture.scope, &first, &alice).unwrap_err(),
+            "PEOPLE_SPEAKER_LINK_ALREADY_EXISTS"
+        );
+        // Park the first proposal, confirm a second person, then revive the
+        // first: confirming it must be refused.
+        force_link_status(&fixture, &pending.link_id, "rejected");
+        propose_and_confirm(&fixture, &fixture.scope, &first, &alice);
+        force_link_status(&fixture, &pending.link_id, "pending_review");
+        assert_eq!(
+            people_mutate(&fixture, &fixture.scope, &pending.link_id, 1, "confirm").unwrap_err(),
+            "PEOPLE_SPEAKER_LINK_ALREADY_CONFIRMED"
+        );
+        assert_eq!(
+            resolve_names(&fixture, &fixture.scope)[&first].label,
+            "private-label-canary"
+        );
+        // Two usable confirmed links (written around the guard): no name.
+        force_link_status(&fixture, &pending.link_id, "confirmed");
+        assert!(resolve_names(&fixture, &fixture.scope).is_empty());
+        cleanup_fixture(fixture);
+    }
+
+    #[test]
+    fn proposals_check_evidence_revision_and_need_a_meeting_session() {
+        let (fixture, _scope_b, first, _second) = two_speaker_fixture();
+        let alice = fixture.profile_id.clone();
+        let request = |expected_evidence_revision| {
+            meeting_intelligence_schema::MeetingPeopleLinkProposalRequest {
+                scope: recording_scope(&fixture.scope),
+                speaker_id: first.clone(),
+                profile_id: alice.clone(),
+                expected_evidence_revision,
+            }
+        };
+        let listed = people_list(&fixture, &fixture.scope);
+        let token = listed.speakers[0].evidence_revision;
+        assert!(token > 0 && token < (1_i64 << 48));
+        assert_eq!(
+            propose_meeting_people_link_inner(
+                &fixture.storage,
+                &fixture.context,
+                &fixture.backend,
+                &request(token + 1),
+                FIXTURE_NOW,
+            )
+            .unwrap_err(),
+            "PEOPLE_SPEAKER_EVIDENCE_REVISION_CONFLICT"
+        );
+
+        // A recording imported from a file has segments but, until stream
+        // adoption runs, no meeting session to record the link under.
+        commit_rows(
+            &fixture.storage,
+            vec![upsert(
+                "recordings",
+                json!({
+                    "id": "n3-recording-c", "project_id": fixture.scope.project_id,
+                    "source": "file", "input_path": null,
+                    "canonical_audio_path": fixture.audio_root.path().display().to_string(),
+                    "status": "completed", "duration_ms": 1000,
+                    "created_at": FIXTURE_NOW, "updated_at": FIXTURE_NOW, "language": null
+                }),
+            )],
+        )
+        .unwrap();
+        let mut scope_c = fixture.scope.clone();
+        scope_c.recording_id = "n3-recording-c".to_string();
+        seed_speaker_segments(
+            &fixture,
+            &scope_c,
+            &[("seg-c0", "s:0", "Speaker 1", 0, 100, "imported")],
+        );
+        assert_eq!(people_list(&fixture, &scope_c).speakers.len(), 1);
+        assert_eq!(
+            people_propose(&fixture, &scope_c, &first, &alice).unwrap_err(),
+            "PEOPLE_MEETING_SESSION_UNAVAILABLE"
+        );
+        cleanup_fixture(fixture);
+    }
+
+    #[test]
+    fn closed_links_stay_readable_and_a_read_failure_never_changes_state() {
+        let (fixture, _scope_b, first, second) = two_speaker_fixture();
+        let bob = fixture_profile(&fixture, &"b".repeat(32), "Bob", "active");
+        let alice = fixture.profile_id.clone();
+        let rejected = people_propose(&fixture, &fixture.scope, &second, &alice).unwrap();
+        people_mutate(&fixture, &fixture.scope, &rejected.link_id, 1, "reject").unwrap();
+        let confirmed = propose_and_confirm(&fixture, &fixture.scope, &first, &bob);
+
+        // With the vault key unavailable a confirmed link keeps its status,
+        // is not shown as an earlier-format link, and cannot be closed.
+        let mut wrong = InMemoryIdentityKeyBackend::default();
+        wrong.insert(&fixture.key_ref, vec![9; 32]);
+        let request = meeting_intelligence_schema::MeetingPeopleLinkMutationRequest {
+            scope: recording_scope(&fixture.scope),
+            link_id: confirmed.clone(),
+            expected_revision: 2,
+        };
+        for action in ["unlink", "reject"] {
+            assert_eq!(
+                mutate_meeting_people_link_inner(
+                    &fixture.storage,
+                    &fixture.context,
+                    &wrong,
+                    &request,
+                    action,
+                    FIXTURE_NOW,
+                )
+                .unwrap_err(),
+                "PEOPLE_LINK_UNREADABLE"
+            );
+        }
+        let locked = list_meeting_people_inner(
+            &fixture.storage,
+            &fixture.context,
+            &wrong,
+            &recording_scope(&fixture.scope),
+        );
+        // Profiles cannot be read with the wrong key either; the list fails
+        // as a whole rather than mislabelling links.
+        assert!(locked.is_err());
+        let link = people_list(&fixture, &fixture.scope)
+            .links
+            .into_iter()
+            .find(|link| link.link_id == confirmed)
+            .unwrap();
+        assert_eq!((link.status.as_str(), link.revision), ("confirmed", 2));
+        let entry = people_link_entry(
+            &fixture.storage,
+            &fixture.context,
+            &wrong,
+            &query(
+                &fixture.storage,
+                "speaker_identity_links",
+                IDENTITY_LINK_COLUMNS,
+                vec![eq("speaker_identity_links", "id", json!(&confirmed))],
+                1,
+            )
+            .unwrap()
+            .remove(0),
+        )
+        .unwrap();
+        assert_eq!(entry.status, "confirmed");
+        assert!(!entry.earlier_format && entry.display_name.is_empty());
+
+        // Every transition reseals the person reference: closed links keep
+        // their names in the review history.
+        people_mutate(&fixture, &fixture.scope, &confirmed, 2, "unlink").unwrap();
+        let listed = people_list(&fixture, &fixture.scope);
+        for (link_id, status, name) in [
+            (
+                rejected.link_id.as_str(),
+                "rejected",
+                "private-label-canary",
+            ),
+            (confirmed.as_str(), "revoked", "Bob"),
+        ] {
+            let link = listed
+                .links
+                .iter()
+                .find(|link| link.link_id == link_id)
+                .unwrap();
+            assert_eq!(
+                (
+                    link.status.as_str(),
+                    link.display_name.as_str(),
+                    link.earlier_format
+                ),
+                (status, name, false)
+            );
+        }
+        assert!(resolve_names(&fixture, &fixture.scope).is_empty());
+        cleanup_fixture(fixture);
+    }
+
+    #[test]
+    fn resolver_skips_an_undecryptable_link_instead_of_failing() {
+        let (fixture, _scope_b, first, _second) = two_speaker_fixture();
+        let bob = fixture_profile(&fixture, &"b".repeat(32), "Bob", "active");
+        propose_and_confirm(&fixture, &fixture.scope, &first, &bob);
+        assert_eq!(resolve_names(&fixture, &fixture.scope).len(), 1);
+        // Replace the key: no link can be opened any more.
+        let mut wrong = InMemoryIdentityKeyBackend::default();
+        wrong.insert(&fixture.key_ref, vec![9; 32]);
+        let resolved = resolve_confirmed_speaker_names_inner(
+            &fixture.storage,
+            &fixture.context,
+            &wrong,
+            &fixture.scope.project_id,
+            &fixture.scope.recording_id,
+        )
+        .unwrap();
+        assert!(resolved.is_empty());
+        cleanup_fixture(fixture);
     }
 }

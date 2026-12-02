@@ -454,6 +454,10 @@ struct EngineState {
     schedule: Schedule,
     /// Jobs the user asked to stop. Entries are removed as they are applied.
     cancelling: HashSet<String>,
+    /// Jobs the user started with "use confirmed person names". Memory only:
+    /// a restart drops it and the job falls back to anonymous speaker labels,
+    /// which is the safe direction.
+    confirmed_names: HashSet<String>,
     running: Option<String>,
     shutdown: bool,
 }
@@ -583,6 +587,15 @@ impl JobEngine {
         Ok(adopted)
     }
 
+    pub(crate) fn wants_confirmed_names(&self, job_id: &str) -> bool {
+        self.inner
+            .state
+            .lock()
+            .expect("job engine state poisoned")
+            .confirmed_names
+            .contains(job_id)
+    }
+
     /// Queues a job, or returns the id of the equivalent one already
     /// pending.
     ///
@@ -612,16 +625,49 @@ impl JobEngine {
         recording_id: Option<&str>,
         transcription_mode: TranscriptionMode,
     ) -> Result<String, String> {
+        self.enqueue_with_options(kind, project_id, recording_id, transcription_mode, false)
+    }
+
+    /// [`Self::enqueue_with_transcription_mode`] for a user action that may
+    /// ask for confirmed person names.
+    ///
+    /// Deduplication only reuses a pending job whose naming choice is the
+    /// same, so an anonymous request never turns into a named output or the
+    /// reverse. A named request never attaches to a job that is already
+    /// running: that run may have resolved its labels already, so a new job
+    /// is queued behind it instead. The flag is set before the job is
+    /// scheduled, so the worker cannot start it without the flag, and it is
+    /// dropped once the job reaches a terminal state.
+    pub(crate) fn enqueue_with_options(
+        &self,
+        kind: JobKind,
+        project_id: &str,
+        recording_id: Option<&str>,
+        transcription_mode: TranscriptionMode,
+        use_confirmed_names: bool,
+    ) -> Result<String, String> {
         if transcription_mode == TranscriptionMode::Detailed && kind != JobKind::TranscriptRetry {
             return Err("detailed transcription mode requires transcript.retry".to_string());
         }
         if kind.requires_recording() && recording_id.is_none() {
             return Err(format!("{} needs a recording", kind.as_str()));
         }
-        if let Some(existing) =
-            self.find_pending(kind, project_id, recording_id, transcription_mode)?
+        if use_confirmed_names && !matches!(kind, JobKind::ExportRender | JobKind::SummaryGenerate)
         {
-            return Ok(existing);
+            return Err(
+                "useConfirmedNames applies only to export.render and summary.generate".to_string(),
+            );
+        }
+        let candidates = self.find_pending(kind, project_id, recording_id, transcription_mode)?;
+        {
+            let state = self.inner.state.lock().expect("job engine state poisoned");
+            let reusable = candidates.iter().find(|(id, status)| {
+                state.confirmed_names.contains(id) == use_confirmed_names
+                    && !(use_confirmed_names && status == "running")
+            });
+            if let Some((existing, _)) = reusable {
+                return Ok(existing.clone());
+            }
         }
 
         let id = Uuid::new_v4().to_string();
@@ -630,36 +676,71 @@ impl JobEngine {
         if let Some(mode_ref) = transcription_mode.input_ref() {
             refs.push(mode_ref.to_string());
         }
-        genesis_adapter::commit_rows(
-            &self.inner.storage,
-            vec![
-                genesis_adapter::upsert(
-                    "jobs",
-                    serde_json::json!({
-                        "id": id, "project_id": project_id, "type": kind.as_str(),
-                        "status": "queued", "progress": 0,
-                        "input_refs_json": refs, "output_refs_json": [],
-                        "provider_id": null, "error_code": null, "error_message": null,
-                        "attempt_no": 1, "started_at": null, "finished_at": null,
-                        "created_at": timestamp, "updated_at": timestamp,
-                    }),
-                ),
-                genesis_adapter::upsert(
-                    "job_events",
-                    serde_json::json!({
-                        "id": Uuid::new_v4().to_string(), "job_id": id, "status": "queued",
-                        "message": format!("{} เข้าคิวแล้ว", kind.label()),
-                        "created_at": timestamp,
-                    }),
-                ),
-            ],
-        )?;
+        let commit = || {
+            genesis_adapter::commit_rows(
+                &self.inner.storage,
+                vec![
+                    genesis_adapter::upsert(
+                        "jobs",
+                        serde_json::json!({
+                            "id": id, "project_id": project_id, "type": kind.as_str(),
+                            "status": "queued", "progress": 0,
+                            "input_refs_json": refs, "output_refs_json": [],
+                            "provider_id": null, "error_code": null, "error_message": null,
+                            "attempt_no": 1, "started_at": null, "finished_at": null,
+                            "created_at": timestamp, "updated_at": timestamp,
+                        }),
+                    ),
+                    genesis_adapter::upsert(
+                        "job_events",
+                        serde_json::json!({
+                            "id": Uuid::new_v4().to_string(), "job_id": id, "status": "queued",
+                            "message": format!("{} เข้าคิวแล้ว", kind.label()),
+                            "created_at": timestamp,
+                        }),
+                    ),
+                ],
+            )
+        };
+        self.commit_new_job(&id, use_confirmed_names, commit)?;
+        Ok(id)
+    }
 
+    /// Commits a new job row and schedules it. A naming request is reserved
+    /// under the state lock *before* the row becomes visible, so a concurrent
+    /// anonymous enqueue that finds the row through [`Self::find_pending`]
+    /// already sees it as named and does not reuse it. The reservation is
+    /// released if the commit fails.
+    fn commit_new_job(
+        &self,
+        id: &str,
+        use_confirmed_names: bool,
+        commit: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        if use_confirmed_names {
+            self.inner
+                .state
+                .lock()
+                .expect("job engine state poisoned")
+                .confirmed_names
+                .insert(id.to_owned());
+        }
+        if let Err(error) = commit() {
+            if use_confirmed_names {
+                self.inner
+                    .state
+                    .lock()
+                    .expect("job engine state poisoned")
+                    .confirmed_names
+                    .remove(id);
+            }
+            return Err(error);
+        }
         let mut state = self.inner.state.lock().expect("job engine state poisoned");
-        state.schedule.insert(id.clone(), Instant::now());
+        state.schedule.insert(id.to_owned(), Instant::now());
         drop(state);
         self.inner.wake.notify_all();
-        Ok(id)
+        Ok(())
     }
 
     /// Enqueues one job under a caller-persisted ID. Product MCP writes this
@@ -741,6 +822,7 @@ impl JobEngine {
     pub(crate) fn cancel(&self, job_id: &str) -> CancelOutcome {
         let mut state = self.inner.state.lock().expect("job engine state poisoned");
         if state.schedule.remove(job_id) {
+            state.confirmed_names.remove(job_id);
             drop(state);
             let _ = crate::set_job_status(
                 &self.inner.storage,
@@ -800,7 +882,8 @@ impl JobEngine {
         project_id: &str,
         recording_id: Option<&str>,
         transcription_mode: TranscriptionMode,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Vec<(String, String)>, String> {
+        let mut matches = Vec::new();
         for status in PENDING_STATUSES {
             for job in self.pending_rows(status)? {
                 if job.kind == kind
@@ -808,11 +891,11 @@ impl JobEngine {
                     && job.recording_id.as_deref() == recording_id
                     && job.transcription_mode == transcription_mode
                 {
-                    return Ok(Some(job.id));
+                    matches.push((job.id, job.status));
                 }
             }
         }
-        Ok(None)
+        Ok(matches)
     }
 
     /// Rows in one non-terminal status whose type the engine can run.
@@ -981,6 +1064,11 @@ fn worker_loop(engine: JobEngine, app: tauri::AppHandle) {
             .expect("job engine state poisoned");
         state.running = None;
         state.cancelling.remove(&job_id);
+        // A job that is not rescheduled has reached a terminal state (or was
+        // dropped); its naming request ends with it.
+        if !state.schedule.contains(&job_id) {
+            state.confirmed_names.remove(&job_id);
+        }
     }
 }
 
@@ -1114,6 +1202,63 @@ fn run_one(engine: &JobEngine, app: &tauri::AppHandle, job_id: &str) {
     }
 }
 
+/// Speaker labels to apply for one run, or empty for the original labels.
+///
+/// Names are used only when the user started this job with "use confirmed
+/// names" **and** the owner session is still unlocked now. Any resolver
+/// failure falls back to the original labels instead of failing the job.
+pub(crate) fn confirmed_name_overrides<S>(
+    flagged: bool,
+    session: Option<&S>,
+    resolve: impl FnOnce(
+        &S,
+    ) -> Result<
+        std::collections::HashMap<String, genesis_adapter::ResolvedName>,
+        String,
+    >,
+) -> std::collections::HashMap<String, String> {
+    let (true, Some(session)) = (flagged, session) else {
+        return std::collections::HashMap::new();
+    };
+    resolve(session)
+        .map(|names| {
+            names
+                .into_iter()
+                .filter(|(_, name)| name.source == genesis_adapter::RESOLVED_NAME_SOURCE)
+                .map(|(speaker_id, name)| (speaker_id, name.label))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn confirmed_names_for_job(
+    app: &tauri::AppHandle,
+    storage: &Arc<genesis_block_native::Storage>,
+    job: &JobRow,
+    recording_id: &str,
+) -> Option<std::collections::HashMap<String, String>> {
+    let state = app.try_state::<crate::AppState>()?;
+    let flagged = state.jobs.wants_confirmed_names(&job.id);
+    if !flagged {
+        return None;
+    }
+    // Clone out of the mutex so the lock is not held across the resolver.
+    let session = state
+        .meeting_owner_session
+        .lock()
+        .ok()
+        .and_then(|owner| owner.clone());
+    let names = confirmed_name_overrides(flagged, session.as_ref(), |session| {
+        genesis_adapter::resolve_confirmed_speaker_names(
+            storage,
+            session,
+            &job.project_id,
+            recording_id,
+        )
+    });
+    (!names.is_empty()).then_some(names)
+}
+
 /// Maps a job to the operation that performs it.
 ///
 /// Everything below is a call into code that already existed and already
@@ -1133,34 +1278,66 @@ fn dispatch(
 
     match job.kind {
         JobKind::SummaryGenerate => {
-            crate::meeting_intel::summarize_and_export(storage, &job.project_id, recording_id)
-                .map(|export_path| {
-                    // The live panel listens on `live-summary`, and that
-                    // contract predates the engine. Keeping it means ending a
-                    // meeting still lights up the same UI, whether the
-                    // summary ran on the first attempt or the third.
-                    let _ = app.emit(
-                        "live-summary",
-                        serde_json::json!({
-                            "recordingId": recording_id,
-                            "state": "ready",
-                            "detail": serde_json::Value::Null,
-                            "exportPath": export_path,
-                        }),
-                    );
+            let names = confirmed_names_for_job(app, storage, job, recording_id);
+            if names.is_some() {
+                // A named summary is a file the user asked for from the
+                // review surface; it is reported on the job, not pushed into
+                // the live summary panel, which shows the anonymous rows.
+                return crate::meeting_intel::summarize_and_export_named(
+                    storage,
+                    &job.project_id,
+                    recording_id,
+                    names.as_ref(),
+                )
+                .and_then(|export_path| {
+                    genesis_adapter::commit_rows(
+                        storage,
+                        vec![genesis_adapter::upsert(
+                            "job_events",
+                            serde_json::json!({
+                                "id": Uuid::new_v4().to_string(), "job_id": job.id,
+                                "status": "running",
+                                "message": format!("เขียนสรุปแบบใช้ชื่อบุคคล: {export_path}"),
+                                "created_at": now(),
+                            }),
+                        )],
+                    )
                 })
-                .map_err(|error| {
-                    let _ = app.emit(
-                        "live-summary",
-                        serde_json::json!({
-                            "recordingId": recording_id,
-                            "state": "failed",
-                            "detail": error.clone(),
-                            "exportPath": serde_json::Value::Null,
-                        }),
-                    );
-                    classify(&error)
-                })
+                .map_err(|error| classify(&error));
+            }
+            crate::meeting_intel::summarize_and_export_named(
+                storage,
+                &job.project_id,
+                recording_id,
+                None,
+            )
+            .map(|export_path| {
+                // The live panel listens on `live-summary`, and that
+                // contract predates the engine. Keeping it means ending a
+                // meeting still lights up the same UI, whether the
+                // summary ran on the first attempt or the third.
+                let _ = app.emit(
+                    "live-summary",
+                    serde_json::json!({
+                        "recordingId": recording_id,
+                        "state": "ready",
+                        "detail": serde_json::Value::Null,
+                        "exportPath": export_path,
+                    }),
+                );
+            })
+            .map_err(|error| {
+                let _ = app.emit(
+                    "live-summary",
+                    serde_json::json!({
+                        "recordingId": recording_id,
+                        "state": "failed",
+                        "detail": error.clone(),
+                        "exportPath": serde_json::Value::Null,
+                    }),
+                );
+                classify(&error)
+            })
         }
         JobKind::GraphBuild => {
             let label = crate::graph_build::meeting_label(storage, &job.project_id, recording_id);
@@ -1235,46 +1412,52 @@ fn dispatch(
                 )]).map_err(|reason| JobFailure::permanent("export_event_failed", reason))?;
                 return Ok(());
             }
-            crate::transcript_export::render_subtitles(storage, &job.project_id, recording_id)
-                .and_then(|export| {
-                    let runtime = app.state::<crate::AppState>().whisper_runtime_clone();
-                    let audio = crate::audio_export::render_source_audio_channels(
-                        storage,
-                        &runtime,
-                        &job.project_id,
-                        recording_id,
-                    )?;
-                    let audio_detail = audio
-                        .iter()
-                        .map(|audio| format!(" และ {} {}", audio.kind, audio.file_path))
-                        .collect::<String>();
-                    // `write_attempt` rewrites `output_refs_json` to `[]` on
-                    // every status change, so the paths are recorded where
-                    // they survive: `export_artifacts` (written by the
-                    // renderer) and this event, which is the job's own trail.
-                    genesis_adapter::commit_rows(
-                        storage,
-                        vec![genesis_adapter::upsert(
-                            "job_events",
-                            serde_json::json!({
-                                "id": Uuid::new_v4().to_string(), "job_id": job.id,
-                                "status": "running",
-                                "message": format!(
-                                    "เขียนซับไตเติล {} ท่อน: {} และ {}{}",
-                                    export.cue_count,
-                                    export.srt_path,
-                                    export.vtt_path,
-                                    audio_detail,
-                                ),
-                                "created_at": now(),
-                            }),
-                        )],
-                    )
-                })
-                // Source/codec/custody/publication failures are reported, not
-                // silently skipped or auto-retried. After repairing the stated
-                // cause, the user may explicitly retry this durable export.
-                .map_err(|error| JobFailure::permanent("export_failed", error))
+            let names = confirmed_names_for_job(app, storage, job, recording_id);
+            crate::transcript_export::render_subtitles_named(
+                storage,
+                &job.project_id,
+                recording_id,
+                names.as_ref(),
+            )
+            .and_then(|export| {
+                let runtime = app.state::<crate::AppState>().whisper_runtime_clone();
+                let audio = crate::audio_export::render_source_audio_channels(
+                    storage,
+                    &runtime,
+                    &job.project_id,
+                    recording_id,
+                )?;
+                let audio_detail = audio
+                    .iter()
+                    .map(|audio| format!(" และ {} {}", audio.kind, audio.file_path))
+                    .collect::<String>();
+                // `write_attempt` rewrites `output_refs_json` to `[]` on
+                // every status change, so the paths are recorded where
+                // they survive: `export_artifacts` (written by the
+                // renderer) and this event, which is the job's own trail.
+                genesis_adapter::commit_rows(
+                    storage,
+                    vec![genesis_adapter::upsert(
+                        "job_events",
+                        serde_json::json!({
+                            "id": Uuid::new_v4().to_string(), "job_id": job.id,
+                            "status": "running",
+                            "message": format!(
+                                "เขียนซับไตเติล {} ท่อน: {} และ {}{}",
+                                export.cue_count,
+                                export.srt_path,
+                                export.vtt_path,
+                                audio_detail,
+                            ),
+                            "created_at": now(),
+                        }),
+                    )],
+                )
+            })
+            // Source/codec/custody/publication failures are reported, not
+            // silently skipped or auto-retried. After repairing the stated
+            // cause, the user may explicitly retry this durable export.
+            .map_err(|error| JobFailure::permanent("export_failed", error))
         }
         JobKind::TranscriptRetry => {
             let runtime = app.state::<crate::AppState>().whisper_runtime_clone();
@@ -1412,6 +1595,180 @@ mod tests {
             );
             assert_eq!(failure.code, "routed_transcription_unavailable");
         }
+    }
+
+    fn resolved(label: &str) -> genesis_adapter::ResolvedName {
+        genesis_adapter::ResolvedName {
+            label: label.to_string(),
+            source: genesis_adapter::RESOLVED_NAME_SOURCE.to_string(),
+            link_revision: 2,
+        }
+    }
+
+    type ResolvedMap = std::collections::HashMap<String, genesis_adapter::ResolvedName>;
+
+    fn resolver_returning(
+        calls: &std::cell::Cell<u32>,
+    ) -> impl FnOnce(&&str) -> Result<ResolvedMap, String> + '_ {
+        move |_| {
+            calls.set(calls.get() + 1);
+            Ok(ResolvedMap::from([("s:0".to_string(), resolved("Alice"))]))
+        }
+    }
+
+    #[test]
+    fn flagged_job_with_an_unlocked_session_uses_the_person_name() {
+        let calls = std::cell::Cell::new(0);
+        let session = "unlocked";
+        let names = confirmed_name_overrides(true, Some(&session), resolver_returning(&calls));
+        assert_eq!(names.get("s:0").map(String::as_str), Some("Alice"));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn flagged_job_with_a_locked_session_keeps_the_original_names() {
+        let calls = std::cell::Cell::new(0);
+        let names = confirmed_name_overrides::<&str>(true, None, resolver_returning(&calls));
+        assert!(names.is_empty());
+        assert_eq!(calls.get(), 0, "the resolver must not run while locked");
+    }
+
+    #[test]
+    fn unflagged_job_keeps_the_original_names_even_when_unlocked() {
+        let calls = std::cell::Cell::new(0);
+        let session = "unlocked";
+        let names = confirmed_name_overrides(false, Some(&session), resolver_returning(&calls));
+        assert!(names.is_empty());
+        assert_eq!(calls.get(), 0);
+    }
+
+    #[test]
+    fn a_failing_resolver_falls_back_to_the_original_names() {
+        let session = "unlocked";
+        let names = confirmed_name_overrides(true, Some(&session), |_: &&str| {
+            Err("LOCAL_OWNER_LOCKED".to_string())
+        });
+        assert!(names.is_empty());
+    }
+
+    #[test]
+    fn the_confirmed_names_flag_is_per_job_and_not_persisted() {
+        let path = std::env::temp_dir().join(format!("fung-job-names-{}", Uuid::new_v4()));
+        let storage = Arc::new(
+            genesis_block_native::Storage::open(genesis_block_native::OpenOptions {
+                path: path.display().to_string(),
+                page_cache_mb: Some(16),
+                read_only: Some(false),
+                vector_dim: Some(4),
+                retention: None,
+            })
+            .unwrap(),
+        );
+        genesis_adapter::install(&storage).unwrap();
+        genesis_adapter::commit_rows(
+            &storage,
+            genesis_adapter::ensure_project_mutations("p1", "/tmp/p1", "2026-12-01T00:00:00Z"),
+        )
+        .unwrap();
+        let engine = JobEngine::new(Arc::clone(&storage));
+        let enqueue = |named: bool| {
+            engine
+                .enqueue_with_options(
+                    JobKind::SummaryGenerate,
+                    "p1",
+                    Some("r1"),
+                    TranscriptionMode::General,
+                    named,
+                )
+                .unwrap()
+        };
+
+        // Named and anonymous requests never share a job.
+        let anonymous = enqueue(false);
+        let named = enqueue(true);
+        assert_ne!(anonymous, named);
+        assert!(!engine.wants_confirmed_names(&anonymous));
+        assert!(engine.wants_confirmed_names(&named));
+        // Each still deduplicates onto its own kind.
+        assert_eq!(enqueue(false), anonymous);
+        assert_eq!(enqueue(true), named);
+
+        // A named request does not attach to a job that is already running;
+        // an anonymous one still does.
+        crate::set_job_status(&storage, &named, "running", Some(0), None).unwrap();
+        crate::set_job_status(&storage, &anonymous, "running", Some(0), None).unwrap();
+        let queued_behind = enqueue(true);
+        assert_ne!(queued_behind, named);
+        assert!(engine.wants_confirmed_names(&queued_behind));
+        assert_eq!(enqueue(false), anonymous);
+
+        // Only the two kinds that render speaker names accept the flag.
+        assert!(engine
+            .enqueue_with_options(
+                JobKind::GraphBuild,
+                "p1",
+                Some("r1"),
+                TranscriptionMode::General,
+                true,
+            )
+            .is_err());
+
+        // Cancelling a queued job drops its flag with it.
+        assert_eq!(engine.cancel(&queued_behind), CancelOutcome::Cancelled);
+        assert!(!engine.wants_confirmed_names(&queued_behind));
+
+        // The naming flag is reserved before the row is visible: an anonymous
+        // enqueue that runs while a named job's row is being committed (the
+        // auto summary at meeting end, say) does not adopt that job.
+        let racing = Uuid::new_v4().to_string();
+        let mut raced = None;
+        engine
+            .commit_new_job(&racing, true, || {
+                genesis_adapter::commit_rows(
+                    &storage,
+                    vec![genesis_adapter::upsert(
+                        "jobs",
+                        serde_json::json!({
+                            "id": racing, "project_id": "p1", "type": "summary.generate",
+                            "status": "queued", "progress": 0,
+                            "input_refs_json": ["r2"], "output_refs_json": [],
+                            "provider_id": null, "error_code": null, "error_message": null,
+                            "attempt_no": 1, "started_at": null, "finished_at": null,
+                            "created_at": "2026-12-01T00:00:00Z",
+                            "updated_at": "2026-12-01T00:00:00Z",
+                        }),
+                    )],
+                )?;
+                raced = Some(engine.enqueue_with_options(
+                    JobKind::SummaryGenerate,
+                    "p1",
+                    Some("r2"),
+                    TranscriptionMode::General,
+                    false,
+                )?);
+                Ok(())
+            })
+            .unwrap();
+        let raced = raced.unwrap();
+        assert_ne!(raced, racing);
+        assert!(engine.wants_confirmed_names(&racing));
+        assert!(!engine.wants_confirmed_names(&raced));
+
+        // A failed commit releases the reservation and schedules nothing.
+        let depth = engine.queue_depth();
+        assert!(engine
+            .commit_new_job("job-never-written", true, || Err("boom".to_string()))
+            .is_err());
+        assert!(!engine.wants_confirmed_names("job-never-written"));
+        assert_eq!(engine.queue_depth(), depth);
+
+        // A restart builds a fresh engine over the same storage: the flag is gone.
+        let restarted = JobEngine::new(Arc::clone(&storage));
+        assert!(!restarted.wants_confirmed_names(&named));
+        drop(engine);
+        drop(restarted);
+        drop(storage);
+        let _ = std::fs::remove_dir_all(path);
     }
 
     #[test]

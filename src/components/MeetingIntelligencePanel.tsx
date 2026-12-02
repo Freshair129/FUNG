@@ -136,40 +136,6 @@ export function MeetingIntelligencePanel({
   const replayActiveRef = useRef(false);
   const pendingLiveEventsRef = useRef<TranscriptEvent[]>([]);
   const [snapshot, setSnapshot] = useState<TranscriptSnapshot | null>(null);
-  const selectedPeopleScope = snapshot?.utterances.find((row) => row.speakerId)?.scope
-    ?? snapshot?.utterances[0]?.scope
-    ?? null;
-  const peopleProjectId = selectedPeopleScope?.project_id ?? null;
-  const peopleRecordingId = selectedPeopleScope?.recording_id ?? null;
-  const peopleMeetingSessionId = selectedPeopleScope?.meeting_session_id ?? null;
-  const peopleSourceSessionId = selectedPeopleScope?.source_session_id ?? null;
-  const peopleTrackId = selectedPeopleScope?.track_id ?? null;
-  const peopleSourceGeneration = selectedPeopleScope?.source_generation ?? null;
-  const peopleScope = useMemo(() => {
-    if (
-      !peopleProjectId
-      || !peopleRecordingId
-      || !peopleMeetingSessionId
-      || !peopleSourceSessionId
-      || !peopleTrackId
-      || peopleSourceGeneration === null
-    ) return null;
-    return {
-      project_id: peopleProjectId,
-      recording_id: peopleRecordingId,
-      meeting_session_id: peopleMeetingSessionId,
-      source_session_id: peopleSourceSessionId,
-      track_id: peopleTrackId,
-      source_generation: peopleSourceGeneration,
-    };
-  }, [
-    peopleMeetingSessionId,
-    peopleProjectId,
-    peopleRecordingId,
-    peopleSourceGeneration,
-    peopleSourceSessionId,
-    peopleTrackId,
-  ]);
   const [collections, setCollections] = useState<KnowledgeCollection[]>([]);
   const [vaultOptions, setVaultOptions] = useState<OwnerVaultOption[]>([]);
   const [selectedVaultId, setSelectedVaultId] = useState<string | null>(null);
@@ -1068,7 +1034,7 @@ export function MeetingIntelligencePanel({
 
           <MeetingPeoplePanel
             projectId={projectId}
-            scope={peopleScope}
+            scope={scope}
             service={service}
             enabled={vaultUnlockedInPanel && !timelineIncomplete}
             accountLifecycleRevision={accountLifecycleRevision}

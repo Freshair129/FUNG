@@ -498,8 +498,8 @@ function createBridge(overrides = {}) {
       }
       return undefined;
     },
-    async createJob(jobType, projectId, recordingId) {
-      calls.jobs.push({ jobType, projectId, recordingId });
+    async createJob(jobType, projectId, recordingId, options) {
+      calls.jobs.push(options ? { jobType, projectId, recordingId, options } : { jobType, projectId, recordingId });
       if (overrides.createJob) {
         return overrides.createJob(jobType, projectId, recordingId);
       }
@@ -704,6 +704,15 @@ test("recording Q&A, export listing, and queued jobs keep project/recording scop
     projectId: A.projectId,
     recordingId: A.recordingId,
   });
+  await controller.queueExistingJob(A, "summary.generate", { useConfirmedNames: true });
+  assert.deepEqual(calls.jobs.at(-1), {
+    jobType: "summary.generate",
+    projectId: A.projectId,
+    recordingId: A.recordingId,
+    options: { useConfirmedNames: true },
+  });
+  await controller.queueExistingJob(A, "summary.generate");
+  assert.equal("options" in calls.jobs.at(-1), false);
   assert.match(sourceText, /ไฟล์ส่งออกทั้งโครงการ/);
   assert.doesNotMatch(sourceText, /meetingAsk/);
   assert.ok(calls.ask.every((call) => call.projectId === A.projectId && call.recordingId === A.recordingId));

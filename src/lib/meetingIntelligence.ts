@@ -230,6 +230,8 @@ export type MeetingPeopleLink = {
   status: "pending_review" | "confirmed" | "rejected" | "revoked" | "stale";
   revision: number;
   evidenceRevision: number;
+  /** Stored before links were bound to recording speakers; never names anyone. */
+  earlierFormat: boolean;
 };
 
 export type MeetingPeopleSnapshot = {
@@ -237,17 +239,83 @@ export type MeetingPeopleSnapshot = {
   profiles: MeetingPeopleProfile[];
   speakers: MeetingPeopleSpeaker[];
   links: MeetingPeopleLink[];
+  /** Link rows the native side could not read at all and left out. */
+  skippedLinkCount?: number;
 };
 
+export type MeetingRoster = {
+  vaultId: string;
+  revision: number;
+  profileIds: string[];
+};
+
+const ROSTER_RELOAD_MESSAGE = "รายชื่อผู้เข้าประชุมถูกแก้ไขแล้ว กรุณาโหลดใหม่ก่อนบันทึก";
+
+const ROSTER_ERROR_MESSAGES: Array<[string, string]> = [
+  ["PEOPLE_ROSTER_REVISION_CONFLICT", ROSTER_RELOAD_MESSAGE],
+  // Lost compare-and-set on the save: another write landed after the load.
+  ["expected frontier conflict", ROSTER_RELOAD_MESSAGE],
+  ["LOCAL_OWNER_LOCKED", "กรุณาปลดล็อก local owner vault ก่อน"],
+  ["PEOPLE_PROFILE_NOT_ACTIVE", "มีโปรไฟล์ที่ไม่ได้ใช้งานแล้ว กรุณาโหลดรายการใหม่"],
+  ["PEOPLE_PROFILE_NOT_FOUND", "ไม่พบโปรไฟล์ที่เลือก กรุณาโหลดรายการใหม่"],
+  ["PEOPLE_PROFILE_OWNER_MISMATCH", "โปรไฟล์ไม่ตรงกับเจ้าของ vault นี้"],
+  ["PEOPLE_ROSTER_PROFILE_INVALID", "รายชื่อผู้เข้าประชุมไม่ถูกต้อง กรุณาโหลดรายการใหม่"],
+  ["PEOPLE_ROSTER_TOO_LARGE", "เลือกผู้เข้าประชุมมากเกินไป"],
+];
+
+/** Maps a backend roster/job error (string code, possibly wrapped) to a short Thai message. */
+export function rosterErrorMessage(error: unknown): string {
+  const text = typeof error === "string"
+    ? error
+    : error instanceof Error
+      ? error.message
+      : typeof error === "object" && error !== null && "code" in error
+        ? String((error as { code: unknown }).code)
+        : String(error);
+  const hit = ROSTER_ERROR_MESSAGES.find(([code]) => text.includes(code));
+  return hit ? hit[1] : "บันทึกรายชื่อผู้เข้าประชุมไม่สำเร็จ";
+}
+
+/** Roster ticks that survive a People refresh: unsaved choices stay, archived profiles drop out. */
+export function keepActiveRosterSelection(selected: string[], profiles: MeetingPeopleProfile[]): string[] {
+  return selected.filter((id) => profiles.some((profile) => profile.profileId === id));
+}
+
+const PEOPLE_ERROR_MESSAGES: Array<[string, string]> = [
+  ["PEOPLE_MEETING_SESSION_UNAVAILABLE", "recording นี้ยังไม่มี meeting session ให้ผูกชื่อ กรุณาเปิดแอปใหม่แล้วลองอีกครั้ง"],
+  ["PEOPLE_SPEAKER_LINK_ALREADY_EXISTS", "ผู้พูดนี้มีรายการรอตรวจทานหรือยืนยันแล้ว"],
+  ["PEOPLE_SPEAKER_LINK_ALREADY_CONFIRMED", "ผู้พูดนี้ยืนยันเป็นบุคคลอื่นแล้ว ถอนการเชื่อมเดิมก่อน"],
+  ["PEOPLE_SPEAKER_EVIDENCE_REVISION_CONFLICT", "ช่วงของผู้พูดเปลี่ยนแล้ว กรุณาโหลดใหม่"],
+  ["PEOPLE_LINK_EVIDENCE_STALE", "ช่วงของผู้พูดเปลี่ยนแล้ว รายการนี้ใช้ไม่ได้"],
+  ["PEOPLE_LINK_UNREADABLE", "อ่านรายการนี้ไม่ได้ในตอนนี้ ตรวจการปลดล็อก vault แล้วลองใหม่ (สถานะไม่ถูกเปลี่ยน)"],
+  ["PEOPLE_LINK_REVISION_CONFLICT", "รายการถูกแก้ไขแล้ว กรุณาโหลดใหม่"],
+  // Lost compare-and-set: another People write landed after the load.
+  ["expected frontier conflict", "รายการถูกแก้ไขพร้อมกัน กรุณาโหลดใหม่"],
+  ["LOCAL_OWNER_LOCKED", "กรุณาปลดล็อก local owner vault ก่อน"],
+];
+
+/** Maps a People review error to a short Thai message. */
+export function peopleErrorMessage(error: unknown): string {
+  const text = typeof error === "string"
+    ? error
+    : error instanceof Error
+      ? error.message
+      : typeof error === "object" && error !== null && "code" in error
+        ? String((error as { code: unknown }).code)
+        : String(error);
+  const hit = PEOPLE_ERROR_MESSAGES.find(([code]) => text.includes(code));
+  return hit ? hit[1] : "รายการ People ไม่สำเร็จ อาจมีการแก้ revision หรือหลักฐาน transcript เปลี่ยนแล้ว";
+}
+
 export type MeetingPeopleLinkProposalRequest = {
-  scope: NativeMeetingScope;
+  scope: MeetingScope;
   speakerId: string;
   profileId: string;
   expectedEvidenceRevision: number;
 };
 
 export type MeetingPeopleLinkMutationRequest = {
-  scope: NativeMeetingScope;
+  scope: MeetingScope;
   linkId: string;
   expectedRevision: number;
 };
@@ -490,7 +558,7 @@ export type MeetingNativeCommandArgs = {
   meeting_knowledge_import_selected: { projectId: string; collectionId: string };
   meeting_knowledge_metric_save: { request: KnowledgeMetricSaveRequest };
   meeting_knowledge_metric_compute: { request: KnowledgeMetricComputeRequest };
-  meeting_people_list: { request: { scope: NativeMeetingScope } };
+  meeting_people_list: { request: { scope: MeetingScope } };
   meeting_people_profile_create: { request: { projectId: string; displayName: string } };
   meeting_people_profile_update: { request: { projectId: string; profileId: string; expectedRevision: number; displayName: string } };
   meeting_people_profile_archive: { request: { profileId: string; expectedRevision: number } };
@@ -498,6 +566,8 @@ export type MeetingNativeCommandArgs = {
   meeting_people_link_confirm: { request: MeetingPeopleLinkMutationRequest };
   meeting_people_link_reject: { request: MeetingPeopleLinkMutationRequest };
   meeting_people_link_unlink: { request: MeetingPeopleLinkMutationRequest };
+  meeting_people_roster_list: { request: { scope: MeetingScope } };
+  meeting_people_roster_set: { request: { scope: MeetingScope; profileIds: string[]; expectedRevision: number } };
   meeting_transcript_snapshot: { projectId: string; recordingId: string };
   replay_meeting_events: { projectId: string; cursor: NativeReplayCursor; limit: number };
   correct_meeting_utterance: { request: NativeMeetingRevisionRequest };
@@ -534,6 +604,8 @@ export type MeetingNativeCommandResult = {
   meeting_people_link_confirm: void;
   meeting_people_link_reject: void;
   meeting_people_link_unlink: void;
+  meeting_people_roster_list: MeetingRoster;
+  meeting_people_roster_set: MeetingRoster;
   meeting_transcript_snapshot: NativeTranscriptSnapshot;
   replay_meeting_events: NativeMeetingReplayPage;
   correct_meeting_utterance: TranscriptCorrectionReceipt;
@@ -582,7 +654,7 @@ export type MeetingIntelligenceService = {
   importSelectedDocument: (projectId: string, collectionId: string) => Promise<KnowledgeImportReceipt>;
   saveMetric: (request: KnowledgeMetricSaveRequest) => Promise<KnowledgeMetricSaveReceipt>;
   computeMetric: (request: KnowledgeMetricComputeRequest) => Promise<KnowledgeMetricComputeResult>;
-  people: (scope: NativeMeetingScope) => Promise<MeetingPeopleSnapshot>;
+  people: (scope: MeetingScope) => Promise<MeetingPeopleSnapshot>;
   createPersonProfile: (projectId: string, displayName: string) => Promise<MeetingPeopleProfile>;
   updatePersonProfile: (projectId: string, profileId: string, expectedRevision: number, displayName: string) => Promise<MeetingPeopleProfile>;
   archivePersonProfile: (profileId: string, expectedRevision: number) => Promise<void>;
@@ -590,6 +662,8 @@ export type MeetingIntelligenceService = {
   confirmSpeakerIdentity: (request: MeetingPeopleLinkMutationRequest) => Promise<void>;
   rejectSpeakerIdentity: (request: MeetingPeopleLinkMutationRequest) => Promise<void>;
   unlinkSpeakerIdentity: (request: MeetingPeopleLinkMutationRequest) => Promise<void>;
+  rosterList: (scope: MeetingScope) => Promise<MeetingRoster>;
+  rosterSet: (scope: MeetingScope, profileIds: string[], expectedRevision: number) => Promise<MeetingRoster>;
   snapshot: (recordingId: string, projectId: string) => Promise<TranscriptSnapshot>;
   replay: (cursor: ReplayCursor, limit: number) => Promise<ReplayPage>;
   correct: (request: NativeMeetingRevisionRequest) => Promise<TranscriptCorrectionReceipt>;
@@ -643,6 +717,8 @@ export function createMeetingIntelligenceService(port: MeetingNativePort): Meeti
     confirmSpeakerIdentity: (request) => port.invoke("meeting_people_link_confirm", { request }),
     rejectSpeakerIdentity: (request) => port.invoke("meeting_people_link_reject", { request }),
     unlinkSpeakerIdentity: (request) => port.invoke("meeting_people_link_unlink", { request }),
+    rosterList: (scope) => port.invoke("meeting_people_roster_list", { request: { scope } }),
+    rosterSet: (scope, profileIds, expectedRevision) => port.invoke("meeting_people_roster_set", { request: { scope, profileIds, expectedRevision } }),
     snapshot: async (recordingId, projectId) => normalizeTranscriptSnapshot(
       await port.invoke("meeting_transcript_snapshot", { projectId, recordingId }),
       projectId,

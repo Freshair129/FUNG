@@ -390,7 +390,25 @@ pub(crate) struct MeetingKnowledgeSearchRequest {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MeetingPeopleListRequest {
-    pub scope: MeetingScope,
+    pub scope: MeetingRecordingScope,
+}
+
+/// One recording of one project. People review, speaker→person links and the
+/// attendee roster are recording-wide: the speaker a user sees in the
+/// transcript (`transcript_segments.speaker_id`) spans every capture track,
+/// and recordings imported from files have no per-track meeting scope at all.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct MeetingRecordingScope {
+    pub project_id: String,
+    pub recording_id: String,
+}
+
+impl MeetingRecordingScope {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        valid_id(&self.project_id, "project_id")?;
+        valid_id(&self.recording_id, "recording_id")
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -419,7 +437,7 @@ pub(crate) struct MeetingPeopleProfileArchiveRequest {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MeetingPeopleLinkProposalRequest {
-    pub scope: MeetingScope,
+    pub scope: MeetingRecordingScope,
     pub speaker_id: String,
     pub profile_id: String,
     pub expected_evidence_revision: i64,
@@ -428,7 +446,7 @@ pub(crate) struct MeetingPeopleLinkProposalRequest {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MeetingPeopleLinkMutationRequest {
-    pub scope: MeetingScope,
+    pub scope: MeetingRecordingScope,
     pub link_id: String,
     pub expected_revision: i64,
 }
@@ -459,6 +477,9 @@ pub(crate) struct MeetingPeopleLink {
     pub status: String,
     pub revision: i64,
     pub evidence_revision: i64,
+    /// Stored before links were bound to recording speakers; never names
+    /// anyone and is never decrypted.
+    pub earlier_format: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -468,6 +489,32 @@ pub(crate) struct MeetingPeopleSnapshot {
     pub profiles: Vec<MeetingPeopleProfile>,
     pub speakers: Vec<MeetingPeopleSpeaker>,
     pub links: Vec<MeetingPeopleLink>,
+    /// Link rows left out because they could not be read as a link at all.
+    pub skipped_link_count: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MeetingRosterListRequest {
+    pub scope: MeetingRecordingScope,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MeetingRosterSetRequest {
+    pub scope: MeetingRecordingScope,
+    pub profile_ids: Vec<String>,
+    pub expected_revision: i64,
+}
+
+/// The full attendee list of one recording. `revision` is 0 until a roster has
+/// been saved; every change (including removals) advances it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MeetingRosterSnapshot {
+    pub vault_id: String,
+    pub revision: i64,
+    pub profile_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

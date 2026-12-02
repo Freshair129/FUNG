@@ -17,6 +17,7 @@ attributes:
 
 ## จุดอ้างอิงหลัก
 
+- [Voice identity P1 — roster and resolver](2026-12-01-voice-identity-p1-roster-and-resolver.md) — beta; meeting roster on `recording_participants` and confirmed names only in user-initiated export/summary while unlocked.
 - [Endpoint-first release plan](2026-11-07-endpoint-first-release-plan.md) — candidate; delivers endpoint capture as the release per-app mode (UI, transcription, installed acceptance), creates a project on first routed start when needed, and marks PID experimental per the [2026-11-07 decision](../decisions/2026-11-07-endpoint-first-release-pid-experimental.md).
 
 - [Backlog closure and gap plan](2026-11-07-backlog-closure-and-gap-plan.md) — candidate; secures the uncommitted #96 branch work, closes evidenced issues, and lists Boss stop points. Not completion evidence.

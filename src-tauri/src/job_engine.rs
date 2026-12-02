@@ -127,7 +127,21 @@ pub(crate) enum JobKind {
     /// retry overwrites its own previous output instead of leaving a second
     /// copy the ledger would then list twice.
     ExportRender,
+    /// Turns a voice enrollment session into a template revision (contract
+    /// `voice-identity-v1`, `jobs.new_kinds`). It has no recording: its only
+    /// input ref is `enrollment:<session-id>`. P3a registers the kind without
+    /// a worker, so every run fails permanently with `MODEL_NOT_SELECTED`.
+    /// It is never offered through `create_job`.
+    VoiceIdentityEnroll,
 }
+
+/// The `input_refs_json[0]` prefix of an enrollment subject. `input_refs[1]`
+/// stays reserved for the transcription mode, so the subject lives in slot 0.
+pub(crate) const ENROLLMENT_INPUT_PREFIX: &str = "enrollment:";
+
+/// The failure every `voice.identity.enroll` run reports until P3b brings the
+/// embedding worker and a selected model.
+pub(crate) const MODEL_NOT_SELECTED: &str = "MODEL_NOT_SELECTED";
 
 /// The transcript treatment carried independently from the durable job kind.
 /// `transcript.detailed` is an input mode of the existing transcription job,
@@ -165,9 +179,11 @@ pub(crate) fn parse_job_request(raw: &str) -> Result<(JobKind, TranscriptionMode
 }
 
 impl JobKind {
-    /// Every kind, so callers that need the whole set — `parse`, the
-    /// `runnable_job_types` command the UI checks itself against — derive it
-    /// from one list instead of each keeping their own copy to drift.
+    /// Every kind a user action may request, so callers that need the whole
+    /// set — `parse`, the `runnable_job_types` command the UI checks itself
+    /// against — derive it from one list instead of each keeping their own
+    /// copy to drift. Internal kinds such as [`JobKind::VoiceIdentityEnroll`]
+    /// are listed in [`JobKind::STORED`] only.
     pub(crate) const ALL: [JobKind; 5] = [
         JobKind::SummaryGenerate,
         JobKind::TranscriptRetry,
@@ -185,12 +201,33 @@ impl JobKind {
             JobKind::GraphBuild => "graph.build",
             JobKind::SpeakerDiarize => "speakers.diarize",
             JobKind::ExportRender => "export.render",
+            JobKind::VoiceIdentityEnroll => "voice.identity.enroll",
         }
     }
 
+    /// Every kind the engine reads back from the ledger: [`JobKind::ALL`]
+    /// plus the internal kinds that only native services enqueue.
+    pub(crate) const STORED: [JobKind; 6] = [
+        JobKind::SummaryGenerate,
+        JobKind::TranscriptRetry,
+        JobKind::GraphBuild,
+        JobKind::SpeakerDiarize,
+        JobKind::ExportRender,
+        JobKind::VoiceIdentityEnroll,
+    ];
+
+    /// Parses a kind a user action may request (`create_job`).
     pub(crate) fn parse(raw: &str) -> Option<Self> {
         let raw = raw.trim();
         JobKind::ALL.into_iter().find(|kind| kind.as_str() == raw)
+    }
+
+    /// Parses a stored `jobs.type`, including internal kinds.
+    pub(crate) fn parse_stored(raw: &str) -> Option<Self> {
+        let raw = raw.trim();
+        JobKind::STORED
+            .into_iter()
+            .find(|kind| kind.as_str() == raw)
     }
 
     /// Thai label for job-event messages, matching the rest of the UI.
@@ -201,15 +238,15 @@ impl JobKind {
             JobKind::GraphBuild => "สร้างกราฟความรู้",
             JobKind::SpeakerDiarize => "แยกเสียงผู้พูด",
             JobKind::ExportRender => "ส่งออกซับไตเติลและไฟล์เสียง",
+            JobKind::VoiceIdentityEnroll => "ลงทะเบียนเสียง",
         }
     }
 
-    /// Every kind runs against one recording; the id travels in
-    /// `input_refs_json[0]`. Kept as a method rather than assumed so that a
-    /// future project-scoped kind fails loudly here instead of silently
-    /// reading the wrong ref.
+    /// Every recording kind runs against one recording; the id travels in
+    /// `input_refs_json[0]`. `voice.identity.enroll` instead carries
+    /// `enrollment:<session-id>` there and never a recording.
     fn requires_recording(self) -> bool {
-        true
+        !matches!(self, JobKind::VoiceIdentityEnroll)
     }
 }
 
@@ -485,6 +522,9 @@ pub(crate) struct JobRow {
     pub(crate) status: String,
     pub(crate) attempt_no: i64,
     pub(crate) recording_id: Option<String>,
+    /// The enrollment session of a `voice.identity.enroll` job, parsed from
+    /// `enrollment:<id>`. Never read as a recording id.
+    pub(crate) enrollment_id: Option<String>,
     /// When the job was first queued. Carried through every rewrite because
     /// a retry is the same job, not a new one: `list_jobs` orders by this,
     /// so restamping it on attempt two would jump a week-old failure to the
@@ -494,7 +534,22 @@ pub(crate) struct JobRow {
 
 /// Reads the first element of a `input_refs_json` value, which may arrive as
 /// a JSON array or as a string holding one.
+///
+/// An `enrollment:<id>` subject is not a recording, so it is never returned
+/// here; see [`enrollment_input_ref`].
 pub(crate) fn first_input_ref(value: Option<&serde_json::Value>) -> Option<String> {
+    raw_first_input_ref(value).filter(|first| !first.starts_with(ENROLLMENT_INPUT_PREFIX))
+}
+
+/// The enrollment session id of an `enrollment:<id>` first input ref.
+pub(crate) fn enrollment_input_ref(value: Option<&serde_json::Value>) -> Option<String> {
+    raw_first_input_ref(value)?
+        .strip_prefix(ENROLLMENT_INPUT_PREFIX)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
+fn raw_first_input_ref(value: Option<&serde_json::Value>) -> Option<String> {
     let value = value?;
     if let Some(array) = value.as_array() {
         return array
@@ -506,6 +561,23 @@ pub(crate) fn first_input_ref(value: Option<&serde_json::Value>) -> Option<Strin
     serde_json::from_str::<Vec<String>>(raw)
         .ok()
         .and_then(|refs| refs.into_iter().next())
+}
+
+/// The `input_refs_json` a job row is written with. Slot 0 is the subject
+/// (recording id or `enrollment:<id>`); slot 1 stays the transcription mode.
+fn job_input_refs(
+    recording_id: Option<&str>,
+    enrollment_id: Option<&str>,
+    transcription_mode: TranscriptionMode,
+) -> Vec<String> {
+    let mut refs: Vec<String> = recording_id.map(str::to_owned).into_iter().collect();
+    if let Some(enrollment_id) = enrollment_id {
+        refs.push(format!("{ENROLLMENT_INPUT_PREFIX}{enrollment_id}"));
+    }
+    if let Some(mode_ref) = transcription_mode.input_ref() {
+        refs.push(mode_ref.to_string());
+    }
+    refs
 }
 
 impl JobEngine {
@@ -649,6 +721,11 @@ impl JobEngine {
         if transcription_mode == TranscriptionMode::Detailed && kind != JobKind::TranscriptRetry {
             return Err("detailed transcription mode requires transcript.retry".to_string());
         }
+        if kind == JobKind::VoiceIdentityEnroll {
+            return Err(
+                "voice.identity.enroll is queued only by the enrollment service".to_string(),
+            );
+        }
         if kind.requires_recording() && recording_id.is_none() {
             return Err(format!("{} needs a recording", kind.as_str()));
         }
@@ -672,10 +749,7 @@ impl JobEngine {
 
         let id = Uuid::new_v4().to_string();
         let timestamp = now();
-        let mut refs: Vec<String> = recording_id.map(str::to_owned).into_iter().collect();
-        if let Some(mode_ref) = transcription_mode.input_ref() {
-            refs.push(mode_ref.to_string());
-        }
+        let refs = job_input_refs(recording_id, None, transcription_mode);
         let commit = || {
             genesis_adapter::commit_rows(
                 &self.inner.storage,
@@ -760,6 +834,11 @@ impl JobEngine {
         if transcription_mode == TranscriptionMode::Detailed && kind != JobKind::TranscriptRetry {
             return Err("detailed transcription mode requires transcript.retry".to_string());
         }
+        if kind == JobKind::VoiceIdentityEnroll {
+            return Err(
+                "voice.identity.enroll is queued only by the enrollment service".to_string(),
+            );
+        }
         if kind.requires_recording() && recording_id.is_none() {
             return Err(format!("{} needs a recording", kind.as_str()));
         }
@@ -781,10 +860,7 @@ impl JobEngine {
         }
 
         let timestamp = now();
-        let mut refs: Vec<String> = recording_id.map(str::to_owned).into_iter().collect();
-        if let Some(mode_ref) = transcription_mode.input_ref() {
-            refs.push(mode_ref.to_string());
-        }
+        let refs = job_input_refs(recording_id, None, transcription_mode);
         genesis_adapter::commit_rows(
             &self.inner.storage,
             vec![
@@ -815,6 +891,91 @@ impl JobEngine {
         drop(state);
         self.inner.wake.notify_all();
         Ok(id.to_owned())
+    }
+
+    /// Queues `voice.identity.enroll` for one enrollment session, or returns
+    /// the pending job for the same session. The job carries no recording;
+    /// its only input ref is `enrollment:<session-id>`. P3b's enrollment
+    /// commit is its first production caller.
+    #[allow(dead_code)]
+    pub(crate) fn enqueue_voice_enrollment(
+        &self,
+        project_id: &str,
+        enrollment_id: &str,
+    ) -> Result<String, String> {
+        if enrollment_id.is_empty()
+            || enrollment_id.len() > 128
+            || enrollment_id.chars().any(char::is_control)
+        {
+            return Err("enrollment id is invalid".to_string());
+        }
+        if let Some((id, _)) = self
+            .pending_voice_enrollment_jobs(enrollment_id)?
+            .into_iter()
+            .next()
+        {
+            return Ok(id);
+        }
+        let kind = JobKind::VoiceIdentityEnroll;
+        let id = Uuid::new_v4().to_string();
+        let timestamp = now();
+        let refs = job_input_refs(None, Some(enrollment_id), TranscriptionMode::General);
+        let commit = || {
+            genesis_adapter::commit_rows(
+                &self.inner.storage,
+                vec![
+                    genesis_adapter::upsert(
+                        "jobs",
+                        serde_json::json!({
+                            "id": id, "project_id": project_id, "type": kind.as_str(),
+                            "status": "queued", "progress": 0,
+                            "input_refs_json": refs, "output_refs_json": [],
+                            "provider_id": null, "error_code": null, "error_message": null,
+                            "attempt_no": 1, "started_at": null, "finished_at": null,
+                            "created_at": timestamp, "updated_at": timestamp,
+                        }),
+                    ),
+                    genesis_adapter::upsert(
+                        "job_events",
+                        serde_json::json!({
+                            "id": Uuid::new_v4().to_string(), "job_id": id, "status": "queued",
+                            "message": format!("{} เข้าคิวแล้ว", kind.label()),
+                            "created_at": timestamp,
+                        }),
+                    ),
+                ],
+            )
+        };
+        self.commit_new_job(&id, false, commit)?;
+        Ok(id)
+    }
+
+    /// Cancels every pending `voice.identity.enroll` job of one enrollment
+    /// session (voice revoke and enrollment cancel). A job already inside a
+    /// handler is marked for cancellation like any other.
+    pub(crate) fn cancel_voice_enrollment(&self, enrollment_id: &str) -> Vec<CancelOutcome> {
+        self.pending_voice_enrollment_jobs(enrollment_id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, _)| self.cancel(&id))
+            .collect()
+    }
+
+    fn pending_voice_enrollment_jobs(
+        &self,
+        enrollment_id: &str,
+    ) -> Result<Vec<(String, String)>, String> {
+        let mut matches = Vec::new();
+        for status in PENDING_STATUSES {
+            for job in self.pending_rows(status)? {
+                if job.kind == JobKind::VoiceIdentityEnroll
+                    && job.enrollment_id.as_deref() == Some(enrollment_id)
+                {
+                    matches.push((job.id, job.status));
+                }
+            }
+        }
+        Ok(matches)
     }
 
     /// Asks for a job to stop. See [`CancelOutcome`] for what that means in
@@ -958,10 +1119,11 @@ impl JobEngine {
         message: Option<&str>,
     ) -> Result<(), String> {
         let timestamp = now();
-        let mut refs: Vec<String> = job.recording_id.clone().into_iter().collect();
-        if let Some(mode_ref) = job.transcription_mode.input_ref() {
-            refs.push(mode_ref.to_string());
-        }
+        let refs = job_input_refs(
+            job.recording_id.as_deref(),
+            job.enrollment_id.as_deref(),
+            job.transcription_mode,
+        );
         genesis_adapter::commit_rows(
             &self.inner.storage,
             vec![
@@ -991,7 +1153,7 @@ impl JobEngine {
 
 fn job_row_from(row: &serde_json::Value) -> Option<JobRow> {
     let id = row.get("jobs.id")?.as_str()?.to_string();
-    let kind = JobKind::parse(row.get("jobs.type")?.as_str()?)?;
+    let kind = JobKind::parse_stored(row.get("jobs.type")?.as_str()?)?;
     let input_refs = row.get("jobs.input_refs_json").and_then(|value| {
         value.as_array().cloned().or_else(|| {
             value
@@ -1005,6 +1167,12 @@ fn job_row_from(row: &serde_json::Value) -> Option<JobRow> {
         .and_then(serde_json::Value::as_str);
     let transcription_mode = TranscriptionMode::parse(mode_ref)?;
     if transcription_mode == TranscriptionMode::Detailed && kind != JobKind::TranscriptRetry {
+        return None;
+    }
+    let enrollment_id = enrollment_input_ref(row.get("jobs.input_refs_json"));
+    // An enrollment job needs its enrollment subject; no other kind may carry
+    // one, so an `enrollment:` ref can never be read as a recording.
+    if (kind == JobKind::VoiceIdentityEnroll) != enrollment_id.is_some() {
         return None;
     }
     Some(JobRow {
@@ -1022,6 +1190,7 @@ fn job_row_from(row: &serde_json::Value) -> Option<JobRow> {
             .and_then(serde_json::Value::as_i64)
             .unwrap_or(1),
         recording_id: first_input_ref(row.get("jobs.input_refs_json")),
+        enrollment_id,
         created_at: row
             .get("jobs.created_at")
             .and_then(serde_json::Value::as_str)
@@ -1259,6 +1428,19 @@ fn confirmed_names_for_job(
     (!names.is_empty()).then_some(names)
 }
 
+/// Runs the kinds that have no recording. P3a has no embedding worker or
+/// selected model, so an enrollment job fails permanently and cleanly with
+/// `MODEL_NOT_SELECTED` instead of reaching the recording handlers.
+fn dispatch_without_recording(job: &JobRow) -> Option<Result<(), JobFailure>> {
+    match job.kind {
+        JobKind::VoiceIdentityEnroll => Some(Err(JobFailure::permanent(
+            MODEL_NOT_SELECTED,
+            "ยังไม่ได้เลือกโมเดลจำเสียง จึงยังลงทะเบียนเสียงไม่ได้",
+        ))),
+        _ => None,
+    }
+}
+
 /// Maps a job to the operation that performs it.
 ///
 /// Everything below is a call into code that already existed and already
@@ -1269,6 +1451,9 @@ fn dispatch(
     storage: &Arc<genesis_block_native::Storage>,
     job: &JobRow,
 ) -> Result<(), JobFailure> {
+    if let Some(outcome) = dispatch_without_recording(job) {
+        return outcome;
+    }
     let Some(recording_id) = job.recording_id.as_deref() else {
         return Err(JobFailure::permanent(
             "missing_recording",
@@ -1551,6 +1736,12 @@ fn dispatch(
             }
             Ok(())
         }
+        // Handled by `dispatch_without_recording`; kept explicit so a new
+        // recording-free kind cannot fall through to a recording handler.
+        JobKind::VoiceIdentityEnroll => Err(JobFailure::permanent(
+            MODEL_NOT_SELECTED,
+            "voice.identity.enroll has no worker in this build",
+        )),
     }
 }
 
@@ -2054,5 +2245,175 @@ mod tests {
         assert_eq!(job.attempt_no, 2);
         assert_eq!(job.recording_id.as_deref(), Some("rec-1"));
         assert_eq!(job.created_at, "2026-01-01T00:00:00Z");
+    }
+
+    fn stored_row(kind: &str, refs: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "jobs.id": "job-1",
+            "jobs.project_id": "p1",
+            "jobs.type": kind,
+            "jobs.status": "queued",
+            "jobs.attempt_no": 1,
+            "jobs.input_refs_json": refs,
+            "jobs.created_at": "2026-01-01T00:00:00Z",
+        })
+    }
+
+    /// Rows of the five pre-P3 kinds, written the way existing ledgers hold
+    /// them (array or JSON-string refs, with and without the mode slot),
+    /// parse exactly as before: same kind, recording, mode, and no
+    /// enrollment subject.
+    #[test]
+    fn legacy_job_rows_parse_unchanged() {
+        let cases = [
+            (
+                "summary.generate",
+                serde_json::json!(["rec-1"]),
+                JobKind::SummaryGenerate,
+                TranscriptionMode::General,
+            ),
+            (
+                "transcript.retry",
+                serde_json::json!(["rec-1"]),
+                JobKind::TranscriptRetry,
+                TranscriptionMode::General,
+            ),
+            (
+                "transcript.retry",
+                serde_json::json!(["rec-1", "transcription-mode:detailed"]),
+                JobKind::TranscriptRetry,
+                TranscriptionMode::Detailed,
+            ),
+            (
+                "graph.build",
+                serde_json::json!("[\"rec-1\"]"),
+                JobKind::GraphBuild,
+                TranscriptionMode::General,
+            ),
+            (
+                "speakers.diarize",
+                serde_json::json!(["rec-1"]),
+                JobKind::SpeakerDiarize,
+                TranscriptionMode::General,
+            ),
+            (
+                "export.render",
+                serde_json::json!(["rec-1"]),
+                JobKind::ExportRender,
+                TranscriptionMode::General,
+            ),
+        ];
+        for (kind, refs, expected_kind, expected_mode) in cases {
+            let row = job_row_from(&stored_row(kind, refs.clone())).unwrap();
+            assert_eq!(row.kind, expected_kind);
+            assert_eq!(row.kind.as_str(), kind);
+            assert_eq!(row.transcription_mode, expected_mode);
+            assert_eq!(row.recording_id.as_deref(), Some("rec-1"));
+            assert_eq!(row.enrollment_id, None);
+            assert_eq!(first_input_ref(Some(&refs)).as_deref(), Some("rec-1"));
+            assert!(row.kind.requires_recording());
+        }
+        // Slot 1 is still reserved for the transcription mode.
+        assert!(job_row_from(&stored_row(
+            "summary.generate",
+            serde_json::json!(["rec-1", "transcription-mode:detailed"])
+        ))
+        .is_none());
+        // The user-facing set is unchanged; the internal kind is not offered.
+        assert_eq!(
+            JobKind::ALL.map(JobKind::as_str),
+            [
+                "summary.generate",
+                "transcript.retry",
+                "graph.build",
+                "speakers.diarize",
+                "export.render"
+            ]
+        );
+        assert_eq!(JobKind::parse("voice.identity.enroll"), None);
+        assert!(parse_job_request("voice.identity.enroll").is_err());
+        // A legacy kind can never carry an enrollment subject.
+        assert!(job_row_from(&stored_row(
+            "summary.generate",
+            serde_json::json!(["enrollment:abc"])
+        ))
+        .is_none());
+    }
+
+    #[test]
+    fn enroll_job_without_recording() {
+        let path = std::env::temp_dir().join(format!("fung-job-voice-{}", Uuid::new_v4()));
+        let storage = Arc::new(
+            genesis_block_native::Storage::open(genesis_block_native::OpenOptions {
+                path: path.display().to_string(),
+                page_cache_mb: Some(16),
+                read_only: Some(false),
+                vector_dim: Some(4),
+                retention: None,
+            })
+            .unwrap(),
+        );
+        genesis_adapter::install(&storage).unwrap();
+        genesis_adapter::commit_rows(
+            &storage,
+            genesis_adapter::ensure_project_mutations("p1", "/tmp/p1", "2026-12-03T00:00:00Z"),
+        )
+        .unwrap();
+        let engine = JobEngine::new(Arc::clone(&storage));
+        assert!(!JobKind::VoiceIdentityEnroll.requires_recording());
+        // The generic paths refuse the internal kind.
+        assert!(engine
+            .enqueue(JobKind::VoiceIdentityEnroll, "p1", None)
+            .is_err());
+        let id = engine.enqueue_voice_enrollment("p1", "session-1").unwrap();
+        assert_eq!(
+            engine.enqueue_voice_enrollment("p1", "session-1").unwrap(),
+            id
+        );
+        let job = engine.load(&id).unwrap().unwrap();
+        assert_eq!(job.kind, JobKind::VoiceIdentityEnroll);
+        assert_eq!(job.recording_id, None);
+        assert_eq!(job.enrollment_id.as_deref(), Some("session-1"));
+        let stored = genesis_adapter::query(
+            &storage,
+            "jobs",
+            &["type", "input_refs_json"],
+            vec![genesis_adapter::eq("jobs", "id", serde_json::json!(&id))],
+            1,
+        )
+        .unwrap();
+        assert_eq!(stored[0]["jobs.type"], "voice.identity.enroll");
+        assert_eq!(
+            stored[0]["jobs.input_refs_json"],
+            serde_json::json!(["enrollment:session-1"])
+        );
+        // first_input_ref never hands the enrollment subject out as a recording.
+        assert_eq!(
+            first_input_ref(Some(&stored[0]["jobs.input_refs_json"])),
+            None
+        );
+        // A retry rewrite keeps the enrollment subject in slot 0.
+        engine.write_attempt(&job, "queued", 2, None).unwrap();
+        let retried = engine.load(&id).unwrap().unwrap();
+        assert_eq!(retried.enrollment_id.as_deref(), Some("session-1"));
+        assert_eq!(retried.attempt_no, 2);
+        // Without a worker the job fails cleanly, before any recording handler.
+        let failure = dispatch_without_recording(&job).unwrap().unwrap_err();
+        assert_eq!(failure.code, MODEL_NOT_SELECTED);
+        assert!(!failure.retryable);
+        assert_eq!(
+            next_step(Err(failure.clone()), 1, false),
+            NextStep::Fail(failure)
+        );
+        // Startup recovery leaves it to the engine.
+        assert!(JobKind::parse_stored("voice.identity.enroll").is_some());
+        // Revoke and cancel reach it through the enrollment id.
+        assert_eq!(
+            engine.cancel_voice_enrollment("session-1"),
+            vec![CancelOutcome::Cancelled]
+        );
+        drop(engine);
+        drop(storage);
+        let _ = std::fs::remove_dir_all(path);
     }
 }

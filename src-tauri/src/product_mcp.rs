@@ -987,7 +987,12 @@ fn get_job_for_grant(
     let related = input
         .into_iter()
         .chain(output)
-        .filter(|value| !value.starts_with("transcription-mode:"))
+        // Neither a transcription mode nor a voice enrollment subject is an
+        // object a product MCP client may reference.
+        .filter(|value| {
+            !value.starts_with("transcription-mode:")
+                && !value.starts_with(crate::job_engine::ENROLLMENT_INPUT_PREFIX)
+        })
         .collect::<Vec<_>>();
     Ok(json!({
         "job_id": row_string(&row,"id")?,

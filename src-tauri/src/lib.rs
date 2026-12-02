@@ -98,6 +98,7 @@ mod speaker_merge;
 mod transcript_export;
 mod tts_config;
 mod tts_executor;
+mod voice_identity;
 mod zoom_sync;
 
 /// Source-tree fallback used by `tauri dev`. Packaged builds must resolve all
@@ -1115,6 +1116,11 @@ pub(crate) struct AppState {
     /// Trackers turned on one at a time (FR-122): `FUNG_TASK_DISPATCH_TRELLO=1`,
     /// `FUNG_TASK_DISPATCH_NOTION=1`. Each also needs `FUNG_TASK_DISPATCH=1`.
     pub(crate) task_trackers: Vec<&'static str>,
+    /// The `voice_identity` feature flag (contract `voice-identity-v1`),
+    /// off by default: `FUNG_VOICE_IDENTITY=1` turns it on, and only on
+    /// Windows, where the voice path guard exists. Off refuses every voice
+    /// command except status, revoke and delete.
+    pub(crate) voice_identity_enabled: bool,
     pub(crate) product_mcp: Mutex<product_mcp::Runtime>,
     pub(crate) product_mcp_workspace_id: String,
     pub(crate) product_mcp_operations: Arc<Mutex<()>>,
@@ -1788,6 +1794,7 @@ fn app_state(app: &tauri::App) -> AppResult<AppState> {
         ),
         task_dispatch_enabled: matches!(env::var("FUNG_TASK_DISPATCH").as_deref(), Ok("1")),
         task_trackers: enabled_task_trackers(),
+        voice_identity_enabled: voice_identity::feature_enabled_from_env(),
         product_mcp: Mutex::new(product_mcp::Runtime::default()),
         product_mcp_workspace_id,
         product_mcp_operations: Arc::new(Mutex::new(())),
@@ -3670,6 +3677,162 @@ fn meeting_people_roster_set(
         .map_err(AppError::Genesis)
 }
 
+/// Runs a voice identity operation for the unlocked owner. Actor and vault
+/// come from the session; a locked owner returns `LOCAL_OWNER_LOCKED`.
+fn with_voice_owner<T>(
+    state: &AppState,
+    operation: impl FnOnce(&genesis_adapter::TrustedIdentityContext) -> Result<T, String>,
+) -> AppResult<T> {
+    let owner = state
+        .meeting_owner_session
+        .lock()
+        .expect("meeting owner session mutex poisoned");
+    let session = owner
+        .as_ref()
+        .ok_or_else(|| AppError::Genesis("LOCAL_OWNER_LOCKED".to_string()))?;
+    genesis_adapter::with_native_owner_context(&state.genesis, session, operation)
+        .map_err(AppError::Genesis)
+}
+
+/// Cancels the enrollment jobs of closed sessions, then reports a pending
+/// shred as `VOICE_KEY_DESTROY_FAILED` (the state change is already durable).
+fn finish_voice_lifecycle(
+    state: &AppState,
+    outcome: voice_identity::VoiceLifecycleOutcome,
+) -> AppResult<voice_identity::VoiceLifecycleOutcome> {
+    for enrollment_id in &outcome.enrollment_ids {
+        state.jobs.cancel_voice_enrollment(enrollment_id);
+    }
+    outcome.into_result().map_err(AppError::Genesis)
+}
+
+#[tauri::command]
+fn voice_identity_status(
+    state: State<'_, AppState>,
+) -> AppResult<voice_identity::VoiceIdentityStatus> {
+    let enabled = state.voice_identity_enabled;
+    with_voice_owner(&state, |trusted| {
+        voice_identity::status_inner(&state.genesis, trusted, enabled, chrono::Utc::now())
+    })
+}
+
+#[tauri::command]
+fn voice_identity_enrollment_start(
+    request: voice_identity::VoiceEnrollmentStartRequest,
+    state: State<'_, AppState>,
+) -> AppResult<voice_identity::VoiceEnrollmentView> {
+    voice_identity::require_enabled(state.voice_identity_enabled).map_err(AppError::Genesis)?;
+    with_voice_owner(&state, |trusted| {
+        voice_identity::start_enrollment_inner(
+            &state.genesis,
+            trusted,
+            &meeting_intelligence_schema::OsPeopleMetadataKeyBackend,
+            &meeting_intelligence_schema::OsVoiceBiometricKeyBackend,
+            &request,
+            chrono::Utc::now(),
+        )
+    })
+}
+
+#[tauri::command]
+fn voice_identity_enrollment_add_sample(
+    request: voice_identity::VoiceEnrollmentAddSampleRequest,
+    state: State<'_, AppState>,
+) -> AppResult<voice_identity::VoiceSampleOutcome> {
+    voice_identity::require_enabled(state.voice_identity_enabled).map_err(AppError::Genesis)?;
+    let pcm = request.decode_pcm().map_err(AppError::Genesis)?;
+    with_voice_owner(&state, |trusted| {
+        voice_identity::add_sample_inner(
+            &state.genesis,
+            trusted,
+            &meeting_intelligence_schema::OsPeopleMetadataKeyBackend,
+            &meeting_intelligence_schema::OsVoiceBiometricKeyBackend,
+            &request.enrollment_id,
+            &pcm,
+            chrono::Utc::now(),
+        )
+    })
+}
+
+/// Allowed with the feature flag off: cancelling destroys data.
+#[tauri::command]
+fn voice_identity_enrollment_cancel(
+    request: voice_identity::VoiceEnrollmentRef,
+    state: State<'_, AppState>,
+) -> AppResult<voice_identity::VoiceLifecycleOutcome> {
+    let outcome = with_voice_owner(&state, |trusted| {
+        voice_identity::close_enrollment_inner(
+            &state.genesis,
+            trusted,
+            &meeting_intelligence_schema::OsVoiceBiometricKeyBackend,
+            &request.enrollment_id,
+            "cancelled",
+            chrono::Utc::now(),
+        )
+    })?;
+    finish_voice_lifecycle(&state, outcome)
+}
+
+#[tauri::command]
+fn voice_identity_suspend(
+    request: voice_identity::VoiceLineageRef,
+    state: State<'_, AppState>,
+) -> AppResult<voice_identity::VoiceLifecycleOutcome> {
+    voice_identity::require_enabled(state.voice_identity_enabled).map_err(AppError::Genesis)?;
+    with_voice_owner(&state, |trusted| {
+        voice_identity::suspend_inner(&state.genesis, trusted, &request, chrono::Utc::now())
+    })
+}
+
+/// Allowed with the feature flag off (contract `lifecycle.flag_off`).
+#[tauri::command]
+fn voice_identity_revoke(
+    request: voice_identity::VoiceRevokeRequest,
+    state: State<'_, AppState>,
+) -> AppResult<voice_identity::VoiceLifecycleOutcome> {
+    let outcome = with_voice_owner(&state, |trusted| {
+        voice_identity::revoke_inner(
+            &state.genesis,
+            trusted,
+            &meeting_intelligence_schema::OsPeopleMetadataKeyBackend,
+            &meeting_intelligence_schema::OsVoiceBiometricKeyBackend,
+            &request,
+            chrono::Utc::now(),
+        )
+    })?;
+    finish_voice_lifecycle(&state, outcome)
+}
+
+/// Allowed with the feature flag off (contract `lifecycle.flag_off`).
+#[tauri::command]
+fn voice_identity_delete_preview(
+    request: voice_identity::VoiceDeleteTarget,
+    state: State<'_, AppState>,
+) -> AppResult<voice_identity::VoiceDeletePreview> {
+    with_voice_owner(&state, |trusted| {
+        voice_identity::delete_preview_inner(&state.genesis, trusted, &request)
+    })
+}
+
+/// Allowed with the feature flag off (contract `lifecycle.flag_off`).
+#[tauri::command]
+fn voice_identity_delete_commit(
+    request: voice_identity::VoiceDeleteCommitRequest,
+    state: State<'_, AppState>,
+) -> AppResult<voice_identity::VoiceLifecycleOutcome> {
+    let outcome = with_voice_owner(&state, |trusted| {
+        voice_identity::delete_commit_inner(
+            &state.genesis,
+            trusted,
+            &meeting_intelligence_schema::OsPeopleMetadataKeyBackend,
+            &meeting_intelligence_schema::OsVoiceBiometricKeyBackend,
+            &request,
+            chrono::Utc::now(),
+        )
+    })?;
+    finish_voice_lifecycle(&state, outcome)
+}
+
 #[tauri::command]
 fn meeting_people_profile_create(
     request: meeting_intelligence_schema::MeetingPeopleProfileCreateRequest,
@@ -3714,6 +3877,34 @@ fn meeting_people_profile_archive(
     let session = owner
         .as_ref()
         .ok_or_else(|| AppError::Genesis("LOCAL_OWNER_LOCKED".to_string()))?;
+    // Contract delete_person: every voice lineage of the person is revoked
+    // (and shredded) before the profile is archived, flag on or off. A shred
+    // that cannot finish now stays destroy_pending for the reconciler.
+    let voice = genesis_adapter::with_native_owner_context(&state.genesis, session, |trusted| {
+        // Validate the archive request first so a stale or unknown profile
+        // never triggers a voice revoke.
+        let profile =
+            genesis_adapter::find_people_profile(&state.genesis, trusted, &request.profile_id)?
+                .ok_or_else(|| "PEOPLE_PROFILE_NOT_FOUND".to_string())?;
+        if genesis_adapter::string(&profile, "participant_profiles.status")? != "active"
+            || genesis_adapter::integer(&profile, "participant_profiles.revision")?
+                != request.expected_revision
+        {
+            return Err("PEOPLE_PROFILE_REVISION_CONFLICT".to_string());
+        }
+        voice_identity::revoke_person_voice(
+            &state.genesis,
+            trusted,
+            &meeting_intelligence_schema::OsPeopleMetadataKeyBackend,
+            &meeting_intelligence_schema::OsVoiceBiometricKeyBackend,
+            &request.profile_id,
+            chrono::Utc::now(),
+        )
+    })
+    .map_err(AppError::Genesis)?;
+    // Jobs are cancelled and a pending shred is reported (the revoke itself
+    // is committed; the reconciler retries the shred) before archiving.
+    finish_voice_lifecycle(&state, voice)?;
     genesis_adapter::archive_meeting_people_profile(&state.genesis, session, &request)
         .map_err(AppError::Genesis)
 }
@@ -7818,6 +8009,21 @@ pub fn run() {
                 // still needs access to their existing projects.
                 Err(error) => eprintln!("[recovery] startup scan failed: {error}"),
             }
+            // Voice shredding and the destroy_pending reconciler run whether
+            // or not the voice_identity flag is on (lifecycle.flag_off).
+            match voice_identity::reconcile_at_startup(
+                &state.genesis,
+                &meeting_intelligence_schema::OsVoiceBiometricKeyBackend,
+            ) {
+                Ok(report) if report.shredded + report.failed + report.temp_files_removed > 0 => {
+                    eprintln!(
+                        "[voice] reconciled {} custody row(s), {} still pending, {} temp file(s) removed",
+                        report.shredded, report.failed, report.temp_files_removed
+                    );
+                }
+                Ok(_) => {}
+                Err(error) => eprintln!("[voice] startup reconcile failed: {error}"),
+            }
             app.manage(state);
             app.manage(DesktopTrayAvailability(std::sync::atomic::AtomicBool::new(
                 false,
@@ -7942,6 +8148,14 @@ pub fn run() {
             meeting_people_list,
             meeting_people_roster_list,
             meeting_people_roster_set,
+            voice_identity_status,
+            voice_identity_enrollment_start,
+            voice_identity_enrollment_add_sample,
+            voice_identity_enrollment_cancel,
+            voice_identity_suspend,
+            voice_identity_revoke,
+            voice_identity_delete_preview,
+            voice_identity_delete_commit,
             meeting_people_profile_create,
             meeting_people_profile_update,
             meeting_people_profile_archive,

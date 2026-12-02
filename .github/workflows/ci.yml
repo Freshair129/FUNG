@@ -56,6 +56,7 @@ jobs:
       - run: npm run test:meeting-intelligence-contract
       - run: npm run test:voice-identity-contract
       - run: npm run test:voice-identity-qualification
+      - run: npm run test:voice-identity-worker
       - run: npm run test:knowledge-extract
       - run: npm run test:transcribe-live-window
       - run: npm run test:transcribe-transformers-candidate

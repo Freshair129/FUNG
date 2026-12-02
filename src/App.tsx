@@ -40,6 +40,7 @@ import {
 } from "./components/desktop/contracts";
 import type { InvokeFn, RecoveredRecording, RecoveryReport } from "./lib/recoveryFlow";
 import { brokerSessionStatus, type SessionStatus } from "./lib/desktopSessionBroker";
+import { pollJobUntilTerminal, routedTranscriptionOutcome } from "./lib/jobPolling";
 
 const DevicePairingPanel = lazy(() =>
   import("./components/DevicePairingPanel").then((module) => ({ default: module.DevicePairingPanel })),
@@ -355,21 +356,11 @@ export function App() {
 
   // Returns the job as it finished, so a caller can tell "done" from "failed"
   // rather than refreshing and hoping. `null` means it stopped being visible
-  // or outlasted the poll.
+  // or outlasted the hard limit (hours, not minutes: see issue #128).
   const pollJobUntilDone = useCallback(async (
     jobId: string,
     onUpdate?: (job: Job) => void,
-  ): Promise<Job | null> => {
-    for (let attempt = 0; attempt < 600; attempt += 1) {
-      const nextJobs = await listJobs();
-      const job = nextJobs.find((entry) => entry.id === jobId);
-      if (!job) return null;
-      onUpdate?.(job);
-      if (job.status === "completed" || job.status === "failed") return job;
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-    }
-    return null;
-  }, []);
+  ): Promise<Job | null> => pollJobUntilTerminal(listJobs, jobId, { onUpdate }), []);
 
   const handleRoutedCaptureStopped = useCallback((status: RoutedCaptureStatus) => {
     const selection: RecordingKey = {
@@ -391,17 +382,19 @@ export function App() {
           setActionNotice("บันทึกเสียงแล้ว · งานถอดความอยู่ในคิว");
         }
       }).then(async (job) => {
-        if (job?.status === "completed") {
-          setActionNotice("ถอดความเสร็จแล้ว · กำลังโหลด transcript ในบันทึกย้อนหลัง");
-          await recoveryRefreshRef.current?.(selection);
-          setActionNotice("ถอดความเสร็จแล้ว · ตรวจสอบ transcript ในบันทึกย้อนหลังได้");
-        } else if (job?.status === "failed") {
-          setActionNotice(job.errorMessage
-            ? `ถอดความไม่สำเร็จ: ${job.errorMessage}`
-            : "ถอดความไม่สำเร็จ · เปิดบันทึกย้อนหลังเพื่อตรวจสถานะงาน");
-        } else {
-          setActionNotice("งานถอดความยังไม่รายงานผลสุดท้าย · ตรวจสถานะจากรายการงาน");
+        // Issue #128: every outcome but a failure reloads Review, because
+        // the transcript may exist even when the job's final state is unknown.
+        const outcome = routedTranscriptionOutcome(job);
+        if (outcome.reload) {
+          setActionNotice("กำลังโหลด transcript ในบันทึกย้อนหลัง…");
+          try {
+            await recoveryRefreshRef.current?.(selection);
+          } catch (error: unknown) {
+            setActionNotice(`โหลดบันทึกย้อนหลังใหม่ไม่สำเร็จ: ${String(error)}`);
+            return;
+          }
         }
+        setActionNotice(outcome.notice);
       }).catch((error: unknown) => {
         setActionNotice(`อ่านสถานะงานถอดความไม่สำเร็จ: ${String(error)}`);
       });
@@ -437,6 +430,8 @@ export function App() {
         setActionNotice("นำเข้าและถอดเสียงไม่สำเร็จ — ตรวจสอบไฟล์และ local model แล้วลองใหม่");
       } else if (finished?.status === "completed") {
         setActionNotice("นำเข้าและถอดเสียงเสร็จแล้ว — เปิดบันทึกย้อนหลังเพื่อตรวจผล");
+      } else if (finished?.status === "cancelled") {
+        setActionNotice("งานนำเข้าถูกยกเลิก");
       } else {
         setActionNotice("งานนำเข้ายังไม่รายงานผลสุดท้าย — ตรวจสถานะจาก FUNG Desktop");
       }

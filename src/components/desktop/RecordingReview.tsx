@@ -16,6 +16,7 @@ import {
   controlPlayback as bridgeControlPlayback,
   correctTranscriptSegment,
   createJob,
+  listJobs,
   diarizationStatus,
   detailedTranscriptionReadiness,
   getPlayback as bridgeGetPlayback,
@@ -41,7 +42,7 @@ import {
   type TranscriptView,
 } from "../../tauri.ts";
 import type { MeetingSummaries } from "../../lib/meetingSummaries.ts";
-import { routedTranscriptionBlockReason } from "../../lib/jobActions.ts";
+import { queuedJobWaitReason, routedTranscriptionBlockReason } from "../../lib/jobActions.ts";
 import {
   normalizeReviewError,
   isPlaybackSource,
@@ -117,6 +118,8 @@ export type RecordingReviewBridge = {
   correctTranscriptSegment: typeof correctTranscriptSegment;
   renameSpeaker: typeof renameSpeaker;
   createJob: typeof createJob;
+  /** Optional so older test bridges still type-check; used only to explain a queued job. */
+  listJobs?: typeof listJobs;
   diarizationReadiness: typeof diarizationStatus;
   detailedTranscriptionReadiness: typeof detailedTranscriptionReadiness;
   listDetailedTranscriptProposals: typeof listDetailedTranscriptProposals;
@@ -140,6 +143,7 @@ export const defaultRecordingReviewBridge: RecordingReviewBridge = {
   correctTranscriptSegment,
   renameSpeaker,
   createJob,
+  listJobs,
   diarizationReadiness: diarizationStatus,
   detailedTranscriptionReadiness,
   listDetailedTranscriptProposals,
@@ -1085,6 +1089,16 @@ export class RecordingReviewController {
         ? this.bridge.createJob(jobType, selection.projectId, selection.recordingId, { useConfirmedNames: true })
         : this.bridge.createJob(jobType, selection.projectId, selection.recordingId),
     );
+  }
+
+  /** Why a just-queued job is waiting, or `null`. Never throws: it only adds context. */
+  public async queuedJobWaitReason(job: Job): Promise<string | null> {
+    if (job.status !== "queued" || !this.bridge.listJobs) return null;
+    try {
+      return queuedJobWaitReason(job, await this.bridge.listJobs());
+    } catch {
+      return null;
+    }
   }
 
   public detailedTranscriptionReadiness(): Promise<DetailedTranscriptionReadiness> {
@@ -2598,7 +2612,10 @@ function ReviewActionsPanel({
         jobType,
         useConfirmedNames ? { useConfirmedNames: true } : undefined,
       );
-      setNotice("สร้างคำขอ" + label + "แล้ว สถานะงาน: " + job.status);
+      const waitReason = await actions.queuedJobWaitReason?.(job);
+      setNotice(
+        "สร้างคำขอ" + label + "แล้ว สถานะงาน: " + job.status + (waitReason ? " · " + waitReason : ""),
+      );
     } catch (error: unknown) {
       const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
       setNotice(
@@ -3357,6 +3374,7 @@ export function RecordingReview({
         controller.renameSpeaker(speakerId, displayName),
       queueExistingJob: (key, jobType, options) =>
         controller.queueExistingJob(key, jobType, options),
+      queuedJobWaitReason: (job) => controller.queuedJobWaitReason(job),
       diarizationReadiness: () => controller.diarizationReadiness(),
       detailedTranscriptionReadiness: () =>
         controller.detailedTranscriptionReadiness(),

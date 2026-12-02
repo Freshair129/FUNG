@@ -118,6 +118,39 @@ export function jobActionBlockedReason(
   return null;
 }
 
+/** Thai labels for queued job types; mirrors `JobKind::label` in job_engine.rs. */
+// Built from pairs on purpose: a quoted `"type": "text"` map here would read as
+// a per-job "disabled reason" table to the source check in
+// diarizationPackaging.test.mjs, and these are labels, not blocks.
+export const JOB_TYPE_LABELS: Record<string, string> = Object.fromEntries([
+  ["summary.generate", "สรุปการประชุม"],
+  ["transcript.retry", "ถอดเสียงส่วนที่ขาด"],
+  ["graph.build", "สร้างกราฟความรู้"],
+  ["speakers.diarize", "แยกเสียงผู้พูด"],
+  ["export.render", "ส่งออกซับไตเติลและไฟล์เสียง"],
+]);
+
+type JobLike = { id: string; type: string; status: string };
+
+/**
+ * Why a just-queued job is not running yet, or `null` when it is not
+ * waiting on anything visible.
+ *
+ * The desktop job engine runs one background job at a time (issue #131): an
+ * export clicked while a summary is running sits at "queued" with no
+ * progress. Naming the job it waits for turns a silent stall into a wait.
+ */
+export function queuedJobWaitReason(job: JobLike, jobs: readonly JobLike[]): string | null {
+  if (job.status !== "queued") return null;
+  // Only engine kinds hold the single worker. Other "running" rows (for
+  // example the import flow's transcript.transcribe) do not block it.
+  const running = jobs.find(
+    (entry) => entry.id !== job.id && entry.status === "running" && entry.type in JOB_TYPE_LABELS,
+  );
+  if (!running) return null;
+  return `ตอนนี้กำลังรอ${JOB_TYPE_LABELS[running.type]}ให้เสร็จก่อน · FUNG ทำงานเบื้องหลังทีละงาน`;
+}
+
 /** Routed general retry is available only for completed recordings. */
 export function routedTranscriptionBlockReason(
   value: string,

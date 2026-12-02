@@ -1,7 +1,7 @@
 ---
-version: "0.3.0b"
+version: "0.3.1b"
 created_at: "2026-08-23T00:00:00+07:00,ATHER"
-last_update: "2026-09-21T03:58:31+07:00,RWANG"
+last_update: "2026-12-01T00:00:00+07:00,CLAUDE"
 status: "candidate"
 superseded_by: null
 attributes:
@@ -59,7 +59,7 @@ Tests: participant-name collision, delayed mapping, stream-slot reuse, reconnect
 | Parent architecture | `docs/Desktop/ARCHITECTURE.md` |
 | Speaker contract | `docs/Mobile/SPEAKER_TIMELINE_PROPOSAL.md` |
 | Related design | `docs/specs/2026-08-05-zoom-meeting-ingestion-design.md` |
-| Approval state | Candidate — implementation is not authorized |
+| Approval state | Candidate as a standalone document. Its implementation contract is the [domain design v0.3.0b](2026-09-21-speaker-identity-domain-design.md), owner-approved 2026-12-01 for P0 only |
 
 ## 2. Problem
 
@@ -335,6 +335,8 @@ Stage B เป็น scope ที่แนะนำให้ทำก่อน S
 
 ## 15. Open decisions requiring approval
 
+Owner answers of 2026-12-01 for items 2–5 are recorded as OD-01–OD-04 in [domain design §16.1](2026-09-21-speaker-identity-domain-design.md#161-owner-decisions--2026-12-01): roster chosen per meeting, encrypted enrollment audio retained, internal consented Thai corpus for qualification. Items 1 and 6 are settled by approving that design and the consent wording in its P3 plan.
+
 1. อนุมัติให้มี `participant_profiles`, `voice_identity_profiles` และ `speaker_identity_links` เป็น schema ใหม่หรือไม่
 2. เลือก embedding model/license หลัง benchmark ภาษาไทย
 3. กำหนด retention ของ sample audio และ encrypted embedding
@@ -346,6 +348,7 @@ Stage B เป็น scope ที่แนะนำให้ทำก่อน S
 
 | Version | Change |
 | --- | --- |
+| 0.3.0b → 0.3.1b | Linked owner decisions OD-01–OD-04 from the domain design; still candidate. |
 | 0.3.0b | Added Google Meet source attribution requirements, separate provider/person states and shared-mic/agent safeguards; candidate only. |
 | 0.2.0b | Linked the comprehensive domain-design companion and clarified the candidate approval/evidence boundary. |
 | 0.1.0b | Candidate spec: assisted speaker identification, local voice profiles, identity links, consent, provenance and rollout gates. |
@@ -354,6 +357,7 @@ Stage B เป็น scope ที่แนะนำให้ทำก่อน S
 
 | Version | Date | Status | Summary | Commit Hash | Agent |
 | --- | --- | --- | --- | --- | --- |
+| 0.3.1b | 2026-12-01 | candidate | Linked owner decisions OD-01–OD-04; implementation still unapproved. | working-tree | CLAUDE |
 | 0.3.0b | 2026-09-21 | candidate | Added Google Meet source attribution requirements, separate provider/person states and shared-mic/agent safeguards; candidate only. | working-tree | RWANG |
 | 0.2.0b | 2026-09-21 | candidate | Added the domain-design companion for the user's expanded design request; implementation remains unapproved. | working-tree | RWANG |
 | 0.1.0b | 2026-08-23 | candidate | Initial specification for local-first assisted speaker identification and voice profiles. | N/A | ATHER |

@@ -46,6 +46,7 @@ not open an independent application database.
 | [`ethics-governance.md`](ethics-governance.md) | Consent, privacy, speaker identity, and human oversight | candidate |
 | [`prompt-engineering.md`](prompt-engineering.md) | Versioned prompt and structured-output controls | candidate |
 | [`model-cards/TEMPLATE.md`](model-cards/TEMPLATE.md) | Per-model deployment and limitation record | active template |
+| [`2026-12-01-voice-identity-qualification-protocol.md`](2026-12-01-voice-identity-qualification-protocol.md) | P2 speaker-embedding qualification on a consented Thai corpus | draft |
 
 ## Meeting intelligence specs
 

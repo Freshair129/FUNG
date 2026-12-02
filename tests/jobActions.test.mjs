@@ -446,3 +446,29 @@ test("the review surface offers confirmed names only for export and summary", ()
   assert.match(review, /ใช้ชื่อบุคคลที่ยืนยันแล้ว/);
   assert.match(review, /\(jobType === "export\.render" \|\| jobType === "summary\.generate"\) && confirmedNames/);
 });
+
+// @req D-MVP-02
+test("a queued job names the running job it waits for (issue #131)", async () => {
+  const { queuedJobWaitReason, JOB_TYPE_LABELS } = await import("../src/lib/jobActions.ts");
+  const exportJob = { id: "e", type: "export.render", status: "queued" };
+  const summary = { id: "s", type: "summary.generate", status: "running" };
+  assert.equal(
+    queuedJobWaitReason(exportJob, [exportJob, summary]),
+    "ตอนนี้กำลังรอสรุปการประชุมให้เสร็จก่อน · FUNG ทำงานเบื้องหลังทีละงาน",
+  );
+  assert.equal(queuedJobWaitReason(exportJob, [exportJob]), null, "nothing running, nothing to explain");
+  assert.equal(queuedJobWaitReason({ ...exportJob, status: "running" }, [summary]), null);
+  // Rows outside the engine (the import flow's transcript.transcribe) never hold the worker.
+  assert.equal(queuedJobWaitReason(exportJob, [exportJob, { id: "x", type: "transcript.transcribe", status: "running" }]), null);
+  // Labels must match the Rust JobKind labels.
+  const engine = readFileSync(new URL("../src-tauri/src/job_engine.rs", import.meta.url), "utf8");
+  for (const label of Object.values(JOB_TYPE_LABELS)) {
+    assert.ok(engine.includes(`"${label}"`), `job_engine.rs has no label ${label}`);
+  }
+});
+
+test("Review shows the wait reason after queueing a job", () => {
+  const review = readFileSync(new URL("../src/components/desktop/RecordingReview.tsx", import.meta.url), "utf8");
+  assert.match(review, /const waitReason = await actions\.queuedJobWaitReason\?\.\(job\);/);
+  assert.match(review, /queuedJobWaitReason: \(job\) => controller\.queuedJobWaitReason\(job\)/);
+});

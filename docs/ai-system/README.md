@@ -47,6 +47,7 @@ not open an independent application database.
 | [`prompt-engineering.md`](prompt-engineering.md) | Versioned prompt and structured-output controls | candidate |
 | [`model-cards/TEMPLATE.md`](model-cards/TEMPLATE.md) | Per-model deployment and limitation record | active template |
 | [`2026-12-01-voice-identity-qualification-protocol.md`](2026-12-01-voice-identity-qualification-protocol.md) | P2 speaker-embedding qualification on a consented Thai corpus | draft |
+| [`voice-identity-p2-consent-form.md`](voice-identity-p2-consent-form.md) | Consent form draft for the P2 internal voice corpus | draft |
 
 ## Meeting intelligence specs
 

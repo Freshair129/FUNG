@@ -30,6 +30,7 @@
     "test:meeting-intelligence-contract": "node --test --experimental-strip-types tests/meetingIntelligenceContract.test.mjs tests/meetingIntelligenceUi.test.mjs",
     "test:voice-identity-contract": "node --test tests/voiceIdentityContract.test.mjs",
     "test:voice-identity-qualification": "python tests/voiceIdentityQualification.test.py",
+    "test:voice-identity-worker": "python tests/speakerEmbeddingWorker.test.py",
     "test:knowledge-extract": "python tests/knowledge_extract.test.py",
     "test:transcribe-live-window": "python tests/transcribeLiveWindow.test.py",
     "test:transcribe-transformers-candidate": "python tests/transcribeTransformersCandidate.test.py",

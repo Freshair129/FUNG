@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  closeAppNow,
   closeWindow,
   createTauriMeetingIntelligenceService,
   createProject,
@@ -10,6 +11,7 @@ import {
   listProjects,
   minimizeWindow,
   nativeInvoke,
+  onAppClosePending,
   openExternalAccountPortal,
   pickAudioOrVideoFile,
   startLocalApi,
@@ -25,6 +27,7 @@ import {
 } from "./components/LiveMeetingPanel";
 import { MeetingIntelligencePanel } from "./components/MeetingIntelligencePanel";
 import { DesktopShell, getCaptureLifecycle } from "./components/desktop/DesktopShell";
+import { ClosingNotice } from "./components/desktop/ClosingNotice";
 import { RecordingReview, type RecoveryRefresh } from "./components/desktop/RecordingReview";
 import { RecordingOutputPanel } from "./components/desktop/RecordingOutputPanel";
 import { MeetingTasksPanel } from "./components/desktop/MeetingTasksPanel";
@@ -128,12 +131,43 @@ export function App() {
   const [liveSnapshot, setLiveSnapshot] = useState<LiveControllerSnapshot>(INITIAL_LIVE_SNAPSHOT);
   const [devicePairingPanelOpen, setDevicePairingPanelOpen] = useState(false);
   const [settingsPanelOpen, setSettingsPanelOpen] = useState(false);
+  // #129: a close that waits for a running job says so, instead of the
+  // process lingering invisibly until the job ends.
+  const [closingJobLabel, setClosingJobLabel] = useState<string | null>(null);
+  const [closingNow, setClosingNow] = useState(false);
+  const [closingError, setClosingError] = useState<string | null>(null);
 
   const reviewClosePlayerRef = useRef<CloseReviewPlayer | null>(null);
   const recoveryRefreshRef = useRef<RecoveryRefresh | null>(null);
   const recoveryProjectByRecordingRef = useRef(new Map<string, string>());
 
   useEffect(() => subscribeToSystemTheme(setSystemTheme), []);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void onAppClosePending((payload) => setClosingJobLabel(payload.jobLabel))
+      .then((stop) => {
+        if (disposed) stop();
+        else unlisten = stop;
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  const handleCloseNow = async () => {
+    setClosingNow(true);
+    setClosingError(null);
+    try {
+      await closeAppNow();
+    } catch (error) {
+      setClosingNow(false);
+      setClosingError(`ปิดทันทีไม่สำเร็จ: ${String(error)}`);
+    }
+  };
 
   useEffect(() => {
     if (!nativeInvoke) return;
@@ -525,7 +559,14 @@ export function App() {
           />
         </Suspense>
       ) : null}
-      pairingSlot={devicePairingPanelOpen ? (
+      pairingSlot={closingJobLabel !== null ? (
+        <ClosingNotice
+          jobLabel={closingJobLabel}
+          closingNow={closingNow}
+          error={closingError}
+          onCloseNow={() => void handleCloseNow()}
+        />
+      ) : devicePairingPanelOpen ? (
         <div
           className="account-login-overlay"
           role="presentation"

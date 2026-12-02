@@ -1088,6 +1088,91 @@ fn refs_to_segment_ids(
     ids
 }
 
+/// Example texts shown to the model in the summary prompts. A small local
+/// model sometimes copies them back instead of summarising (issue #127), so
+/// the same constants are used to reject that echo.
+const STORY_PLACEHOLDER: &str = "ย่อหน้าสรุปเรื่องราวการประชุมทั้งหมด 4-8 ประโยค";
+const POINT_PLACEHOLDER: &str = "ประเด็นสำคัญ";
+const ACTION_PLACEHOLDER: &str = "งานหรือข้อตัดสินใจ";
+const OWNER_PLACEHOLDER: &str = "ชื่อผู้รับผิดชอบถ้าระบุใน transcript ไม่งั้น null";
+
+const SUMMARY_ECHO_ERROR: &str =
+    "โมเดลสรุปตอบกลับเป็นแบบฟอร์มตัวอย่างแทนสรุปจริง — ลองสรุปใหม่ หรือเปลี่ยนโมเดล";
+
+fn normalized_text(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The whole-story paragraph from a model reply, or an error that fails the
+/// summary job instead of storing junk.
+///
+/// A reply that parses as a JSON object must carry a real `story`. Any other
+/// reply is accepted only as plain prose: text that starts like a JSON object
+/// or carries a `"story"` key is a broken or echoed answer, never a summary.
+fn extract_story(value: &serde_json::Value, raw: &str) -> Result<String, String> {
+    let story = if value.is_object() {
+        match value.get("story") {
+            Some(serde_json::Value::String(story)) => story.trim().to_string(),
+            _ => return Err(SUMMARY_ECHO_ERROR.to_string()),
+        }
+    } else {
+        let prose = raw.trim();
+        if prose.starts_with('{') || prose.contains("\"story\"") {
+            return Err(SUMMARY_ECHO_ERROR.to_string());
+        }
+        prose.to_string()
+    };
+    if story.is_empty() || normalized_text(&story).contains(&normalized_text(STORY_PLACEHOLDER)) {
+        return Err(SUMMARY_ECHO_ERROR.to_string());
+    }
+    Ok(story)
+}
+
+/// Drop list items whose text is (or starts with) the prompt's example text,
+/// and clear an echoed example owner.
+fn without_placeholder_items(
+    items: serde_json::Value,
+    key: &str,
+    placeholder: &str,
+) -> serde_json::Value {
+    let placeholder = normalized_text(placeholder);
+    let owner_placeholder = normalized_text(OWNER_PLACEHOLDER);
+    match items {
+        serde_json::Value::Array(list) => serde_json::Value::Array(
+            list.into_iter()
+                .filter(|item| {
+                    item.get(key)
+                        .and_then(serde_json::Value::as_str)
+                        .map(|text| {
+                            // "ประเด็นสำคัญ", "ประเด็นสำคัญ 1." — but keep a real
+                            // point that only begins with the same words.
+                            let text = normalized_text(text);
+                            text.strip_prefix(placeholder.as_str()).is_none_or(|rest| {
+                                !rest.chars().all(|c| {
+                                    c.is_ascii_digit()
+                                        || c.is_whitespace()
+                                        || c.is_ascii_punctuation()
+                                })
+                            })
+                        })
+                        .unwrap_or(true)
+                })
+                .map(|mut item| {
+                    let echoed_owner = item
+                        .get("owner")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|owner| normalized_text(owner) == owner_placeholder);
+                    if echoed_owner {
+                        item["owner"] = serde_json::Value::Null;
+                    }
+                    item
+                })
+                .collect(),
+        ),
+        _ => serde_json::json!([]),
+    }
+}
+
 fn collect_item_refs(items: &serde_json::Value, segments: &[SegmentView]) -> Vec<String> {
     let mut ids: Vec<String> = items
         .as_array()
@@ -1309,36 +1394,40 @@ pub(crate) fn summarize_and_export_named(
     let result = (|| -> Result<String, String> {
         // 1) whole_story — narrative paragraph.
         let raw = call_llm(&endpoint, &model, &format!(
-            "{shared_rules} รูปแบบ: {{\"story\": \"ย่อหน้าสรุปเรื่องราวการประชุมทั้งหมด 4-8 ประโยค\", \"refs\": [0,1]}}\n\nTranscript:\n{transcript_block}"
+            "{shared_rules} รูปแบบ: {{\"story\": \"{STORY_PLACEHOLDER}\", \"refs\": [0,1]}}\n\nTranscript:\n{transcript_block}"
         ))?;
         let story_value = tolerant_json(&raw);
-        let story = story_value
-            .get("story")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or(raw.trim())
-            .to_string();
+        let story = extract_story(&story_value, &raw)?;
         let story_refs = refs_to_segment_ids(&story_value, "refs", &segments);
 
         // 2) timeline — key points in order.
         let raw = call_llm(&endpoint, &model, &format!(
-            "{shared_rules} รูปแบบ: {{\"points\": [{{\"point\": \"ประเด็นสำคัญ\", \"refs\": [3]}}]}} เรียงตามลำดับเวลา 4-10 ข้อ\n\nTranscript:\n{transcript_block}"
+            "{shared_rules} รูปแบบ: {{\"points\": [{{\"point\": \"{POINT_PLACEHOLDER}\", \"refs\": [3]}}]}} เรียงตามลำดับเวลา 4-10 ข้อ\n\nTranscript:\n{transcript_block}"
         ))?;
         let points_value = tolerant_json(&raw);
-        let points = points_value
-            .get("points")
-            .cloned()
-            .unwrap_or(serde_json::json!([]));
+        let points = without_placeholder_items(
+            points_value
+                .get("points")
+                .cloned()
+                .unwrap_or(serde_json::json!([])),
+            "point",
+            POINT_PLACEHOLDER,
+        );
         let points_refs = collect_item_refs(&points, &segments);
 
         // 3) decisions_actions — decisions made + tasks owned.
         let raw = call_llm(&endpoint, &model, &format!(
-            "{shared_rules} รูปแบบ: {{\"items\": [{{\"item\": \"งานหรือข้อตัดสินใจ\", \"owner\": \"ชื่อผู้รับผิดชอบถ้าระบุใน transcript ไม่งั้น null\", \"refs\": [5]}}]}}\n\nTranscript:\n{transcript_block}"
+            "{shared_rules} รูปแบบ: {{\"items\": [{{\"item\": \"{ACTION_PLACEHOLDER}\", \"owner\": \"{OWNER_PLACEHOLDER}\", \"refs\": [5]}}]}}\n\nTranscript:\n{transcript_block}"
         ))?;
         let actions_value = tolerant_json(&raw);
-        let actions = actions_value
-            .get("items")
-            .cloned()
-            .unwrap_or(serde_json::json!([]));
+        let actions = without_placeholder_items(
+            actions_value
+                .get("items")
+                .cloned()
+                .unwrap_or(serde_json::json!([])),
+            "item",
+            ACTION_PLACEHOLDER,
+        );
         let actions_refs = collect_item_refs(&actions, &segments);
 
         // Persist: one model_run + one summary row per kind.
@@ -1988,6 +2077,74 @@ mod tests {
         assert_eq!(
             value.get("topic").and_then(serde_json::Value::as_str),
             Some("งบประมาณ")
+        );
+    }
+
+    #[test]
+    fn summary_story_rejects_the_echoed_prompt_template() {
+        // Issue #127: the model copied the example with an unparsable "…".
+        let echo =
+            "{\"story\": \"ย่อหน้าสรุปเรื่องราวการประชุมทั้งหมด 4-8 ประโยค\", \"refs\": [0, 1, 2, …]}";
+        assert!(extract_story(&tolerant_json(echo), echo).is_err());
+        let parsed_echo = format!("{{\"story\": \"{STORY_PLACEHOLDER}\", \"refs\": [0]}}");
+        assert!(extract_story(&tolerant_json(&parsed_echo), &parsed_echo).is_err());
+        for broken in [
+            "{\"story\": \"ครึ่งเดียว",
+            "",
+            "   ",
+            "{\"story\": \"\"}",
+            "{\"refs\": [0]}",
+        ] {
+            assert!(
+                extract_story(&tolerant_json(broken), broken).is_err(),
+                "{broken:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn summary_story_accepts_real_json_and_plain_prose() {
+        let reply = "{\"story\": \"ทีมตกลงเลื่อนเปิดตัวไปเดือนหน้า\", \"refs\": [0]}";
+        assert_eq!(
+            extract_story(&tolerant_json(reply), reply).unwrap(),
+            "ทีมตกลงเลื่อนเปิดตัวไปเดือนหน้า"
+        );
+        let prose = "ทีมคุยเรื่องงบประมาณและตกลงลดค่าใช้จ่าย";
+        assert_eq!(extract_story(&tolerant_json(prose), prose).unwrap(), prose);
+        // Prose may mention braces; only an object-shaped reply is suspect.
+        let braces = "ทีมคุยเรื่อง template {name} ของอีเมลแจ้งเตือน";
+        assert_eq!(
+            extract_story(&tolerant_json(braces), braces).unwrap(),
+            braces
+        );
+        // A bare JSON scalar is not an object, so it is read as prose.
+        assert_eq!(
+            extract_story(&tolerant_json("\"สรุปสั้น\""), "\"สรุปสั้น\"").unwrap(),
+            "\"สรุปสั้น\""
+        );
+    }
+
+    #[test]
+    fn summary_lists_drop_echoed_example_items() {
+        let points = serde_json::json!([
+            {"point": POINT_PLACEHOLDER, "refs": [3]},
+            {"point": format!("{POINT_PLACEHOLDER} 2."), "refs": [3]},
+            {"point": "สรุปงบไตรมาสสาม", "refs": [1]},
+            {"point": format!("{POINT_PLACEHOLDER}คือการลดงบ"), "refs": [2]},
+        ]);
+        let kept = without_placeholder_items(points, "point", POINT_PLACEHOLDER);
+        assert_eq!(kept.as_array().unwrap().len(), 2);
+        assert_eq!(kept[0]["point"], "สรุปงบไตรมาสสาม");
+        let actions = serde_json::json!([
+            {"item": "ส่งใบเสนอราคา", "owner": OWNER_PLACEHOLDER, "refs": [5]},
+            {"item": "นัดลูกค้า", "owner": "สมชาย", "refs": [6]},
+        ]);
+        let kept = without_placeholder_items(actions, "item", ACTION_PLACEHOLDER);
+        assert_eq!(kept[0]["owner"], serde_json::Value::Null);
+        assert_eq!(kept[1]["owner"], "สมชาย");
+        assert_eq!(
+            without_placeholder_items(serde_json::json!({"x": 1}), "item", ACTION_PLACEHOLDER),
+            serde_json::json!([])
         );
     }
 

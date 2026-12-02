@@ -38,7 +38,7 @@
     "qualify:qwen-audio-preprocessing": ".venv-whisper-qwen-candidate\\Scripts\\python.exe tests/qwenAudioPreprocessing.integration.test.py",
     "test:external-tools": "node --test --experimental-strip-types tests/externalMeetingTools.test.mjs",
     "test:traceability": "node --test tests/traceabilityAnnotations.test.mjs",
-    "test:job-actions": "node --test --experimental-strip-types tests/jobActions.test.mjs",
+    "test:job-actions": "node --test --experimental-strip-types tests/jobActions.test.mjs tests/jobPolling.test.mjs",
     "test:summary-scoping": "node --test --experimental-strip-types tests/summaryScoping.test.mjs",
     "test:meeting-tasks": "node --test --experimental-strip-types tests/meetingTasks.test.mjs",
     "test:task-dispatch": "node --test --experimental-strip-types tests/taskDispatch.test.mjs",

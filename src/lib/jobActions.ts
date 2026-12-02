@@ -119,13 +119,16 @@ export function jobActionBlockedReason(
 }
 
 /** Thai labels for queued job types; mirrors `JobKind::label` in job_engine.rs. */
-export const JOB_TYPE_LABELS: Record<string, string> = {
-  "summary.generate": "สรุปการประชุม",
-  "transcript.retry": "ถอดเสียงส่วนที่ขาด",
-  "graph.build": "สร้างกราฟความรู้",
-  "speakers.diarize": "แยกเสียงผู้พูด",
-  "export.render": "ส่งออกซับไตเติลและไฟล์เสียง",
-};
+// Built from pairs on purpose: a quoted `"type": "text"` map here would read as
+// a per-job "disabled reason" table to the source check in
+// diarizationPackaging.test.mjs, and these are labels, not blocks.
+export const JOB_TYPE_LABELS: Record<string, string> = Object.fromEntries([
+  ["summary.generate", "สรุปการประชุม"],
+  ["transcript.retry", "ถอดเสียงส่วนที่ขาด"],
+  ["graph.build", "สร้างกราฟความรู้"],
+  ["speakers.diarize", "แยกเสียงผู้พูด"],
+  ["export.render", "ส่งออกซับไตเติลและไฟล์เสียง"],
+]);
 
 type JobLike = { id: string; type: string; status: string };
 

@@ -172,6 +172,17 @@ test("the runnable set matches the job kinds the engine registers", () => {
   if (native.includes('kinds.push("transcript.detailed")')) {
     registered.add("transcript.detailed");
   }
+  // Engine-only kinds are registered in JobKind but never offered to the UI:
+  // voice.identity.enroll takes an `enrollment:<id>` subject instead of a
+  // recording and is queued only by the native enrollment service
+  // (JobKind::STORED, not JobKind::ALL). Adding a kind here is a deliberate
+  // decision, not a way to silence drift.
+  const engineOnly = ["voice.identity.enroll"];
+  for (const kind of engineOnly) {
+    assert.ok(registered.has(kind), `engine-only kind ${kind} is no longer registered`);
+    assert.ok(!RUNNABLE_JOB_TYPES.includes(kind), `${kind} must not be UI-runnable`);
+    registered.delete(kind);
+  }
   assert.deepEqual(
     [...registered].sort(),
     [...RUNNABLE_JOB_TYPES].sort(),

@@ -15,7 +15,9 @@ use crate::genesis_adapter::{
     query, query_all, resolve_confirmed_speaker_names_inner, schema, schema_v19, string, upsert,
     validate_restored_private_meeting_assets, ROSTER_COLUMNS,
 };
-use crate::meeting_intelligence_schema::{self, InMemoryVoiceKeyBackend, VoiceKeyBackend};
+use crate::meeting_intelligence_schema::{
+    self, InMemoryIdentityKeyBackend, InMemoryVoiceKeyBackend, VoiceKeyBackend,
+};
 use crate::voice_identity::{self as voice, VoiceConsentGrantRequest, VoiceEnrollmentStartRequest};
 use chrono::Utc;
 use genesis_block_native::{OpenOptions, Storage};
@@ -405,17 +407,11 @@ fn sample_quality_checks_duration_silence_and_clipping() {
     assert_eq!(long.reasons, ["too_long"]);
     let silence = voice::check_sample_quality(&vec![0u8; 16_000 * 2 * 4]).unwrap();
     assert_eq!(silence.reasons, ["silence"]);
-    let clipped = speech_like_pcm(4)
-        .chunks_exact(2)
-        .enumerate()
-        .flat_map(|(index, chunk)| {
-            if index % 100 == 0 {
-                i16::MAX.to_le_bytes()
-            } else {
-                [chunk[0], chunk[1]]
-            }
-        })
-        .collect::<Vec<_>>();
+    // Every 100th sample at full scale: 1 % clipped.
+    let mut clipped = speech_like_pcm(4);
+    for index in (0..clipped.len()).step_by(200) {
+        clipped[index..index + 2].copy_from_slice(&i16::MAX.to_le_bytes());
+    }
     assert_eq!(
         voice::check_sample_quality(&clipped).unwrap().reasons,
         ["clipping"]
@@ -1751,22 +1747,19 @@ fn post_restore_reconcile_protects_live_keys() {
     cleanup_fixture(fixture);
 }
 
-#[test]
-fn archive_is_refused_when_a_consent_subject_cannot_be_opened() {
-    let fixture = identity_fixture();
-    let keys = InMemoryVoiceKeyBackend::default();
-    let (_, sample_id) = enrolled_sample(&fixture, &keys);
-    // Another consent whose sealed subject is corrupt: it might belong to
-    // the person being archived, so revoke must fail closed.
-    let other = grant(&fixture, &fixture.profile_id, "voice.match", None);
+/// Overwrites the subject envelope of a consent's latest revision, as a
+/// damaged row would look.
+fn corrupt_consent_subject(fixture: &IdentityFixture, consent_id: &str) {
     let row = query_all(
         &fixture.storage,
         "voice_consents",
         voice::CONSENT_COLUMNS,
-        vec![eq("voice_consents", "consent_id", json!(&other.consent_id))],
+        vec![eq("voice_consents", "consent_id", json!(consent_id))],
     )
     .unwrap()
-    .remove(0);
+    .into_iter()
+    .max_by_key(|row| row["voice_consents.consent_revision"].as_i64())
+    .unwrap();
     let mut corrupt = row
         .as_object()
         .unwrap()
@@ -1784,6 +1777,77 @@ fn archive_is_refused_when_a_consent_subject_cannot_be_opened() {
         vec![upsert("voice_consents", Value::Object(corrupt))],
     )
     .unwrap();
+}
+
+fn revoke_person(
+    fixture: &IdentityFixture,
+    keys: &InMemoryVoiceKeyBackend,
+    profile_id: &str,
+) -> voice::VoiceLifecycleOutcome {
+    voice::revoke_person_voice(
+        &fixture.storage,
+        &fixture.context,
+        &fixture.backend,
+        keys,
+        profile_id,
+        now(),
+    )
+    .unwrap()
+    .into_result()
+    .unwrap()
+}
+
+#[test]
+fn revoked_corrupt_consent_does_not_block_a_later_archive() {
+    let fixture = identity_fixture();
+    let keys = InMemoryVoiceKeyBackend::default();
+    // Bob's lineage is fully revoked and shredded, then its consent rows are
+    // damaged: nothing live remains, so it must not block anyone.
+    let bob = fixture_profile(&fixture, &"b".repeat(32), "Bob", "active");
+    let bob_consent = grant(&fixture, &bob, "voice.enroll", None);
+    let bob_enrollment = start(&fixture, &bob, &bob_consent.consent_id).unwrap();
+    add_sample(
+        &fixture,
+        &keys,
+        &bob_enrollment.enrollment_id,
+        &speech_like_pcm(4),
+    )
+    .unwrap();
+    revoke_person(&fixture, &keys, &bob);
+    corrupt_consent_subject(&fixture, &bob_consent.consent_id);
+    // Alice's live lineage is still found and revoked.
+    let (_, sample_id) = enrolled_sample(&fixture, &keys);
+    let (key_ref, _) = sample_parts(&fixture.storage, &sample_id);
+    let outcome = revoke_person(&fixture, &keys, &fixture.profile_id);
+    assert_eq!(outcome.undecryptable_consents_revoked, 0);
+    assert_eq!(outcome.samples_destroyed, 1);
+    assert!(!keys.contains(&key_ref));
+    cleanup_fixture(fixture);
+}
+
+#[test]
+fn live_corrupt_consent_is_revoked_and_the_archive_proceeds() {
+    let fixture = identity_fixture();
+    let keys = InMemoryVoiceKeyBackend::default();
+    let bob = fixture_profile(&fixture, &"b".repeat(32), "Bob", "active");
+    // One unbound, live consent with a malformed subject: it can only ever be
+    // revoked, and a single target stays under the safety valve.
+    let unbound = grant(&fixture, &bob, "voice.match", None);
+    corrupt_consent_subject(&fixture, &unbound.consent_id);
+    let outcome = revoke_person(&fixture, &keys, &fixture.profile_id);
+    assert_eq!(outcome.undecryptable_consents_revoked, 1);
+    assert_eq!(
+        latest_consent_row(&fixture.storage, &unbound.consent_id)["voice_consents.state"],
+        "revoked"
+    );
+    // The next archive attempt is no longer held up by the damaged row.
+    let again = revoke_person(&fixture, &keys, &fixture.profile_id);
+    assert_eq!(again.undecryptable_consents_revoked, 0);
+    // Two damaged unbound consents in one call fail closed.
+    let first = grant(&fixture, &bob, "voice.match", None);
+    let second = grant(&fixture, &bob, "voice.reuse", None);
+    corrupt_consent_subject(&fixture, &first.consent_id);
+    corrupt_consent_subject(&fixture, &second.consent_id);
     assert_eq!(
         voice::revoke_person_voice(
             &fixture.storage,
@@ -1794,13 +1858,367 @@ fn archive_is_refused_when_a_consent_subject_cannot_be_opened() {
             now(),
         )
         .unwrap_err(),
-        voice::VOICE_REVOKE_FAILED
+        voice::VOICE_REVOKE_SUSPECTED_KEY_PROBLEM
     );
-    // Nothing was revoked or shredded, so the archive command stops here.
+    cleanup_fixture(fixture);
+}
+
+#[test]
+fn one_unclosable_session_does_not_stop_the_expiry_sweep() {
+    let fixture = identity_fixture();
+    let keys = InMemoryVoiceKeyBackend::default();
+    let (good, sample_id) = enrolled_sample(&fixture, &keys);
+    let (key_ref, _) = sample_parts(&fixture.storage, &sample_id);
+    // A damaged open session whose id cannot be loaded or closed.
+    let mut bad = one(
+        &fixture.storage,
+        "voice_enrollment_sessions",
+        voice::SESSION_COLUMNS,
+        &good.enrollment_id,
+    )
+    .as_object()
+    .unwrap()
+    .iter()
+    .map(|(key, value)| {
+        (
+            key.trim_start_matches("voice_enrollment_sessions.")
+                .to_string(),
+            value.clone(),
+        )
+    })
+    .collect::<serde_json::Map<_, _>>();
+    bad.insert("id".into(), json!("damaged-session"));
+    commit_rows(
+        &fixture.storage,
+        vec![upsert("voice_enrollment_sessions", Value::Object(bad))],
+    )
+    .unwrap();
+    let later = now() + chrono::Duration::minutes(31);
+    let outcome = voice::expire_stale_sessions(&fixture.storage, &keys, None, later).unwrap();
+    assert_eq!(outcome.sessions_failed, 1);
+    assert_eq!(outcome.enrollments_cancelled, 1);
+    assert!(!keys.contains(&key_ref));
+    cleanup_fixture(fixture);
+}
+
+/// Bob enrolls one sample; returns (enroll consent id, sample id).
+fn enroll_other(
+    fixture: &IdentityFixture,
+    keys: &InMemoryVoiceKeyBackend,
+    hex: &str,
+    name: &str,
+) -> (String, String, String) {
+    let profile = fixture_profile(fixture, &hex.repeat(32), name, "active");
+    let consent = grant(fixture, &profile, "voice.enroll", None);
+    let enrollment = start(fixture, &profile, &consent.consent_id).unwrap();
+    let sample = add_sample(
+        fixture,
+        keys,
+        &enrollment.enrollment_id,
+        &speech_like_pcm(4),
+    )
+    .unwrap()
+    .sample_id
+    .unwrap();
+    (profile, consent.consent_id, sample)
+}
+
+#[test]
+fn key_unavailable_during_archive_fails_closed() {
+    let fixture = identity_fixture();
+    let keys = InMemoryVoiceKeyBackend::default();
+    let (_, sample_id) = enrolled_sample(&fixture, &keys);
+    let (_, _, bob_sample) = enroll_other(&fixture, &keys, "b", "Bob");
+    // The people key is missing: no subject can be read, nothing is corrupt.
+    let no_people_key = InMemoryIdentityKeyBackend::default();
     assert_eq!(
-        sample_row(&fixture.storage, &sample_id)["voice_identity_samples.state"],
+        voice::revoke_person_voice(
+            &fixture.storage,
+            &fixture.context,
+            &no_people_key,
+            &keys,
+            &fixture.profile_id,
+            now(),
+        )
+        .unwrap_err(),
+        voice::VOICE_KEY_UNAVAILABLE
+    );
+    for sample in [&sample_id, &bob_sample] {
+        assert_eq!(
+            sample_row(&fixture.storage, sample)["voice_identity_samples.state"],
+            "active"
+        );
+    }
+    assert_eq!(keys.len(), 2);
+    let status = voice::status_inner(&fixture.storage, &fixture.context, false, now()).unwrap();
+    assert_eq!(status.consents_active, 2);
+    cleanup_fixture(fixture);
+}
+
+#[test]
+fn damaged_sibling_consent_never_condemns_a_healthy_lineage() {
+    let fixture = identity_fixture();
+    let keys = InMemoryVoiceKeyBackend::default();
+    let (bob, _, bob_sample) = enroll_other(&fixture, &keys, "b", "Bob");
+    // A revoked, damaged voice.match consent in Bob's lineage.
+    let matching = grant(&fixture, &bob, "voice.match", None);
+    assert!(matching.lineage_id.is_some());
+    voice::revoke_inner(
+        &fixture.storage,
+        &fixture.context,
+        &fixture.backend,
+        &keys,
+        &voice::VoiceRevokeRequest {
+            lineage_id: None,
+            consent_id: Some(matching.consent_id.clone()),
+        },
+        now(),
+    )
+    .unwrap();
+    corrupt_consent_subject(&fixture, &matching.consent_id);
+    let outcome = revoke_person(&fixture, &keys, &fixture.profile_id);
+    assert_eq!(outcome.undecryptable_consents_revoked, 0);
+    assert_eq!(outcome.samples_destroyed, 0);
+    assert_eq!(
+        sample_row(&fixture.storage, &bob_sample)["voice_identity_samples.state"],
         "active"
     );
     assert_eq!(keys.len(), 1);
+    cleanup_fixture(fixture);
+}
+
+#[test]
+fn lineage_with_no_readable_consent_is_revoked_and_counted() {
+    let fixture = identity_fixture();
+    let keys = InMemoryVoiceKeyBackend::default();
+    let (_, bob_consent, bob_sample) = enroll_other(&fixture, &keys, "b", "Bob");
+    let (bob_key, bob_asset) = sample_parts(&fixture.storage, &bob_sample);
+    corrupt_consent_subject(&fixture, &bob_consent);
+    let outcome = revoke_person(&fixture, &keys, &fixture.profile_id);
+    assert_eq!(outcome.undecryptable_consents_revoked, 1);
+    assert!(!keys.contains(&bob_key));
+    assert!(!voice_file(&fixture.storage, &bob_asset).exists());
+    assert_eq!(
+        sample_row(&fixture.storage, &bob_sample)["voice_identity_samples.state"],
+        "destroyed"
+    );
+    // The archive command returns the count so the UI can show it.
+    let result = voice::PersonArchiveVoiceResult::from(&outcome);
+    assert_eq!(result.undecryptable_consents_revoked, 1);
+    assert_eq!(
+        serde_json::to_value(&result).unwrap()["undecryptableConsentsRevoked"],
+        json!(1)
+    );
+    cleanup_fixture(fixture);
+}
+
+#[test]
+fn two_unattributable_lineages_fail_closed() {
+    let fixture = identity_fixture();
+    let keys = InMemoryVoiceKeyBackend::default();
+    let (_, bob_consent, bob_sample) = enroll_other(&fixture, &keys, "b", "Bob");
+    let (_, carol_consent, carol_sample) = enroll_other(&fixture, &keys, "c", "Carol");
+    corrupt_consent_subject(&fixture, &bob_consent);
+    corrupt_consent_subject(&fixture, &carol_consent);
+    assert_eq!(
+        voice::revoke_person_voice(
+            &fixture.storage,
+            &fixture.context,
+            &fixture.backend,
+            &keys,
+            &fixture.profile_id,
+            now(),
+        )
+        .unwrap_err(),
+        voice::VOICE_REVOKE_SUSPECTED_KEY_PROBLEM
+    );
+    for sample in [&bob_sample, &carol_sample] {
+        assert_eq!(
+            sample_row(&fixture.storage, sample)["voice_identity_samples.state"],
+            "active"
+        );
+    }
+    assert_eq!(keys.len(), 2);
+    cleanup_fixture(fixture);
+}
+
+/// A different 32-byte key under the same people_metadata ref: what a fresh
+/// key minted on a new machine looks like.
+fn wrong_people_key(fixture: &IdentityFixture) -> InMemoryIdentityKeyBackend {
+    let mut backend = InMemoryIdentityKeyBackend::default();
+    backend.insert(&fixture.key_ref, vec![8; 32]);
+    backend
+}
+
+#[test]
+fn wrong_key_with_one_foreign_lineage_fails_closed() {
+    let fixture = identity_fixture();
+    let keys = InMemoryVoiceKeyBackend::default();
+    let (_, _, bob_sample) = enroll_other(&fixture, &keys, "b", "Bob");
+    assert_eq!(
+        voice::revoke_person_voice(
+            &fixture.storage,
+            &fixture.context,
+            &wrong_people_key(&fixture),
+            &keys,
+            &fixture.profile_id,
+            now(),
+        )
+        .unwrap_err(),
+        voice::VOICE_REVOKE_SUSPECTED_KEY_PROBLEM
+    );
+    assert_eq!(
+        sample_row(&fixture.storage, &bob_sample)["voice_identity_samples.state"],
+        "active"
+    );
+    assert_eq!(keys.len(), 1);
+    let status = voice::status_inner(&fixture.storage, &fixture.context, false, now()).unwrap();
+    assert_eq!(status.consents_active, 1);
+    cleanup_fixture(fixture);
+}
+
+#[test]
+fn wrong_key_with_only_unbound_consents_fails_closed() {
+    let fixture = identity_fixture();
+    let keys = InMemoryVoiceKeyBackend::default();
+    let bob = fixture_profile(&fixture, &"b".repeat(32), "Bob", "active");
+    let consent = grant(&fixture, &bob, "voice.enroll", None);
+    assert_eq!(consent.lineage_id, None);
+    assert_eq!(
+        voice::revoke_person_voice(
+            &fixture.storage,
+            &fixture.context,
+            &wrong_people_key(&fixture),
+            &keys,
+            &fixture.profile_id,
+            now(),
+        )
+        .unwrap_err(),
+        voice::VOICE_REVOKE_SUSPECTED_KEY_PROBLEM
+    );
+    assert_eq!(
+        latest_consent_row(&fixture.storage, &consent.consent_id)["voice_consents.state"],
+        "active"
+    );
+    cleanup_fixture(fixture);
+}
+
+/// Flips one ciphertext byte of a consent's latest subject envelope, so the
+/// envelope still parses but authentication fails.
+fn tamper_consent_subject(fixture: &IdentityFixture, consent_id: &str) {
+    let row = query_all(
+        &fixture.storage,
+        "voice_consents",
+        voice::CONSENT_COLUMNS,
+        vec![eq("voice_consents", "consent_id", json!(consent_id))],
+    )
+    .unwrap()
+    .into_iter()
+    .max_by_key(|row| row["voice_consents.consent_revision"].as_i64())
+    .unwrap();
+    let mut values = row
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(key, value)| {
+            (
+                key.trim_start_matches("voice_consents.").to_string(),
+                value.clone(),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>();
+    let mut envelope: meeting_intelligence_schema::IdentityEnvelope =
+        serde_json::from_str(values["subject_ref_ciphertext_json"].as_str().unwrap()).unwrap();
+    envelope.ciphertext[0] ^= 1;
+    values.insert(
+        "subject_ref_ciphertext_json".into(),
+        json!(serde_json::to_string(&envelope).unwrap()),
+    );
+    commit_rows(
+        &fixture.storage,
+        vec![upsert("voice_consents", Value::Object(values))],
+    )
+    .unwrap();
+}
+
+#[test]
+fn tampered_consent_fails_closed_even_when_another_consent_opens() {
+    let fixture = identity_fixture();
+    let keys = InMemoryVoiceKeyBackend::default();
+    // Alice's consent opens with the vault key.
+    let (_, alice_sample) = enrolled_sample(&fixture, &keys);
+    let (_, bob_consent, bob_sample) = enroll_other(&fixture, &keys, "b", "Bob");
+    // A flipped byte authenticates no better than a wrong key: fail closed.
+    tamper_consent_subject(&fixture, &bob_consent);
+    let carol = fixture_profile(&fixture, &"c".repeat(32), "Carol", "active");
+    assert_eq!(
+        voice::revoke_person_voice(
+            &fixture.storage,
+            &fixture.context,
+            &fixture.backend,
+            &keys,
+            &carol,
+            now(),
+        )
+        .unwrap_err(),
+        voice::VOICE_REVOKE_SUSPECTED_KEY_PROBLEM
+    );
+    for sample in [&alice_sample, &bob_sample] {
+        assert_eq!(
+            sample_row(&fixture.storage, sample)["voice_identity_samples.state"],
+            "active"
+        );
+    }
+    assert_eq!(keys.len(), 2);
+    cleanup_fixture(fixture);
+}
+
+#[test]
+fn fresh_key_under_the_same_ref_fails_closed() {
+    // Restore on a new machine: a fresh people key is minted under the same
+    // vault ref. Dave's new consent opens with it; every old consent fails
+    // authentication. One foreign live lineage (Bob's) must survive.
+    let fixture = identity_fixture();
+    let keys = InMemoryVoiceKeyBackend::default();
+    let (_, _, bob_sample) = enroll_other(&fixture, &keys, "b", "Bob");
+    let fresh = wrong_people_key(&fixture);
+    let dave = fixture_profile(&fixture, &"d".repeat(32), "Dave", "active");
+    let dave_consent = voice::grant_consent_inner(
+        &fixture.storage,
+        &fixture.context,
+        &fresh,
+        &VoiceConsentGrantRequest {
+            project_id: fixture.scope.project_id.clone(),
+            profile_id: dave.clone(),
+            purpose: "voice.enroll".to_string(),
+            scope_kind: "project".to_string(),
+            scope_ref: fixture.scope.project_id.clone(),
+            policy_version: "voice-consent-draft-1".to_string(),
+            expires_at: None,
+        },
+        now(),
+    )
+    .unwrap();
+    assert_eq!(
+        voice::revoke_person_voice(
+            &fixture.storage,
+            &fixture.context,
+            &fresh,
+            &keys,
+            &dave,
+            now(),
+        )
+        .unwrap_err(),
+        voice::VOICE_REVOKE_SUSPECTED_KEY_PROBLEM
+    );
+    assert_eq!(
+        sample_row(&fixture.storage, &bob_sample)["voice_identity_samples.state"],
+        "active"
+    );
+    assert_eq!(keys.len(), 1);
+    assert_eq!(
+        latest_consent_row(&fixture.storage, &dave_consent.consent_id)["voice_consents.state"],
+        "active"
+    );
     cleanup_fixture(fixture);
 }

@@ -2766,6 +2766,18 @@ fn runnable_job_types() -> Vec<&'static str> {
     kinds
 }
 
+#[cfg(test)]
+mod voice_job_kind_tests {
+    /// voice.identity.enroll is engine-only: `runnable_job_types` never lists
+    /// it and `create_job`'s parser refuses it, so the UI can never queue an
+    /// enrollment job with a recording subject.
+    #[test]
+    fn voice_enrollment_is_not_a_ui_runnable_job() {
+        assert!(!super::runnable_job_types().contains(&"voice.identity.enroll"));
+        assert!(super::job_engine::parse_job_request("voice.identity.enroll").is_err());
+    }
+}
+
 /// Asks the engine to stop a job. The outcome distinguishes "it will not
 /// run" from "it is already running and cannot be interrupted", because
 /// reporting both as success is how a cancel button comes to mean nothing.
@@ -3869,7 +3881,7 @@ fn meeting_people_profile_update(
 fn meeting_people_profile_archive(
     request: meeting_intelligence_schema::MeetingPeopleProfileArchiveRequest,
     state: State<'_, AppState>,
-) -> AppResult<()> {
+) -> AppResult<voice_identity::PersonArchiveVoiceResult> {
     let owner = state
         .meeting_owner_session
         .lock()
@@ -3904,9 +3916,28 @@ fn meeting_people_profile_archive(
     .map_err(AppError::Genesis)?;
     // Jobs are cancelled and a pending shred is reported (the revoke itself
     // is committed; the reconciler retries the shred) before archiving.
+    let result = voice_identity::PersonArchiveVoiceResult::from(&voice);
+    if result.undecryptable_consents_revoked > 0 {
+        // Counts only; never ids or subjects.
+        eprintln!(
+            "[voice] archive revoked {} consent(s) or lineage(s) with no readable consent",
+            result.undecryptable_consents_revoked
+        );
+    }
     finish_voice_lifecycle(&state, voice)?;
-    genesis_adapter::archive_meeting_people_profile(&state.genesis, session, &request)
-        .map_err(AppError::Genesis)
+    // The voice revoke above is already committed. If the archive itself
+    // fails now (for example a concurrent edit moved the ledger frontier),
+    // the person keeps an active profile with no voice data: the safe
+    // direction, since nothing biometric survives and retrying the archive
+    // finishes the job (the revoke step is then a no-op).
+    genesis_adapter::archive_meeting_people_profile(&state.genesis, session, &request).map_err(
+        |error| {
+            AppError::Genesis(format!(
+                "{error} (VOICE_ALREADY_REVOKED: the person's voice data was already revoked; retry to finish the archive)"
+            ))
+        },
+    )?;
+    Ok(result)
 }
 
 #[tauri::command]
@@ -8015,11 +8046,10 @@ pub fn run() {
                 &state.genesis,
                 &meeting_intelligence_schema::OsVoiceBiometricKeyBackend,
             ) {
-                Ok(report) if report.shredded + report.failed + report.temp_files_removed > 0 => {
-                    eprintln!(
-                        "[voice] reconciled {} custody row(s), {} still pending, {} temp file(s) removed",
-                        report.shredded, report.failed, report.temp_files_removed
-                    );
+                // The report holds counts and error codes only, never ids,
+                // keys or paths.
+                Ok(report) if report != voice_identity::ReconcileReport::default() => {
+                    eprintln!("[voice] startup reconcile: {report:?}");
                 }
                 Ok(_) => {}
                 Err(error) => eprintln!("[voice] startup reconcile failed: {error}"),

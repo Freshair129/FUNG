@@ -49,7 +49,15 @@ use zeroize::{Zeroize, Zeroizing};
 
 pub(crate) const VOICE_IDENTITY_DISABLED: &str = "VOICE_IDENTITY_DISABLED";
 pub(crate) const VOICE_KEY_DESTROY_FAILED: &str = "VOICE_KEY_DESTROY_FAILED";
+/// A consent subject could not be read for a reason other than corruption
+/// (key unavailable, keystore error). Retryable; nothing was changed.
 pub(crate) const VOICE_REVOKE_FAILED: &str = "VOICE_REVOKE_FAILED";
+/// The vault's people_metadata key is missing from the keyring. Nothing was
+/// changed; restore the original keyring entry (P3a has no override).
+pub(crate) const VOICE_KEY_UNAVAILABLE: &str = "VOICE_KEY_UNAVAILABLE";
+/// More than one lineage would be revoked without a readable consent in a
+/// single person revoke. Nothing was changed.
+pub(crate) const VOICE_REVOKE_SUSPECTED_KEY_PROBLEM: &str = "VOICE_REVOKE_SUSPECTED_KEY_PROBLEM";
 pub(crate) const VOICE_CONSENT_REQUIRED: &str = "VOICE_CONSENT_REQUIRED";
 pub(crate) const VOICE_CONSENT_SUBJECT_MISMATCH: &str = "VOICE_CONSENT_SUBJECT_MISMATCH";
 pub(crate) const VOICE_CONSENT_SCOPE_MISMATCH: &str = "VOICE_CONSENT_SCOPE_MISMATCH";
@@ -171,8 +179,9 @@ pub(crate) fn check_sample_quality(pcm: &[u8]) -> Result<SampleQuality, String> 
     }
     let mut sum_squares = 0f64;
     let mut clipped = 0u64;
-    for chunk in pcm.chunks_exact(2) {
-        let value = i16::from_le_bytes([chunk[0], chunk[1]]) as i32;
+    // `pcm.len()` is even (checked above); step over little-endian pairs.
+    for index in (0..pcm.len()).step_by(2) {
+        let value = i16::from_le_bytes([pcm[index], pcm[index + 1]]) as i32;
         sum_squares += f64::from(value) * f64::from(value);
         if value.abs() >= quality::CLIP_MAGNITUDE {
             clipped += 1;
@@ -367,16 +376,21 @@ impl VoiceDir {
     /// Removes every `<asset>.enc` whose asset id is not in `keep`.
     /// Returns `(removed, refused)`; a refused entry (reparse point or
     /// undeletable) is skipped so the rest of the sweep still runs.
-    fn sweep_orphan_files(
-        &self,
-        keep: &std::collections::BTreeSet<String>,
-    ) -> Result<(usize, usize), String> {
-        let entries = std::fs::read_dir(&self.path)
-            .map_err(|_| VOICE_ASSET_CUSTODY_UNAVAILABLE.to_string())?;
+    fn sweep_orphan_files(&self, keep: &std::collections::BTreeSet<String>) -> (usize, usize) {
+        let Ok(entries) = std::fs::read_dir(&self.path) else {
+            return (0, 1);
+        };
         let (mut removed, mut refused) = (0, 0);
-        for entry in entries.flatten() {
+        for entry in entries {
+            let Ok(entry) = entry else {
+                refused += 1;
+                continue;
+            };
             let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
+            let Some(name) = name.to_str() else {
+                refused += 1;
+                continue;
+            };
             let Some(asset_id) = name.strip_suffix(".enc") else {
                 continue;
             };
@@ -387,18 +401,27 @@ impl VoiceDir {
                 }
             }
         }
-        Ok((removed, refused))
+        (removed, refused)
     }
 
     /// Removes every `*.tmp` left by an interrupted write. Returns
-    /// `(removed, refused)` and keeps going past a refused entry.
-    fn sweep_temp_files(&self) -> Result<(usize, usize), String> {
-        let entries = std::fs::read_dir(&self.path)
-            .map_err(|_| VOICE_ASSET_CUSTODY_UNAVAILABLE.to_string())?;
+    /// `(removed, refused)` and keeps going past a refused entry; an
+    /// unreadable directory or entry counts as refused.
+    fn sweep_temp_files(&self) -> (usize, usize) {
+        let Ok(entries) = std::fs::read_dir(&self.path) else {
+            return (0, 1);
+        };
         let (mut removed, mut refused) = (0, 0);
-        for entry in entries.flatten() {
+        for entry in entries {
+            let Ok(entry) = entry else {
+                refused += 1;
+                continue;
+            };
             let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
+            let Some(name) = name.to_str() else {
+                refused += 1;
+                continue;
+            };
             if name.ends_with(".tmp") {
                 match self.remove_plain_file(name) {
                     Ok(()) => removed += 1,
@@ -406,7 +429,7 @@ impl VoiceDir {
                 }
             }
         }
-        Ok((removed, refused))
+        (removed, refused)
     }
 
     fn remove_plain_file(&self, name: &str) -> Result<(), String> {
@@ -744,6 +767,11 @@ fn require_opaque_id(value: &str) -> Result<(), String> {
 /// frontier, so an unrelated commit between read and write loses the race.
 /// Revoke, delete, cancel and suspend therefore redo read + commit up to this
 /// many times before reporting `VOICE_IDENTITY_CONFLICT`.
+///
+/// The Tauri commands run these while holding the `meeting_owner_session`
+/// mutex, so the backoff blocks other owner-session commands too. The bound
+/// is 50 + 100 + 200 + 400 = 750 ms of sleep per voice operation, plus the
+/// five read/commit passes themselves.
 const MAX_COMMIT_ATTEMPTS: usize = 5;
 
 fn retry_on_conflict<T>(mut operation: impl FnMut() -> Result<T, String>) -> Result<T, String> {
@@ -878,6 +906,47 @@ fn open_consent_subject(
         .and_then(Value::as_str)
         .map(str::to_owned)
         .ok_or_else(|| VOICE_CONSENT_INVALID.to_string())
+}
+
+enum SubjectRead {
+    Readable(String),
+    /// The stored envelope or its payload cannot be parsed: corrupt on its
+    /// own, whatever the key.
+    Malformed,
+    /// The envelope parsed but did not authenticate (AEAD or AAD check).
+    /// Every key a vault ever has shares one key ref, so this cannot be told
+    /// apart from a wrong key and is never treated as corruption.
+    AuthFailed,
+}
+
+/// Opens a consent subject and classifies a failure. A missing people key is
+/// `VOICE_KEY_UNAVAILABLE`; any other key or keystore error is
+/// `VOICE_REVOKE_FAILED`. Neither is ever treated as corruption.
+fn read_consent_subject(
+    trusted: &TrustedIdentityContext,
+    backend: &dyn IdentityKeyBackend,
+    consent: &serde_json::Map<String, Value>,
+) -> Result<SubjectRead, String> {
+    const MALFORMED: [&str; 5] = [
+        "VOICE_METADATA_MALFORMED",
+        "identity key must use the people_metadata namespace",
+        "identity key reference must be opaque",
+        "identity envelope is malformed",
+        VOICE_CONSENT_INVALID,
+    ];
+    const AUTH_FAILED: [&str; 2] = [
+        "identity AAD context mismatch",
+        "identity authentication failed",
+    ];
+    match open_consent_subject(trusted, backend, consent) {
+        Ok(subject) => Ok(SubjectRead::Readable(subject)),
+        Err(error) if MALFORMED.contains(&error.as_str()) => Ok(SubjectRead::Malformed),
+        Err(error) if AUTH_FAILED.contains(&error.as_str()) => Ok(SubjectRead::AuthFailed),
+        Err(error) if error == "identity key is unavailable" => {
+            Err(VOICE_KEY_UNAVAILABLE.to_string())
+        }
+        Err(_) => Err(VOICE_REVOKE_FAILED.to_string()),
+    }
 }
 
 fn seal_actor(
@@ -1736,6 +1805,11 @@ pub(crate) struct VoiceLifecycleOutcome {
     pub(crate) links_revoked: usize,
     pub(crate) links_evidence_cleared: usize,
     pub(crate) shred_failed: usize,
+    /// Live consents whose sealed subject could not be opened during a
+    /// person revoke; their lineage (or the consent) was revoked anyway.
+    pub(crate) undecryptable_consents_revoked: usize,
+    /// Stale sessions that could not be closed this pass (counted, skipped).
+    pub(crate) sessions_failed: usize,
     #[serde(skip)]
     pub(crate) enrollment_ids: Vec<String>,
 }
@@ -1930,18 +2004,27 @@ pub(crate) fn expire_stale_sessions(
         let expired = field(&session, "expires_at")
             .and_then(parse_time)
             .is_none_or(|expires_at| expires_at <= now);
-        let consent_active = latest_consent(
+        // One session that cannot be read or closed is counted and skipped;
+        // it must not keep every other stale session alive.
+        let consent_active = match latest_consent(
             storage,
             &session_vault,
             field(&session, "consent_id").unwrap_or_default(),
-        )?
-        .is_some_and(|consent| effective_consent_state(&consent, now) == "active");
+        ) {
+            Ok(consent) => {
+                consent.is_some_and(|consent| effective_consent_state(&consent, now) == "active")
+            }
+            Err(_) => {
+                total.sessions_failed += 1;
+                continue;
+            }
+        };
         if !expired && consent_active {
             continue;
         }
         let final_state = if expired { "expired" } else { "cancelled" };
         let enrollment_id = field(&session, "id").unwrap_or_default().to_string();
-        let outcome = retry_on_conflict(|| {
+        let Ok(outcome) = retry_on_conflict(|| {
             close_enrollment_once(
                 storage,
                 &session_vault,
@@ -1950,7 +2033,10 @@ pub(crate) fn expire_stale_sessions(
                 final_state,
                 now,
             )
-        })?;
+        }) else {
+            total.sessions_failed += 1;
+            continue;
+        };
         total.enrollments_cancelled += outcome.enrollments_cancelled;
         total.samples_destroyed += outcome.samples_destroyed;
         total.shred_failed += outcome.shred_failed;
@@ -2042,6 +2128,8 @@ pub(crate) struct ReconcileReport {
     pub(crate) refused_entries: usize,
     /// Why closing stale sessions failed, if it did; shredding still ran.
     pub(crate) expire_error: Option<String>,
+    /// Stale sessions that could not be closed this pass.
+    pub(crate) sessions_failed: usize,
 }
 
 /// Voice key refs a ledger still needs: custody rows in `pending` or
@@ -2096,9 +2184,23 @@ pub(crate) fn reconcile_with_protected(
     }
     let now = Utc::now();
     match expire_stale_sessions(storage, voice_keys, None, now) {
-        Ok(expired) => report.sessions_expired = expired.enrollments_cancelled,
+        Ok(expired) => {
+            report.sessions_expired = expired.enrollments_cancelled;
+            report.sessions_failed = expired.sessions_failed;
+        }
         // A stuck session must not stop the shredding below.
-        Err(error) => report.expire_error = Some(error),
+        // Only a stable error code is kept; raw storage text is never logged.
+        Err(error) => {
+            let is_code = !error.is_empty()
+                && error
+                    .bytes()
+                    .all(|byte| byte.is_ascii_uppercase() || byte == b'_');
+            report.expire_error = Some(if is_code {
+                error
+            } else {
+                "VOICE_SESSION_EXPIRY_FAILED".to_string()
+            });
+        }
     }
     let data_root = canonical_data_root(storage)?;
     for purpose in VOICE_ASSET_PURPOSES {
@@ -2141,7 +2243,7 @@ pub(crate) fn reconcile_with_protected(
         .then(|| open_voice_dir(&data_root).ok())
         .flatten()
     {
-        let (removed, refused) = directory.sweep_temp_files().unwrap_or_default();
+        let (removed, refused) = directory.sweep_temp_files();
         report.temp_files_removed = removed;
         report.refused_entries += refused;
         // Every write creates its pending custody row before its file, so a
@@ -2160,7 +2262,7 @@ pub(crate) fn reconcile_with_protected(
                 }
             }
         }
-        let (removed, refused) = directory.sweep_orphan_files(&keep).unwrap_or_default();
+        let (removed, refused) = directory.sweep_orphan_files(&keep);
         report.orphan_files_removed = removed;
         report.refused_entries += refused;
     }
@@ -2831,30 +2933,83 @@ pub(crate) fn revoke_person_voice(
     if !voice_tables_present(storage) {
         return Ok(total);
     }
+    // Read every consent first and change nothing until the whole picture is
+    // known. A key problem (missing key, keystore error, or any failed
+    // authentication) fails closed; only a structurally malformed envelope
+    // or payload counts as corruption.
+    let mut readable_subjects =
+        std::collections::BTreeMap::<String, std::collections::BTreeSet<String>>::new();
+    let mut corrupt_lineages = std::collections::BTreeSet::<String>::new();
+    let mut corrupt_singles = Vec::new();
     let mut lineages = std::collections::BTreeSet::new();
     let mut single = Vec::new();
     for consent in latest_consents(storage, &trusted.vault_id)? {
-        // Fail closed: a consent whose subject cannot be opened might be this
-        // person's, so the archive must not go ahead while it is unknown.
-        let subject = open_consent_subject(trusted, backend, &consent)
-            .map_err(|_| VOICE_REVOKE_FAILED.to_string())?;
-        if subject != profile_id {
-            continue;
-        }
-        match field(&consent, "subject_profile_lineage_id") {
-            Some(lineage) => {
-                lineages.insert(lineage.to_string());
+        let lineage = field(&consent, "subject_profile_lineage_id").map(str::to_owned);
+        let consent_id = field(&consent, "consent_id")
+            .unwrap_or_default()
+            .to_string();
+        let active = field(&consent, "state") == Some("active");
+        let corrupt = match read_consent_subject(trusted, backend, &consent)? {
+            SubjectRead::Readable(subject) => {
+                match lineage {
+                    Some(lineage) => {
+                        readable_subjects
+                            .entry(lineage)
+                            .or_default()
+                            .insert(subject);
+                    }
+                    None if subject == profile_id && active => single.push(consent_id),
+                    None => {}
+                }
+                continue;
             }
-            None if field(&consent, "state") == Some("active") => {
-                single.push(
-                    field(&consent, "consent_id")
-                        .unwrap_or_default()
-                        .to_string(),
-                );
+            SubjectRead::Malformed => true,
+            // A wrong key (e.g. a fresh key minted under the same vault ref
+            // after a restore on a new machine) and a tampered row look the
+            // same. Never guess: fail closed before any write.
+            SubjectRead::AuthFailed => {
+                return Err(VOICE_REVOKE_SUSPECTED_KEY_PROBLEM.to_string());
             }
-            None => {}
+        };
+        if corrupt {
+            match lineage {
+                // Attributed below, through the lineage's other consents.
+                Some(lineage) => {
+                    corrupt_lineages.insert(lineage);
+                }
+                // An unbound damaged consent can only ever be revoked.
+                None if active => corrupt_singles.push(consent_id),
+                None => {}
+            }
         }
     }
+    for (lineage, subjects) in &readable_subjects {
+        if subjects.contains(profile_id) {
+            lineages.insert(lineage.clone());
+        }
+    }
+    // A damaged consent never condemns a lineage that another consent still
+    // attributes. Only a lineage with no readable consent at all, which still
+    // holds live data, is revoked: that data can never pass the consent gate
+    // again, so keeping it would hold biometric data with no readable consent.
+    let mut over_revoke = Vec::new();
+    for lineage in corrupt_lineages {
+        if readable_subjects.contains_key(&lineage) || lineages.contains(&lineage) {
+            continue;
+        }
+        if lineage_holds_live_data(storage, &trusted.vault_id, &lineage)? {
+            over_revoke.push(lineage);
+        }
+    }
+    // Safety valve: more than one over-revoke target of any kind (lineage or
+    // unbound consent) in one call points to a systemic key or storage
+    // problem, not isolated corruption. Nothing has been written yet.
+    if over_revoke.len() + corrupt_singles.len() > 1 {
+        return Err(VOICE_REVOKE_SUSPECTED_KEY_PROBLEM.to_string());
+    }
+    let undecryptable = over_revoke.len() + corrupt_singles.len();
+    lineages.extend(over_revoke);
+    single.extend(corrupt_singles);
     let requests = lineages
         .into_iter()
         .map(|lineage| VoiceRevokeRequest {
@@ -2876,7 +3031,76 @@ pub(crate) fn revoke_person_voice(
         total.shred_failed += outcome.shred_failed;
         total.enrollment_ids.extend(outcome.enrollment_ids);
     }
+    total.undecryptable_consents_revoked = undecryptable;
     Ok(total)
+}
+
+/// What the People archive command returns, so the UI can say when voice
+/// data was revoked without a readable consent.
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PersonArchiveVoiceResult {
+    pub(crate) voice_consents_revoked: usize,
+    pub(crate) voice_samples_destroyed: usize,
+    pub(crate) undecryptable_consents_revoked: usize,
+}
+
+impl From<&VoiceLifecycleOutcome> for PersonArchiveVoiceResult {
+    fn from(outcome: &VoiceLifecycleOutcome) -> Self {
+        Self {
+            voice_consents_revoked: outcome.consents_revoked,
+            voice_samples_destroyed: outcome.samples_destroyed,
+            undecryptable_consents_revoked: outcome.undecryptable_consents_revoked,
+        }
+    }
+}
+
+/// Whether a lineage still holds anything a revoke would act on: an open
+/// session, a pending or confirmed voice_match link with its evidence, a
+/// sample or profile revision not yet destroyed, or a custody row of those
+/// not yet destroyed.
+fn lineage_holds_live_data(
+    storage: &Storage,
+    vault_id: &str,
+    lineage_id: &str,
+) -> Result<bool, String> {
+    if lineage_rows(
+        storage,
+        vault_id,
+        "voice_enrollment_sessions",
+        SESSION_COLUMNS,
+        lineage_id,
+    )?
+    .iter()
+    .any(|session| OPEN_SESSION_STATES.contains(&field(session, "state").unwrap_or_default()))
+    {
+        return Ok(true);
+    }
+    // Voice-derived links still carrying this lineage's evidence.
+    if lineage_links(storage, vault_id, lineage_id)?
+        .iter()
+        .any(|link| matches!(field(link, "status"), Some("pending_review" | "confirmed")))
+    {
+        return Ok(true);
+    }
+    for (table, columns, purpose) in [
+        ("voice_identity_samples", SAMPLE_COLUMNS, SAMPLE_PURPOSE),
+        ("voice_identity_profiles", PROFILE_COLUMNS, TEMPLATE_PURPOSE),
+    ] {
+        for row in lineage_rows(storage, vault_id, table, columns, lineage_id)? {
+            if !matches!(field(&row, "state"), Some("destroyed" | "revoked")) {
+                return Ok(true);
+            }
+            let entity = field(&row, "id").unwrap_or_default();
+            if custody_for_entity(storage, purpose, entity)?
+                .iter()
+                .any(|custody| field(custody, "state") != Some("destroyed"))
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 // ---------------------------------------------------------------------------

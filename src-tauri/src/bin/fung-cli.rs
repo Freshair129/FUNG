@@ -1,3 +1,4 @@
+use fung_lib::cli_client;
 use genesis_block_native::{OpenOptions, Storage};
 use std::{env, path::PathBuf, process};
 
@@ -32,13 +33,25 @@ fn main() {
             }
         }
         "help" | "--help" | "-h" => {
-            println!("FUNG CLI");
-            println!("Usage:");
-            println!("  fung-cli health [genesis-path]");
+            println!("{}", cli_client::USAGE);
+        }
+        "project" | "transcript" | "job" | "summary" => {
+            // Read-only commands go through the loopback local API, never the
+            // ledger directly; the connect URL comes from the environment.
+            let rest: Vec<String> = env::args().skip(1).collect();
+            let connect_url = env::var(cli_client::CONNECT_URL_ENV).ok();
+            let code = cli_client::run(
+                &rest,
+                connect_url.as_deref(),
+                &mut std::io::stdout(),
+                &mut std::io::stderr(),
+            );
+            process::exit(code);
         }
         other => {
             eprintln!("unknown command: {other}");
-            process::exit(2);
+            eprintln!("{}", cli_client::USAGE);
+            process::exit(cli_client::EXIT_USAGE);
         }
     }
 }

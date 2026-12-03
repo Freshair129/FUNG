@@ -194,7 +194,7 @@ impl JobKind {
     }
 
     /// Thai label for job-event messages, matching the rest of the UI.
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             JobKind::SummaryGenerate => "สรุปการประชุม",
             JobKind::TranscriptRetry => "ถอดเสียงส่วนที่ขาด",
@@ -860,8 +860,15 @@ impl JobEngine {
     }
 
     /// Stops new work and waits for the current handler to finish before its
-    /// Genesis storage can be checkpointed by application shutdown.
-    pub(crate) fn shutdown_and_wait(&self) {
+    /// Genesis storage can be checkpointed by application shutdown. `None`
+    /// waits for as long as the handler runs; `Some(limit)` gives up after
+    /// `limit`.
+    ///
+    /// Returns `true` when the worker has exited (or never started), and
+    /// `false` when it was still inside a handler at the deadline. A handler
+    /// has no cancellation point, so a `false` worker keeps running until the
+    /// process exits; the caller must treat its storage as still in use.
+    pub(crate) fn shutdown_and_wait_within(&self, limit: Option<Duration>) -> bool {
         self.shutdown();
         let worker = self
             .inner
@@ -869,11 +876,81 @@ impl JobEngine {
             .lock()
             .expect("job worker handle mutex poisoned")
             .take();
-        if let Some(worker) = worker {
-            if worker.join().is_err() {
-                eprintln!("job engine worker panicked during shutdown");
+        let Some(worker) = worker else {
+            return true;
+        };
+        let outcome = match limit {
+            Some(limit) => join_within(worker, limit),
+            None => {
+                if worker.join().is_ok() {
+                    JoinOutcome::Joined
+                } else {
+                    JoinOutcome::Panicked
+                }
             }
+        };
+        match outcome {
+            JoinOutcome::Joined => true,
+            JoinOutcome::Panicked => {
+                eprintln!("job engine worker panicked during shutdown");
+                true
+            }
+            JoinOutcome::TimedOut => false,
         }
+    }
+
+    /// Stops the worker from taking new work and reports the job it is
+    /// running, if any. Both happen under one lock, so no job can start
+    /// between the check and the stop: a `None` here means the worker is idle
+    /// and will exit without running anything else. Queued work stays queued
+    /// in the ledger, exactly as with [`JobEngine::shutdown`].
+    ///
+    /// A worker thread that has already exited runs nothing, whatever its
+    /// last state says, so it never holds a close open.
+    pub(crate) fn stop_accepting_work(&self) -> Option<String> {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.shutdown = true;
+        let running = state.running.clone();
+        drop(state);
+        self.inner.wake.notify_all();
+        if self.worker_finished() {
+            return None;
+        }
+        running
+    }
+
+    /// The id of the job inside a handler right now.
+    #[cfg(test)]
+    pub(crate) fn running_job_id(&self) -> Option<String> {
+        self.inner
+            .state
+            .lock()
+            .expect("job engine state poisoned")
+            .running
+            .clone()
+    }
+
+    /// Thai label of a job's kind, for user-facing messages. Falls back to a
+    /// generic label when the row cannot be read.
+    pub(crate) fn job_label(&self, job_id: &str) -> &'static str {
+        match self.load(job_id) {
+            Ok(Some(job)) => job.kind.label(),
+            _ => "งานเบื้องหลัง",
+        }
+    }
+
+    /// Whether the worker thread has exited (or was never started).
+    pub(crate) fn worker_finished(&self) -> bool {
+        self.inner
+            .worker
+            .lock()
+            .expect("job worker handle mutex poisoned")
+            .as_ref()
+            .is_none_or(JoinHandle::is_finished)
     }
 
     fn find_pending(
@@ -1030,6 +1107,41 @@ fn job_row_from(row: &serde_json::Value) -> Option<JobRow> {
     })
 }
 
+/// How a bounded join ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JoinOutcome {
+    Joined,
+    Panicked,
+    /// The thread was still running at the deadline. Its handle is dropped,
+    /// which detaches it; it ends with the process.
+    TimedOut,
+}
+
+/// How often a bounded join checks the thread.
+const JOIN_POLL: Duration = Duration::from_millis(25);
+
+/// Joins `handle` if it finishes within `limit`.
+///
+/// `JoinHandle` has no timed join, so this polls `is_finished` and joins only
+/// once the join cannot block.
+pub(crate) fn join_within(handle: JoinHandle<()>, limit: Duration) -> JoinOutcome {
+    let deadline = Instant::now() + limit;
+    loop {
+        if handle.is_finished() {
+            return if handle.join().is_ok() {
+                JoinOutcome::Joined
+            } else {
+                JoinOutcome::Panicked
+            };
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return JoinOutcome::TimedOut;
+        }
+        std::thread::sleep(JOIN_POLL.min(deadline - now));
+    }
+}
+
 fn worker_loop(engine: JobEngine, app: tauri::AppHandle) {
     loop {
         let job_id = {
@@ -1055,19 +1167,41 @@ fn worker_loop(engine: JobEngine, app: tauri::AppHandle) {
             }
         };
 
-        run_one(&engine, &app, &job_id);
+        let finished = RunningJobGuard {
+            engine: &engine,
+            job_id,
+        };
+        run_one(&engine, &app, &finished.job_id);
+        drop(finished);
+    }
+}
 
-        let mut state = engine
+/// Clears the worker's "running" mark when a job ends, including when its
+/// handler panics. Without this a panic would leave a stale running id, and
+/// every later close request would wait for a job that no longer exists.
+struct RunningJobGuard<'a> {
+    engine: &'a JobEngine,
+    job_id: String,
+}
+
+impl Drop for RunningJobGuard<'_> {
+    fn drop(&mut self) {
+        // A panic may have poisoned the lock; the state itself is still the
+        // best record of what is queued, so recover it rather than abort.
+        let mut state = self
+            .engine
             .inner
             .state
             .lock()
-            .expect("job engine state poisoned");
-        state.running = None;
-        state.cancelling.remove(&job_id);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.running.as_deref() == Some(self.job_id.as_str()) {
+            state.running = None;
+        }
+        state.cancelling.remove(&self.job_id);
         // A job that is not rescheduled has reached a terminal state (or was
         // dropped); its naming request ends with it.
-        if !state.schedule.contains(&job_id) {
-            state.confirmed_names.remove(&job_id);
+        if !state.schedule.contains(&self.job_id) {
+            state.confirmed_names.remove(&self.job_id);
         }
     }
 }
@@ -2056,5 +2190,172 @@ mod tests {
         assert_eq!(job.attempt_no, 2);
         assert_eq!(job.recording_id.as_deref(), Some("rec-1"));
         assert_eq!(job.created_at, "2026-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn a_bounded_join_returns_promptly_for_a_finished_thread() {
+        let handle = std::thread::spawn(|| {});
+        let started = Instant::now();
+        assert_eq!(
+            join_within(handle, Duration::from_secs(5)),
+            JoinOutcome::Joined
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_bounded_join_gives_up_on_a_busy_thread_at_the_deadline() {
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let handle = std::thread::spawn(move || {
+            let _ = wait.recv();
+        });
+        let started = Instant::now();
+        assert_eq!(
+            join_within(handle, Duration::from_millis(80)),
+            JoinOutcome::TimedOut
+        );
+        let waited = started.elapsed();
+        assert!(
+            waited >= Duration::from_millis(80),
+            "returned early: {waited:?}"
+        );
+        assert!(
+            waited < Duration::from_secs(5),
+            "overran the bound: {waited:?}"
+        );
+        let _ = release.send(());
+    }
+
+    #[test]
+    fn a_bounded_join_reports_a_panicked_thread() {
+        let handle = std::thread::spawn(|| panic!("handler panicked"));
+        assert_eq!(
+            join_within(handle, Duration::from_secs(5)),
+            JoinOutcome::Panicked
+        );
+    }
+
+    fn engine_without_worker() -> (std::path::PathBuf, JobEngine) {
+        let path = std::env::temp_dir().join(format!("fung-job-exit-{}", Uuid::new_v4()));
+        let storage = Arc::new(
+            genesis_block_native::Storage::open(genesis_block_native::OpenOptions {
+                path: path.display().to_string(),
+                page_cache_mb: Some(16),
+                read_only: Some(false),
+                vector_dim: Some(4),
+                retention: None,
+            })
+            .unwrap(),
+        );
+        genesis_adapter::install(&storage).unwrap();
+        (path, JobEngine::new(storage))
+    }
+
+    #[test]
+    fn stopping_work_reports_the_running_job_and_blocks_new_work() {
+        let (path, engine) = engine_without_worker();
+        assert_eq!(
+            engine.stop_accepting_work(),
+            None,
+            "an idle engine has nothing to wait for"
+        );
+        assert!(engine.inner.state.lock().unwrap().shutdown);
+
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        *engine.inner.worker.lock().unwrap() = Some(std::thread::spawn(move || {
+            let _ = wait.recv();
+        }));
+        engine.inner.state.lock().unwrap().running = Some("job-1".into());
+        assert_eq!(engine.running_job_id().as_deref(), Some("job-1"));
+        assert_eq!(engine.stop_accepting_work().as_deref(), Some("job-1"));
+        assert_eq!(
+            engine.job_label("job-1"),
+            "งานเบื้องหลัง",
+            "an unreadable row keeps a label"
+        );
+        let _ = release.send(());
+        drop(engine);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    /// The close waiter closes again once the worker exits. That second
+    /// close must not be held, even if the handler panicked mid-job.
+    #[test]
+    fn a_close_after_the_worker_finished_is_not_held_even_after_a_panic() {
+        let (path, engine) = engine_without_worker();
+        let worker_engine = engine.clone();
+        *engine.inner.worker.lock().unwrap() = Some(std::thread::spawn(move || {
+            worker_engine.inner.state.lock().unwrap().running = Some("job-1".into());
+            let _guard = RunningJobGuard {
+                engine: &worker_engine,
+                job_id: "job-1".into(),
+            };
+            panic!("handler panicked");
+        }));
+        while !engine.worker_finished() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            engine.running_job_id(),
+            None,
+            "the guard clears the mark on panic"
+        );
+        assert_eq!(engine.stop_accepting_work(), None);
+
+        // Even a stale mark (no guard ran) cannot hold a close once the
+        // worker thread is gone.
+        engine.inner.state.lock().unwrap().running = Some("stale".into());
+        assert_eq!(
+            crate::main_close_decision(false, engine.stop_accepting_work().is_some()),
+            crate::MainCloseDecision::Close
+        );
+        drop(engine);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn the_running_guard_clears_the_mark_when_a_job_returns() {
+        let (path, engine) = engine_without_worker();
+        {
+            let mut state = engine.inner.state.lock().unwrap();
+            state.running = Some("job-1".into());
+            state.cancelling.insert("job-1".into());
+        }
+        drop(RunningJobGuard {
+            engine: &engine,
+            job_id: "job-1".into(),
+        });
+        {
+            let state = engine.inner.state.lock().unwrap();
+            assert_eq!(state.running, None);
+            assert!(!state.cancelling.contains("job-1"));
+        }
+        drop(engine);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn a_bounded_shutdown_returns_false_while_the_worker_is_busy() {
+        let (path, engine) = engine_without_worker();
+        assert!(
+            engine.worker_finished(),
+            "no worker means nothing to wait for"
+        );
+        assert!(engine.shutdown_and_wait_within(Some(Duration::from_millis(10))));
+
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        *engine.inner.worker.lock().unwrap() = Some(std::thread::spawn(move || {
+            let _ = wait.recv();
+        }));
+        assert!(!engine.worker_finished());
+        let started = Instant::now();
+        assert!(!engine.shutdown_and_wait_within(Some(Duration::from_millis(80))));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let _ = release.send(());
+
+        *engine.inner.worker.lock().unwrap() = Some(std::thread::spawn(|| {}));
+        assert!(engine.shutdown_and_wait_within(Some(Duration::from_secs(5))));
+        drop(engine);
+        let _ = std::fs::remove_dir_all(path);
     }
 }

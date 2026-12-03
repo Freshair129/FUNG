@@ -1009,6 +1009,186 @@ fn desktop_window_hide_to_tray(app: tauri::AppHandle) -> Result<(), String> {
 
 struct DesktopTrayAvailability(std::sync::atomic::AtomicBool);
 
+/// Event the main window receives when a close waits for a running job.
+const APP_CLOSE_PENDING_EVENT: &str = "app-close-pending";
+
+/// How long "close now" waits for the job worker before exiting without it.
+const FORCED_EXIT_JOB_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How often the close waiter checks whether the running job has finished.
+const CLOSE_WAITER_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// What a close request on the main window should do (#129).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MainCloseDecision {
+    /// Close as before: nothing is running, or the user chose "close now".
+    Close,
+    /// Keep the window, tell the user what is finishing, and close by itself
+    /// once the running job ends.
+    WaitForRunningJob,
+}
+
+fn main_close_decision(force_exit: bool, job_running: bool) -> MainCloseDecision {
+    if force_exit || !job_running {
+        MainCloseDecision::Close
+    } else {
+        MainCloseDecision::WaitForRunningJob
+    }
+}
+
+/// How long shutdown may wait for the job worker. `None` waits for the job
+/// to finish, which is what an ordinary close does once it reaches shutdown.
+fn exit_job_wait(force_exit: bool) -> Option<std::time::Duration> {
+    force_exit.then_some(FORCED_EXIT_JOB_WAIT)
+}
+
+fn forced_exit_job_wait(app: &tauri::AppHandle) -> Option<std::time::Duration> {
+    exit_job_wait(
+        app.try_state::<DesktopExitState>()
+            .is_some_and(|exit| exit.force_exit.load(Ordering::Acquire)),
+    )
+}
+
+#[derive(Default)]
+struct DesktopExitState {
+    /// The user chose "close now": skip the wait and bound the worker join.
+    force_exit: AtomicBool,
+    /// One waiter thread per process closes the window when the job ends.
+    waiter_started: AtomicBool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppClosePending {
+    job_label: String,
+}
+
+/// Handles a close request on the main window. A running job holds the
+/// close: shutdown would otherwise join the worker with the window already
+/// gone, leaving an invisible process alive for as long as the job runs.
+fn handle_main_close_requested(app: &tauri::AppHandle, api: &tauri::CloseRequestApi) {
+    use tauri::Emitter;
+    let (Some(state), Some(exit)) = (
+        app.try_state::<AppState>(),
+        app.try_state::<DesktopExitState>(),
+    ) else {
+        return;
+    };
+    let force_exit = exit.force_exit.load(Ordering::Acquire);
+    // Stopping new work and reading the running job happen under one lock:
+    // an idle worker cannot pick up a queued job after this check, so an
+    // ordinary close never ends up joining a job that started late. Queued
+    // work stays queued in the ledger and is adopted on the next launch.
+    let running = if force_exit {
+        None
+    } else {
+        state.jobs.stop_accepting_work()
+    };
+    if main_close_decision(force_exit, running.is_some()) == MainCloseDecision::Close {
+        return;
+    }
+    api.prevent_close();
+    let job_label = running
+        .as_deref()
+        .map(|job_id| state.jobs.job_label(job_id))
+        .unwrap_or("งานเบื้องหลัง")
+        .to_string();
+    let _ = app.emit(APP_CLOSE_PENDING_EVENT, AppClosePending { job_label });
+    if exit.waiter_started.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let app = app.clone();
+    let engine = state.jobs.clone();
+    std::thread::Builder::new()
+        .name("fung-close-waiter".into())
+        .spawn(move || {
+            while !engine.worker_finished() {
+                std::thread::sleep(CLOSE_WAITER_POLL);
+            }
+            // "Close now" already took the window down its own way.
+            if app
+                .try_state::<DesktopExitState>()
+                .is_some_and(|exit| exit.force_exit.load(Ordering::Acquire))
+            {
+                return;
+            }
+            // Closing again now finds no running job, so it takes the
+            // ordinary path: Destroyed, then `shutdown_native_state`.
+            match app.get_webview_window("main") {
+                Some(window) => {
+                    if let Err(error) = window.close() {
+                        eprintln!("[exit] could not close after the job finished: {error}");
+                        app.exit(0);
+                    }
+                }
+                None => app.exit(0),
+            }
+        })
+        .map(|_| ())
+        .unwrap_or_else(|error| eprintln!("[exit] could not start the close waiter: {error}"));
+}
+
+/// "ปิดทันที": closes without waiting for the running job. Shutdown then
+/// gives the worker [`FORCED_EXIT_JOB_WAIT`] at most.
+///
+/// The job is deliberately not cancelled. Handlers have no cancellation
+/// point, so a cancel would not shorten the exit; it would only turn a job
+/// that fails inside the bounded wait into `cancelled`, which is never
+/// retried. Left alone, an interrupted job is handled by
+/// `JobEngine::adopt_pending` on the next launch.
+#[tauri::command]
+fn desktop_close_now(app: tauri::AppHandle) -> Result<(), String> {
+    let exit = app.try_state::<DesktopExitState>();
+    if let Some(exit) = exit.as_ref() {
+        exit.force_exit.store(true, Ordering::Release);
+    }
+    match app.get_webview_window("main") {
+        Some(window) => window.close().map_err(|error| {
+            // The close did not happen: go back to waiting, so the close
+            // waiter still closes FUNG when the job ends.
+            if let Some(exit) = exit.as_ref() {
+                exit.force_exit.store(false, Ordering::Release);
+            }
+            format!("Could not close FUNG: {error}")
+        }),
+        None => {
+            app.exit(0);
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod close_decision_tests {
+    use super::*;
+
+    #[test]
+    fn an_idle_engine_closes_exactly_as_before() {
+        assert_eq!(main_close_decision(false, false), MainCloseDecision::Close);
+        assert_eq!(
+            exit_job_wait(false),
+            None,
+            "an ordinary close joins without a bound"
+        );
+    }
+
+    #[test]
+    fn a_running_job_holds_the_close() {
+        assert_eq!(
+            main_close_decision(false, true),
+            MainCloseDecision::WaitForRunningJob
+        );
+    }
+
+    #[test]
+    fn close_now_never_waits_and_bounds_the_worker_join() {
+        assert_eq!(main_close_decision(true, true), MainCloseDecision::Close);
+        assert_eq!(main_close_decision(true, false), MainCloseDecision::Close);
+        assert_eq!(exit_job_wait(true), Some(FORCED_EXIT_JOB_WAIT));
+        assert_eq!(FORCED_EXIT_JOB_WAIT, std::time::Duration::from_secs(10));
+    }
+}
+
 /// Opens this project's Google authorize URL for the mobile login flow. The
 /// webview supplies only the PKCE code challenge; every other part of the
 /// URL is fixed natively.
@@ -7754,7 +7934,7 @@ fn checkpoint_genesis_once(
         .map_err(|error| error.to_string())
 }
 
-fn shutdown_native_state(state: &AppState) {
+fn shutdown_native_state(state: &AppState, job_wait: Option<std::time::Duration>) {
     // Both ExitRequested and main-window Destroyed may arrive for one close.
     // Quiesce writers and checkpoint Genesis only once.
     if state.shutdown_started.swap(true, Ordering::AcqRel) {
@@ -7774,9 +7954,28 @@ fn shutdown_native_state(state: &AppState) {
         .lock()
         .expect("review registry mutex poisoned")
         .clear();
-    state.jobs.shutdown_and_wait();
+    // An ordinary close waits for the job (it only reaches here once no job
+    // is running, see `handle_main_close_requested`). "Close now" bounds the
+    // wait instead.
+    let jobs_quiescent = state.jobs.shutdown_and_wait_within(job_wait);
     if !routed_quiescent {
         eprintln!("[storage] orderly checkpoint deferred: routed capture termination unproven");
+        return;
+    }
+    if !jobs_quiescent {
+        // The worker is still inside a handler that has no cancellation
+        // point. Skipping the checkpoint is safe for the same reason as the
+        // routed branch above: every commit is already durable in the Genesis
+        // journal, and the next open replays it, so the checkpoint only folds
+        // that journal early. Taking it now would instead contend for the
+        // commit lock with a live writer and snapshot a half-finished job.
+        // The job row stays `running`; on the next launch recovery leaves
+        // engine jobs alone and `JobEngine::adopt_pending` re-queues it as a
+        // new attempt, or marks it failed when no attempts are left.
+        eprintln!(
+            "[storage] orderly checkpoint deferred: job worker still busy after {:?}",
+            job_wait.unwrap_or_default()
+        );
         return;
     }
     match checkpoint_genesis_once(&state.genesis, &state.genesis_checkpoint_started) {
@@ -7822,6 +8021,7 @@ pub fn run() {
             app.manage(DesktopTrayAvailability(std::sync::atomic::AtomicBool::new(
                 false,
             )));
+            app.manage(DesktopExitState::default());
 
             #[cfg(desktop)]
             if let Some(icon) = app.default_window_icon().cloned() {
@@ -7893,6 +8093,7 @@ pub fn run() {
             app_health,
             desktop_window_set_glass,
             desktop_window_hide_to_tray,
+            desktop_close_now,
             create_project,
             list_projects,
             list_meeting_action_items,
@@ -8124,16 +8325,21 @@ pub fn run() {
                     eprintln!("{error_code}");
                 }
                 if let Some(state) = app.try_state::<AppState>() {
-                    shutdown_native_state(&state);
+                    shutdown_native_state(&state, forced_exit_job_wait(app));
                 }
             }
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::CloseRequested { api, .. },
+                ..
+            } if label == "main" => handle_main_close_requested(app, &api),
             tauri::RunEvent::WindowEvent {
                 label,
                 event: tauri::WindowEvent::Destroyed,
                 ..
             } if label == "main" => {
                 if let Some(state) = app.try_state::<AppState>() {
-                    shutdown_native_state(&state);
+                    shutdown_native_state(&state, forced_exit_job_wait(app));
                 }
             }
             _ => {}

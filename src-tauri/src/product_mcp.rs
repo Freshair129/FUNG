@@ -22,6 +22,8 @@ use tauri::State;
 use uuid::Uuid;
 use zeroize::Zeroize;
 
+mod library;
+
 use crate::product_mcp_transport::{
     GrantIdentity, HandlerReply, ParsedRequest, ProductMcpConfig, ProductMcpServer,
 };
@@ -33,6 +35,12 @@ const KEYRING_PREFIX: &str = "product-mcp/";
 const MAX_JOB_SCAN_ROWS_PER_REQUEST: u32 = genesis_adapter::ROW_CAP;
 const MAX_JOB_CURSOR_BYTES: usize = 1024;
 const SUPPORTED_SCOPES: &[&str] = &["workspace.read", "job.control"];
+/// MCP-05 library reads. All need `workspace.read` and an exact project grant.
+const LIBRARY_READ_TOOLS: &[&str] = &[
+    "fung.project.list",
+    "fung.recording.list",
+    "fung.transcript.get",
+];
 const GLOBAL_TOOLS: &[&str] = &[
     "fung.health",
     "fung.capabilities.get",
@@ -509,6 +517,9 @@ fn call_tool(
         })),
         "fung.job.list" => list_jobs_for_grant(storage, grant, &arguments),
         "fung.job.get" => get_job_for_grant(storage, grant, &arguments),
+        "fung.project.list" => library::list_projects(storage, grant, &arguments),
+        "fung.recording.list" => library::list_recordings(storage, grant, &arguments),
+        "fung.transcript.get" => library::get_transcript(storage, grant, &arguments),
         "fung.job.control" => {
             let _operation = operations
                 .lock()
@@ -573,6 +584,7 @@ fn call_tool(
 fn required_scopes(name: &str) -> &'static [&'static str] {
     match name {
         "fung.job.list" | "fung.job.get" => &["workspace.read"],
+        name if LIBRARY_READ_TOOLS.contains(&name) => &["workspace.read"],
         "fung.job.control" => &["job.control"],
         _ => &[],
     }
@@ -584,6 +596,9 @@ fn validate_arguments(name: &str, arguments: &Value) -> Result<(), String> {
         "fung.health" | "fung.capabilities.get" | "fung.permissions.get" => (&[], &[]),
         "fung.job.list" => (&["project_id", "page_size", "cursor"], &[]),
         "fung.job.get" => (&["job_id"], &["job_id"]),
+        "fung.project.list" => (&["page_size", "cursor"], &[]),
+        "fung.recording.list" => (&["project_id", "page_size", "cursor"], &[]),
+        "fung.transcript.get" => (&["recording_id", "page_size", "cursor"], &["recording_id"]),
         "fung.job.control" => (
             &["job_id", "action", "idempotency_key"],
             &["job_id", "action", "idempotency_key"],
@@ -598,7 +613,7 @@ fn validate_arguments(name: &str, arguments: &Value) -> Result<(), String> {
             return Err(format!("{key} is required"));
         }
     }
-    for key in ["project_id", "job_id", "idempotency_key"] {
+    for key in ["project_id", "job_id", "recording_id", "idempotency_key"] {
         if let Some(value) = object.get(key) {
             if value.as_str().is_none_or(|text| text.trim().is_empty()) {
                 return Err(format!("{key} must be a non-empty string"));
@@ -639,7 +654,8 @@ fn validate_arguments(name: &str, arguments: &Value) -> Result<(), String> {
 
 fn is_tool_visible(grant: &Grant, name: &str) -> bool {
     GLOBAL_TOOLS.contains(&name)
-        || (name == "fung.job.list" || name == "fung.job.get") && grant.has_scope("workspace.read")
+        || (name == "fung.job.list" || name == "fung.job.get" || LIBRARY_READ_TOOLS.contains(&name))
+            && grant.has_scope("workspace.read")
         || name == "fung.job.control" && grant.has_scope("job.control")
 }
 
@@ -652,6 +668,7 @@ fn capabilities(grant: &Grant) -> Value {
     ];
     if grant.has_scope("workspace.read") {
         features.push("jobs.read".to_owned());
+        features.push("library.read".to_owned());
     }
     if grant.has_scope("job.control") {
         features.push("jobs.control".to_owned());
@@ -668,6 +685,7 @@ fn tool_names(grant: &Grant) -> Vec<&'static str> {
     let mut names = GLOBAL_TOOLS.to_vec();
     if grant.has_scope("workspace.read") {
         names.extend(["fung.job.list", "fung.job.get"]);
+        names.extend(LIBRARY_READ_TOOLS);
     }
     if grant.has_scope("job.control") {
         names.push("fung.job.control");
@@ -691,6 +709,12 @@ fn tool_definition(name: &str) -> Value {
         "fung.job.list" => ("List durable jobs visible to this grant, optionally limited to one authorized project. Jobs are ordered by job_id, not creation time. A page may hold fewer than page_size items, including none, while next_cursor is non-null; the list ends only when next_cursor is null. Cursors are opaque and valid only for the same grant and project_id until the app restarts.", json!({"type":"object","properties":{"project_id":{"type":"string","minLength":1},"page_size":{"type":"integer","minimum":1,"maximum":100,"default":20},"cursor":{"type":["string","null"]}},"additionalProperties":false}), json!({"type":"object","required":["items","next_cursor"],"properties":{"items":{"type":"array","items":{"type":"object","required":["job_id","project_id","kind","state","created_at","updated_at"],"properties":{"job_id":{"type":"string"},"project_id":{"type":"string"},"kind":{"type":"string"},"state":{"type":"string"},"created_at":{"type":"string","format":"date-time"},"updated_at":{"type":"string","format":"date-time"}},"additionalProperties":false}},"next_cursor":{"type":["string","null"]}},"additionalProperties":false}), read_only_annotations()),
         "fung.job.get" => ("Read the current authorized durable-job status and related object IDs.", json!({"type":"object","required":["job_id"],"properties":{"job_id":{"type":"string","minLength":1}},"additionalProperties":false}), json!({"type":"object","required":["job_id","kind","state","created_at","updated_at","related_object_ids"],"properties":{"job_id":{"type":"string"},"project_id":{"type":"string"},"kind":{"type":"string"},"state":{"type":"string"},"created_at":{"type":"string","format":"date-time"},"updated_at":{"type":"string","format":"date-time"},"progress":{"type":"integer","minimum":0,"maximum":100},"related_object_ids":{"type":"array","items":{"type":"string"}},"result_summary":{"type":["string","null"]}},"additionalProperties":false}), read_only_annotations()),
         "fung.job.control" => ("Cancel or retry a supported authorized local job with durable idempotency.", json!({"type":"object","required":["job_id","action","idempotency_key"],"properties":{"job_id":{"type":"string","minLength":1},"action":{"type":"string","enum":["cancel","retry"]},"idempotency_key":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[\\x20-\\x7E]+$"}},"additionalProperties":false}), json!({"type":"object","required":["job_id","action","accepted","state"],"properties":{"job_id":{"type":"string"},"action":{"type":"string","enum":["cancel","retry"]},"accepted":{"type":"boolean"},"state":{"type":"string"},"retry_job_id":{"type":["string","null"]}},"additionalProperties":false}), json!({"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false})),
+        name if LIBRARY_READ_TOOLS.contains(&name) => (
+            library::tool_description(name),
+            library::input_schema(name),
+            library::output_schema(name),
+            read_only_annotations(),
+        ),
         _ => ("", json!({"type":"object"}), json!({"type":"object"}), json!({})),
     };
     json!({"name": name, "description": description, "inputSchema": input_schema, "outputSchema": output_schema, "annotations": annotations})
@@ -1716,7 +1740,7 @@ fn audit_row(
 }
 
 fn object_ids(result: &Value) -> Vec<String> {
-    ["job_id", "retry_job_id"]
+    ["job_id", "retry_job_id", "recording_id"]
         .into_iter()
         .filter_map(|key| result.get(key).and_then(Value::as_str).map(str::to_owned))
         .collect()
@@ -1805,20 +1829,40 @@ fn job_cursor_key() -> &'static [u8; 32] {
     })
 }
 
-/// Associated data binding a cursor to one grant and one project filter.
-fn job_cursor_aad(grant_id: &str, project_id: Option<&str>) -> Result<Vec<u8>, ()> {
-    serde_json::to_vec(&json!([
-        "fung.job.list.cursor",
-        JOB_CURSOR_VERSION,
-        grant_id,
-        project_id
-    ]))
-    .map_err(|_| ())
+/// Associated data binding a cursor to one list tool (`purpose`), one grant,
+/// and one filter. A cursor issued by one tool, grant, or filter therefore
+/// fails to open under any other.
+fn list_cursor_aad(purpose: &str, grant_id: &str, scope: Option<&str>) -> Result<Vec<u8>, ()> {
+    serde_json::to_vec(&json!([purpose, JOB_CURSOR_VERSION, grant_id, scope])).map_err(|_| ())
 }
+
+const JOB_CURSOR_PURPOSE: &str = "fung.job.list.cursor";
+const PROJECT_CURSOR_PURPOSE: &str = "fung.project.list.cursor";
+const RECORDING_CURSOR_PURPOSE: &str = "fung.recording.list.cursor";
+const TRANSCRIPT_CURSOR_PURPOSE: &str = "fung.transcript.get.cursor";
 
 fn encode_job_cursor(
     grant_id: &str,
     project_id: Option<&str>,
+    last_scanned_id: Option<&str>,
+) -> Result<String, ()> {
+    seal_list_cursor(JOB_CURSOR_PURPOSE, grant_id, project_id, last_scanned_id)
+}
+
+fn decode_job_cursor(
+    encoded: &str,
+    grant_id: &str,
+    project_id: Option<&str>,
+) -> Result<Option<String>, ()> {
+    open_list_cursor(JOB_CURSOR_PURPOSE, encoded, grant_id, project_id)
+}
+
+/// Seals a keyed-seek continuation for one list tool. The seek key can name a
+/// row the grant cannot see, so it is encrypted, never shown.
+fn seal_list_cursor(
+    purpose: &str,
+    grant_id: &str,
+    scope: Option<&str>,
     last_scanned_id: Option<&str>,
 ) -> Result<String, ()> {
     use base64::Engine;
@@ -1835,7 +1879,7 @@ fn encode_job_cursor(
         last_scanned_id: last_scanned_id.map(str::to_owned),
     })
     .map_err(|_| ())?;
-    let aad = job_cursor_aad(grant_id, project_id)?;
+    let aad = list_cursor_aad(purpose, grant_id, scope)?;
     let mut nonce = [0_u8; JOB_CURSOR_NONCE_BYTES];
     rand::rngs::OsRng.fill_bytes(&mut nonce);
     let cipher = XChaCha20Poly1305::new_from_slice(job_cursor_key()).map_err(|_| ())?;
@@ -1857,13 +1901,14 @@ fn encode_job_cursor(
     Ok(encoded)
 }
 
-/// Opens a cursor sealed by [`encode_job_cursor`] for the same grant and
+/// Opens a cursor sealed by [`seal_list_cursor`] for the same tool, grant and
 /// filter in this process. Any other cursor fails, and callers report the
 /// existing invalid-cursor error.
-fn decode_job_cursor(
+fn open_list_cursor(
+    purpose: &str,
     encoded: &str,
     grant_id: &str,
-    project_id: Option<&str>,
+    scope: Option<&str>,
 ) -> Result<Option<String>, ()> {
     use base64::Engine;
     use chacha20poly1305::{
@@ -1880,7 +1925,7 @@ fn decode_job_cursor(
         return Err(());
     }
     let (nonce, sealed) = bytes.split_at(JOB_CURSOR_NONCE_BYTES);
-    let aad = job_cursor_aad(grant_id, project_id)?;
+    let aad = list_cursor_aad(purpose, grant_id, scope)?;
     let cipher = XChaCha20Poly1305::new_from_slice(job_cursor_key()).map_err(|_| ())?;
     let plaintext = cipher
         .decrypt(

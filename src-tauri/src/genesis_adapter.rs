@@ -18463,7 +18463,7 @@ pub(crate) mod tests {
         )
     }
 
-    fn propose_and_confirm(
+    pub(crate) fn propose_and_confirm(
         fixture: &IdentityFixture,
         scope: &MeetingScope,
         speaker_id: &str,
@@ -18809,7 +18809,7 @@ pub(crate) mod tests {
 
     /// Two diarized speakers in recording A and the first speaker again in
     /// recording B of the same project (the same `speakers.id`).
-    fn two_speaker_fixture() -> (IdentityFixture, MeetingScope, String, String) {
+    pub(crate) fn two_speaker_fixture() -> (IdentityFixture, MeetingScope, String, String) {
         let fixture = identity_fixture();
         let scope_b = fixture_second_recording(&fixture);
         seed_speaker_segments(

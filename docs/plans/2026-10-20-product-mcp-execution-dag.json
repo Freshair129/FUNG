@@ -1,8 +1,8 @@
 {
   "schema_version": "1.0",
-  "document_version": "0.1.6b",
+  "document_version": "0.1.8b",
   "plan_id": "FUNG-PRODUCT-MCP-2026-10",
-  "last_update": "2026-10-20",
+  "last_update": "2026-12-03",
   "status": "active",
   "scope": "Product MCP feature roadmap execution graph; user-authorized phased execution",
   "snapshot": {
@@ -104,8 +104,9 @@
         "../verification/implementation-reports/2026-10-20-product-mcp-implementation.md",
         "../verification/implementation-reports/2026-10-20-workflow-mcp-acceptance.md"
       ],
-      "review_status": "IMPLEMENTATION_FINDINGS_PATCHED_POST_FIX_VERIFICATION_AND_REVIEW_PENDING",
-      "acceptance_evidence": "The prior source candidate passed Rust/frontend/workflow checks before implementation-review remediation. Notification dispatch and bounded job-list reads are patched; post-fix Rust library suite passes 649/649 with 6 ignored, frontend build passes, and workflow MCP acceptance passes 3/3. Independent re-review and package/client interoperability remain open.",
+      "review_status": "P2_FIX_AGENT_RE_REVIEW_PASSED_ACCEPTANCE_PENDING",
+      "prior_review_status": "P2_FIX_REVIEW_FINDINGS_PATCHED_INDEPENDENT_RE_REVIEW_PENDING",
+      "acceptance_evidence": "The prior source candidate passed Rust/frontend/workflow checks before implementation-review remediation. Notification dispatch and bounded job-list reads are patched; post-fix Rust library suite passes 649/649 with 6 ignored, frontend build passes, and workflow MCP acceptance passes 3/3. Independent re-review and package/client interoperability remain open. 2026-12-03: the independent P2 job-list pagination finding (offset-based page reads whose cost grew with cursor depth) is patched in source with a keyed primary-key seek bounded to 1,001 rows per call; contract, ordering, cursor format and visibility are unchanged. Rust library suite passes 1244/1244 with 16 ignored, clippy -D warnings passes, and workflow MCP acceptance passes 3/3. An independent review of that patch returned READY: no with two majors: the cursor could leak hidden job ids, and short or empty pages were undocumented. Both are remediated: the job-list cursor is sealed with XChaCha20-Poly1305 under a per-process key with grant/filter AAD and no scan offset, and contract v0.1.5b clarifies pagination: next_cursor == null is the only end signal, short or empty pages are allowed, plus cursor lifetime and UUIDv4 ordering. Post-remediation Rust library suite passes 1245/1245 with 16 ignored, clippy -D warnings passes, and workflow MCP acceptance passes 3/3. An agent re-review of the remediation returned READY: yes with no blockers or majors; its minor items are fixed: encode-side cursor id limit, contract status note, and residuals recorded in the report. The work is agent-produced and uncommitted. Agent review is not owner acceptance; MCP-02 stays REVIEW pending the acceptance decision and a commit.",
       "exit_criteria": [
         "Local-only bind/auth behavior is verified; LAN access remains disabled by default.",
         "server/discover reports the supported protocol, tools capability, concrete serverInfo identity, and valid ttlMs/cacheScope hints; tools/list reports valid cache hints; Streamable HTTP protocol headers/body framing and errors match the selected MCP revision.",

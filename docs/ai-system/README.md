@@ -48,6 +48,7 @@ not open an independent application database.
 | [`model-cards/TEMPLATE.md`](model-cards/TEMPLATE.md) | Per-model deployment and limitation record | active template |
 | [`2026-12-01-voice-identity-qualification-protocol.md`](2026-12-01-voice-identity-qualification-protocol.md) | P2 speaker-embedding qualification on a consented Thai corpus | draft |
 | [`voice-identity-p2-consent-form.md`](voice-identity-p2-consent-form.md) | Consent form draft for the P2 internal voice corpus | draft |
+| [`voice-identity-in-app-consent-wording.md`](voice-identity-in-app-consent-wording.md) | In-app consent text for voice enrollment, matching and reuse (needs owner approval before P3b) | draft |
 
 ## Meeting intelligence specs
 

@@ -1,5 +1,6 @@
-//! Subtitle export: turning stored transcript segments into `.srt` and
-//! `.vtt` files beside the recording they describe.
+//! Transcript export: turning stored transcript segments into `.srt`, `.vtt`,
+//! plain-text `.txt` and `.json` files beside the recording they describe.
+//! All four are rendered from one prepared cue list, so they always agree.
 //!
 //! `export_artifacts.kind` has accepted `'srt'` and `'vtt'` since the schema
 //! was written and the UI has offered an export button for as long, but
@@ -30,6 +31,7 @@
 use std::path::PathBuf;
 
 use serde::Serialize;
+#[cfg(test)]
 use uuid::Uuid;
 
 use crate::genesis_adapter;
@@ -61,6 +63,8 @@ pub(crate) struct Cue {
 pub(crate) struct SubtitleExport {
     pub(crate) srt_path: String,
     pub(crate) vtt_path: String,
+    pub(crate) txt_path: String,
+    pub(crate) json_path: String,
     pub(crate) cue_count: usize,
 }
 
@@ -87,15 +91,28 @@ fn timecode(ms: i64, millis_separator: char) -> String {
 /// Applied to both formats: line handling is identical, and only the escaping
 /// that follows differs.
 fn flatten_cue_text(text: &str) -> String {
+    // A literal arrow in the text is how a parser recognises a timing line.
+    // Replaced rather than escaped, since neither format defines an escape
+    // for it. Joining inserts a space, so it cannot create a new arrow.
+    join_lines(text).replace("-->", "→")
+}
+
+/// One line per segment: trimmed lines, blank lines dropped, joined with a
+/// space. Shared by every format so a segment reads the same in all four.
+fn join_lines(text: &str) -> String {
     text.lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
-        // A literal arrow in the text is how a parser recognises a timing
-        // line. Replaced rather than escaped, since neither format defines an
-        // escape for it.
-        .map(|line| line.replace("-->", "→"))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// A speaker label worth printing, or `None` for a missing or blank one.
+fn speaker_label(cue: &Cue) -> Option<&str> {
+    cue.speaker
+        .as_deref()
+        .map(str::trim)
+        .filter(|speaker| !speaker.is_empty())
 }
 
 /// WebVTT cue text is markup: `<` opens a tag and `&` opens an entity.
@@ -111,7 +128,7 @@ fn escape_vtt(text: &str) -> String {
 /// ordering guarantee, and a subtitle file whose cues are out of order is
 /// rejected outright by some players and silently mis-rendered by others.
 fn prepare(mut cues: Vec<Cue>) -> Vec<Cue> {
-    cues.retain(|cue| !flatten_cue_text(&cue.text).is_empty());
+    cues.retain(|cue| !join_lines(&cue.text).is_empty());
     cues.sort_by_key(|cue| (cue.start_ms, cue.end_ms));
     for cue in &mut cues {
         if cue.end_ms < cue.start_ms + MIN_CUE_MS {
@@ -131,11 +148,9 @@ pub(crate) fn to_srt(cues: &[Cue]) -> String {
     let mut out = String::new();
     for (index, cue) in cues.iter().enumerate() {
         let text = flatten_cue_text(&cue.text);
-        let line = match &cue.speaker {
-            Some(speaker) if !speaker.trim().is_empty() => {
-                format!("{}: {}", speaker.trim(), text)
-            }
-            _ => text,
+        let line = match speaker_label(cue) {
+            Some(speaker) => format!("{speaker}: {text}"),
+            None => text,
         };
         out.push_str(&format!(
             "{}\n{} --> {}\n{}\n\n",
@@ -156,11 +171,9 @@ pub(crate) fn to_vtt(cues: &[Cue]) -> String {
     let mut out = String::from("WEBVTT\n\n");
     for cue in cues.iter() {
         let text = escape_vtt(&flatten_cue_text(&cue.text));
-        let line = match &cue.speaker {
-            Some(speaker) if !speaker.trim().is_empty() => {
-                format!("<v {}>{}</v>", escape_vtt(speaker.trim()), text)
-            }
-            _ => text,
+        let line = match speaker_label(cue) {
+            Some(speaker) => format!("<v {}>{}</v>", escape_vtt(speaker), text),
+            None => text,
         };
         out.push_str(&format!(
             "{} --> {}\n{}\n\n",
@@ -170,6 +183,102 @@ pub(crate) fn to_vtt(cues: &[Cue]) -> String {
         ));
     }
     out
+}
+
+/// `[hh:mm:ss]` from the cue start, truncated to the second. Hours carry past
+/// two digits for the same reason [`timecode`] does.
+fn clock(ms: i64) -> String {
+    let seconds = ms.max(0) / 1000;
+    format!(
+        "[{:02}:{:02}:{:02}]",
+        seconds / 3600,
+        (seconds / 60) % 60,
+        seconds % 60
+    )
+}
+
+/// Optional facts printed above a plain-text transcript. Only what storage
+/// actually holds: recordings have no title column, so the project name is
+/// labelled as the project's, not passed off as the recording's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TextHeader {
+    pub(crate) project_name: Option<String>,
+    pub(crate) recorded_at: Option<String>,
+}
+
+/// Plain text: an optional header, a blank line, then one
+/// `[hh:mm:ss] Speaker: text` line per cue. UTF-8, LF only.
+pub(crate) fn to_txt(cues: &[Cue], header: &TextHeader) -> String {
+    let cues = prepare(cues.to_vec());
+    let mut out = String::new();
+    let facts = [
+        ("โครงการ", header.project_name.as_deref()),
+        ("บันทึกเมื่อ", header.recorded_at.as_deref()),
+    ];
+    let mut wrote_header = false;
+    for (label, value) in facts {
+        let value = value.map(join_lines).filter(|value| !value.is_empty());
+        if let Some(value) = value {
+            out.push_str(&format!("{label}: {value}\n"));
+            wrote_header = true;
+        }
+    }
+    if wrote_header {
+        out.push('\n');
+    }
+    for cue in &cues {
+        let text = join_lines(&cue.text);
+        match speaker_label(cue) {
+            Some(speaker) => out.push_str(&format!(
+                "{} {}: {}\n",
+                clock(cue.start_ms),
+                join_lines(speaker),
+                text
+            )),
+            None => out.push_str(&format!("{} {}\n", clock(cue.start_ms), text)),
+        }
+    }
+    out
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JsonTranscript<'a> {
+    version: u32,
+    recording_id: &'a str,
+    segments: Vec<JsonSegment>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JsonSegment {
+    start_ms: i64,
+    end_ms: i64,
+    speaker: Option<String>,
+    text: String,
+}
+
+/// JSON transcript, version 1. Key order follows the struct declarations,
+/// so the output is byte-stable for the same cues. Pretty-printed with a
+/// trailing LF.
+pub(crate) fn to_json(recording_id: &str, cues: &[Cue]) -> Result<String, String> {
+    let segments = prepare(cues.to_vec())
+        .into_iter()
+        .map(|cue| JsonSegment {
+            start_ms: cue.start_ms,
+            end_ms: cue.end_ms,
+            speaker: speaker_label(&cue).map(join_lines),
+            text: join_lines(&cue.text),
+        })
+        .collect();
+    let mut out = serde_json::to_string_pretty(&JsonTranscript {
+        version: 1,
+        recording_id,
+        segments,
+    })
+    .map_err(|error| format!("serialize transcript json failed: {error}"))?;
+    out.push('\n');
+    Ok(out)
 }
 
 /// Reads one recording's segments whole, with speaker names resolved, in
@@ -254,8 +363,8 @@ pub(crate) fn load_cues_named(
     Ok(cues)
 }
 
-/// Writes `.srt` and `.vtt` for one recording and records both in
-/// `export_artifacts`.
+/// Writes `.srt`, `.vtt`, `.txt` and `.json` for one recording and records
+/// all four in `export_artifacts`.
 ///
 /// Idempotent: the filenames derive from the recording id, so a second run
 /// overwrites the first rather than accumulating `-1`, `-2` copies. That
@@ -297,33 +406,97 @@ pub(crate) fn render_subtitles_named(
     );
     let srt_path = exports_dir.join(format!("{stem}.srt"));
     let vtt_path = exports_dir.join(format!("{stem}.vtt"));
+    let txt_path = exports_dir.join(format!("{stem}.txt"));
+    let json_path = exports_dir.join(format!("{stem}.json"));
+    let header = text_header(storage, project_id, recording_id)?;
+    let json = to_json(recording_id, &cues)?;
 
-    // Written before either artifact row, so a failed write never leaves a
-    // ledger entry pointing at a file that is not there.
-    std::fs::write(&srt_path, to_srt(&cues))
-        .map_err(|error| format!("write srt failed: {error}"))?;
-    std::fs::write(&vtt_path, to_vtt(&cues))
-        .map_err(|error| format!("write vtt failed: {error}"))?;
+    // Every file is staged as `<name>.tmp` and renamed into place only once
+    // all four have been written, and the artifact rows are committed only
+    // after every rename succeeded. A failed write removes the staged temps
+    // and leaves the previous files and rows untouched, so a ledger row never
+    // points at a missing file. A rename failing partway can leave a mix of
+    // new and previous files at the same paths, but every path still exists.
+    let outputs = [
+        ("srt", &srt_path, to_srt(&cues)),
+        ("vtt", &vtt_path, to_vtt(&cues)),
+        ("txt", &txt_path, to_txt(&cues, &header)),
+        ("json", &json_path, json),
+    ];
+    let staged: Vec<PathBuf> = outputs
+        .iter()
+        .map(|(_, path, _)| {
+            let mut name = path.as_os_str().to_owned();
+            name.push(".tmp");
+            PathBuf::from(name)
+        })
+        .collect();
+    let remove_staged = || {
+        for temp in &staged {
+            let _ = std::fs::remove_file(temp);
+        }
+    };
+    for ((kind, _, body), temp) in outputs.iter().zip(&staged) {
+        if let Err(error) = std::fs::write(temp, body) {
+            remove_staged();
+            return Err(format!("write {kind} failed: {error}"));
+        }
+    }
+    for ((kind, path, _), temp) in outputs.iter().zip(&staged) {
+        if let Err(error) = std::fs::rename(temp, path) {
+            remove_staged();
+            return Err(format!("publish {kind} failed: {error}"));
+        }
+    }
 
+    // Deterministic ids, following `audio-export:` in `audio_export.rs`: a
+    // retry upserts the same four rows instead of adding four more.
     let timestamp = crate::now();
-    genesis_adapter::commit_rows(
-        storage,
-        vec![
+    let rows = outputs
+        .iter()
+        .map(|(kind, path, _)| {
             genesis_adapter::upsert(
                 "export_artifacts",
-                serde_json::json!({"id": Uuid::new_v4().to_string(), "project_id": project_id, "kind": "srt", "file_path": srt_path.display().to_string(), "source_layer_id": null, "created_at": timestamp}),
-            ),
-            genesis_adapter::upsert(
-                "export_artifacts",
-                serde_json::json!({"id": Uuid::new_v4().to_string(), "project_id": project_id, "kind": "vtt", "file_path": vtt_path.display().to_string(), "source_layer_id": null, "created_at": timestamp}),
-            ),
-        ],
-    )?;
+                serde_json::json!({"id": format!("transcript-export:{project_id}:{stem}:{kind}"), "project_id": project_id, "kind": kind, "file_path": path.display().to_string(), "source_layer_id": null, "created_at": timestamp}),
+            )
+        })
+        .collect();
+    genesis_adapter::commit_rows(storage, rows)?;
 
     Ok(SubtitleExport {
         srt_path: srt_path.display().to_string(),
         vtt_path: vtt_path.display().to_string(),
+        txt_path: txt_path.display().to_string(),
+        json_path: json_path.display().to_string(),
         cue_count: cues.len(),
+    })
+}
+
+/// Project name and recording time for the plain-text header, each only when
+/// storage has a non-empty value.
+fn text_header(
+    storage: &genesis_block_native::Storage,
+    project_id: &str,
+    recording_id: &str,
+) -> Result<TextHeader, String> {
+    let read = |table: &str, column: &str, id: &str| -> Result<Option<String>, String> {
+        Ok(genesis_adapter::query(
+            storage,
+            table,
+            &[column],
+            vec![genesis_adapter::eq(table, "id", serde_json::json!(id))],
+            1,
+        )?
+        .first()
+        .and_then(|row| row.get(format!("{table}.{column}")))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string))
+    };
+    Ok(TextHeader {
+        project_name: read("projects", "name", project_id)?,
+        recorded_at: read("recordings", "created_at", recording_id)?,
     })
 }
 
@@ -863,7 +1036,52 @@ mod tests {
             .filter_map(|row| Some(row.get("export_artifacts.kind")?.as_str()?.to_string()))
             .collect();
         kinds.sort();
-        assert_eq!(kinds, vec!["srt".to_string(), "vtt".to_string()]);
+        assert_eq!(kinds, vec!["json", "srt", "txt", "vtt"]);
+
+        // Every registered path is a file this run wrote, beside the others.
+        let mut paths: Vec<String> = artifacts
+            .iter()
+            .filter_map(|row| Some(row.get("export_artifacts.file_path")?.as_str()?.to_string()))
+            .collect();
+        paths.sort();
+        let mut expected = vec![
+            export.json_path.clone(),
+            export.srt_path.clone(),
+            export.txt_path.clone(),
+            export.vtt_path.clone(),
+        ];
+        expected.sort();
+        assert_eq!(paths, expected);
+        assert!(
+            export.txt_path.ends_with("transcript-r1.txt"),
+            "{}",
+            export.txt_path
+        );
+        assert!(
+            export.json_path.ends_with("transcript-r1.json"),
+            "{}",
+            export.json_path
+        );
+
+        let txt = std::fs::read_to_string(&export.txt_path).unwrap();
+        assert_eq!(
+            txt,
+            "โครงการ: m\nบันทึกเมื่อ: t\n\n[00:00:00] บรรทัด 0\n[00:00:01] บรรทัด 1\n[00:00:02] บรรทัด 2\n"
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&export.json_path).unwrap()).unwrap();
+        assert_eq!(json["recordingId"], "r1");
+        assert_eq!(json["segments"].as_array().unwrap().len(), 3);
+
+        // The listing the Review panel reads carries the new kinds too.
+        let storage = std::sync::Arc::new(storage);
+        let mut listed: Vec<String> = list_export_artifacts_from_storage(&storage, "p1")
+            .unwrap()
+            .into_iter()
+            .map(|artifact| artifact.kind)
+            .collect();
+        listed.sort();
+        assert_eq!(listed, vec!["json", "srt", "txt", "vtt"]);
 
         drop(storage);
         let _ = std::fs::remove_dir_all(path);
@@ -878,18 +1096,278 @@ mod tests {
         seed(&storage, &project_dir, 2);
 
         let first = render_subtitles(&storage, "p1", "r1").unwrap();
+        let read_all = |export: &SubtitleExport| {
+            [
+                &export.srt_path,
+                &export.vtt_path,
+                &export.txt_path,
+                &export.json_path,
+            ]
+            .map(|file| std::fs::read(file).unwrap())
+        };
+        let first_bytes = read_all(&first);
         let second = render_subtitles(&storage, "p1", "r1").unwrap();
-        assert_eq!(first.srt_path, second.srt_path);
+        assert_eq!(first, second);
+        // Same cues, same bytes: nothing in the files depends on run time.
+        assert_eq!(first_bytes, read_all(&second));
+
+        // Deterministic ids: the retry upserted the same four rows.
+        let mut ids: Vec<String> = genesis_adapter::query_all(
+            &storage,
+            "export_artifacts",
+            &["id"],
+            vec![genesis_adapter::eq(
+                "export_artifacts",
+                "project_id",
+                serde_json::json!("p1"),
+            )],
+        )
+        .unwrap()
+        .iter()
+        .filter_map(|row| Some(row.get("export_artifacts.id")?.as_str()?.to_string()))
+        .collect();
+        ids.sort();
+        assert_eq!(
+            ids,
+            vec![
+                "transcript-export:p1:transcript-r1:json",
+                "transcript-export:p1:transcript-r1:srt",
+                "transcript-export:p1:transcript-r1:txt",
+                "transcript-export:p1:transcript-r1:vtt",
+            ]
+        );
 
         let written: Vec<_> = std::fs::read_dir(project_dir.join("exports"))
             .unwrap()
             .filter_map(Result::ok)
             .map(|entry| entry.file_name().to_string_lossy().to_string())
             .collect();
-        assert_eq!(written.len(), 2, "{written:?}");
+        // Four files and no leftover `.tmp` staging files.
+        assert_eq!(written.len(), 4, "{written:?}");
+        assert!(
+            written.iter().all(|name| !name.ends_with(".tmp")),
+            "{written:?}"
+        );
 
         drop(storage);
         let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn anonymous_text_and_json_never_carry_confirmed_names() {
+        // Mirrors the named-subtitle rule: confirmed names reach only the
+        // `-named` files of a run that asked for them, and an anonymous run
+        // afterwards neither carries nor replaces them.
+        let (path, storage) = open_storage();
+        let project_dir = path.join("project");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        seed(&storage, &project_dir, 0);
+        seed_named_speaker(&storage);
+        let names = std::collections::HashMap::from([("sp-1".to_string(), "Alice".to_string())]);
+
+        let named = render_subtitles_named(&storage, "p1", "r1", Some(&names)).unwrap();
+        let anonymous = render_subtitles(&storage, "p1", "r1").unwrap();
+        // An empty name map is the same as no opt-in.
+        let empty = std::collections::HashMap::new();
+        let unopted = render_subtitles_named(&storage, "p1", "r1", Some(&empty)).unwrap();
+        assert_eq!(unopted.txt_path, anonymous.txt_path);
+
+        assert!(named.txt_path.ends_with("transcript-r1-named.txt"));
+        assert!(named.json_path.ends_with("transcript-r1-named.json"));
+        assert_ne!(named.txt_path, anonymous.txt_path);
+        assert_ne!(named.json_path, anonymous.json_path);
+
+        for file in [&anonymous.txt_path, &anonymous.json_path] {
+            let body = std::fs::read_to_string(file).unwrap();
+            assert!(!body.contains("Alice"), "{file}: {body}");
+            assert!(body.contains("Speaker 1"), "{file}: {body}");
+        }
+        assert!(std::fs::read_to_string(&named.txt_path)
+            .unwrap()
+            .contains("[00:00:00] Alice: hello"));
+        let named_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&named.json_path).unwrap()).unwrap();
+        assert_eq!(named_json["segments"][0]["speaker"], "Alice");
+
+        drop(storage);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn anonymous_headers_and_labels_never_carry_a_confirmed_name() {
+        // The project name and the project-level speaker name are set; the
+        // confirmed person name exists only for the opted-in named run.
+        let (path, storage) = open_storage();
+        let project_dir = path.join("project");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        seed(&storage, &project_dir, 0);
+        seed_named_speaker(&storage);
+        genesis_adapter::commit_rows(
+            &storage,
+            vec![
+                genesis_adapter::upsert(
+                    "projects",
+                    serde_json::json!({"id":"p1","name":"ประชุมทีมขาย","storage_path":project_dir.display().to_string(),"active_recording_id":null,"created_at":"t","updated_at":"t"}),
+                ),
+                genesis_adapter::upsert(
+                    "speakers",
+                    serde_json::json!({
+                        "id": "sp-1", "project_id": "p1", "key": "sp-1",
+                        "display_name": "ผู้พูด 1", "confidence": null,
+                        "created_at": "t", "updated_at": "t",
+                    }),
+                ),
+            ],
+        )
+        .unwrap();
+        let names = std::collections::HashMap::from([("sp-1".to_string(), "Alice".to_string())]);
+
+        let anonymous_before = render_subtitles(&storage, "p1", "r1").unwrap();
+        let named = render_subtitles_named(&storage, "p1", "r1", Some(&names)).unwrap();
+        let anonymous_after = render_subtitles(&storage, "p1", "r1").unwrap();
+        assert_eq!(anonymous_before, anonymous_after);
+
+        let txt = std::fs::read_to_string(&anonymous_after.txt_path).unwrap();
+        assert_eq!(
+            txt,
+            "โครงการ: ประชุมทีมขาย
+บันทึกเมื่อ: t
+
+[00:00:00] ผู้พูด 1: hello
+"
+        );
+        let json = std::fs::read_to_string(&anonymous_after.json_path).unwrap();
+        assert!(!json.contains("Alice"), "{json}");
+        let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(json["segments"][0]["speaker"], "ผู้พูด 1");
+
+        // The named run carries the name only in its own files, header unchanged.
+        assert_eq!(
+            std::fs::read_to_string(&named.txt_path).unwrap(),
+            "โครงการ: ประชุมทีมขาย
+บันทึกเมื่อ: t
+
+[00:00:00] Alice: hello
+"
+        );
+
+        drop(storage);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn clock_truncates_to_the_second_and_carries_hours() {
+        assert_eq!(clock(0), "[00:00:00]");
+        assert_eq!(clock(999), "[00:00:00]");
+        assert_eq!(clock(61_500), "[00:01:01]");
+        assert_eq!(clock(11_045_006), "[03:04:05]");
+        assert_eq!(clock(360_000_000), "[100:00:00]");
+        assert_eq!(clock(-5), "[00:00:00]");
+    }
+
+    #[test]
+    fn txt_is_one_line_per_segment_in_time_order() {
+        let cues = vec![
+            Cue {
+                start_ms: 61_000,
+                end_ms: 62_000,
+                speaker: Some("  Speaker 2 ".to_string()),
+                text: "บรรทัดแรก\n\n  บรรทัดสอง ".to_string(),
+            },
+            cue(1_000, 1_500, "สวัสดีครับ"),
+            cue(2_000, 2_500, "  \n "),
+            cue(3_000, 3_500, "a < b && c > d --> \"q\""),
+        ];
+        assert_eq!(
+            to_txt(&cues, &TextHeader::default()),
+            "[00:00:01] สวัสดีครับ\n\
+             [00:00:03] a < b && c > d --> \"q\"\n\
+             [00:01:01] Speaker 2: บรรทัดแรก บรรทัดสอง\n"
+        );
+        assert!(!to_txt(&cues, &TextHeader::default()).contains('\r'));
+    }
+
+    #[test]
+    fn txt_header_lists_only_facts_that_exist() {
+        let cues = vec![cue(0, 1000, "ข้อความ")];
+        let both = TextHeader {
+            project_name: Some("ประชุมทีม".to_string()),
+            recorded_at: Some("2026-12-03T09:00:00+00:00".to_string()),
+        };
+        assert_eq!(
+            to_txt(&cues, &both),
+            "โครงการ: ประชุมทีม\nบันทึกเมื่อ: 2026-12-03T09:00:00+00:00\n\n[00:00:00] ข้อความ\n"
+        );
+        let blank_name = TextHeader {
+            project_name: Some("  ".to_string()),
+            recorded_at: None,
+        };
+        assert_eq!(to_txt(&cues, &blank_name), "[00:00:00] ข้อความ\n");
+    }
+
+    #[test]
+    fn json_has_a_stable_shape_and_escapes_through_the_encoder() {
+        let cues = vec![
+            Cue {
+                start_ms: 5_000,
+                end_ms: 5_000,
+                speaker: Some("เรา".to_string()),
+                text: "ครับ".to_string(),
+            },
+            cue(0, 900, "บรรทัด\nสอง \"quoted\" \\ <tag> -->"),
+        ];
+        let rendered = to_json("r1", &cues).unwrap();
+        assert_eq!(
+            rendered,
+            "{\n  \"version\": 1,\n  \"recordingId\": \"r1\",\n  \"segments\": [\n    \
+             {\n      \"startMs\": 0,\n      \"endMs\": 900,\n      \"speaker\": null,\n      \
+             \"text\": \"บรรทัด สอง \\\"quoted\\\" \\\\ <tag> -->\"\n    },\n    \
+             {\n      \"startMs\": 5000,\n      \"endMs\": 5040,\n      \"speaker\": \"เรา\",\n      \
+             \"text\": \"ครับ\"\n    }\n  ]\n}\n"
+        );
+        // Round-trips to the original text, unescaped.
+        let parsed: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+        assert_eq!(
+            parsed["segments"][0]["text"],
+            "บรรทัด สอง \"quoted\" \\ <tag> -->"
+        );
+        // Same input, same bytes.
+        assert_eq!(rendered, to_json("r1", &cues).unwrap());
+    }
+
+    #[test]
+    fn an_empty_transcript_renders_empty_txt_and_json() {
+        assert_eq!(to_txt(&[], &TextHeader::default()), "");
+        assert_eq!(
+            to_json("r1", &[]).unwrap(),
+            "{\n  \"version\": 1,\n  \"recordingId\": \"r1\",\n  \"segments\": []\n}\n"
+        );
+    }
+
+    #[test]
+    fn all_four_formats_agree_on_cues_and_corrected_text() {
+        let cues = vec![
+            cue(4_000, 4_000, "แก้ไขแล้ว\nสองบรรทัด"),
+            cue(1_000, 2_000, "ต้น"),
+            cue(3_000, 3_500, " "),
+        ];
+        let srt = to_srt(&cues);
+        let vtt = to_vtt(&cues);
+        let txt = to_txt(&cues, &TextHeader::default());
+        let json: serde_json::Value = serde_json::from_str(&to_json("r", &cues).unwrap()).unwrap();
+        let segments = json["segments"].as_array().unwrap();
+        assert_eq!(srt.matches(" --> ").count(), 2);
+        assert_eq!(vtt.matches(" --> ").count(), 2);
+        assert_eq!(txt.lines().count(), 2);
+        assert_eq!(segments.len(), 2);
+        for rendered in [&srt, &vtt, &txt] {
+            assert!(rendered.contains("แก้ไขแล้ว สองบรรทัด"), "{rendered}");
+            assert!(rendered.find("ต้น").unwrap() < rendered.find("แก้ไขแล้ว").unwrap());
+        }
+        assert_eq!(segments[1]["text"], "แก้ไขแล้ว สองบรรทัด");
+        // The minimum-duration stretch applied to SRT/VTT shows in JSON too.
+        assert!(srt.contains("00:00:04,000 --> 00:00:04,040"));
+        assert_eq!(segments[1]["endMs"], 4_040);
     }
 
     #[test]

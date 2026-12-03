@@ -281,6 +281,10 @@ export function keepActiveRosterSelection(selected: string[], profiles: MeetingP
   return selected.filter((id) => profiles.some((profile) => profile.profileId === id));
 }
 
+/** One message for a missing or wrong vault key: the only recovery is the original key. */
+const VOICE_KEY_RECOVERY_MESSAGE =
+  "ใช้กุญแจของ vault ในเครื่องนี้อ่านข้อมูลความยินยอมด้านเสียงไม่ได้ (กุญแจหายหรือไม่ใช่กุญแจเดิม) จึงยังเก็บบุคคลเข้าคลังไม่ได้ และไม่มีข้อมูลถูกเปลี่ยน กรุณากู้คืนกุญแจเดิมจากเครื่องเดิมหรือข้อมูลสำรอง แล้วลองใหม่";
+
 const PEOPLE_ERROR_MESSAGES: Array<[string, string]> = [
   ["PEOPLE_MEETING_SESSION_UNAVAILABLE", "recording นี้ยังไม่มี meeting session ให้ผูกชื่อ กรุณาเปิดแอปใหม่แล้วลองอีกครั้ง"],
   ["PEOPLE_SPEAKER_LINK_ALREADY_EXISTS", "ผู้พูดนี้มีรายการรอตรวจทานหรือยืนยันแล้ว"],
@@ -289,6 +293,15 @@ const PEOPLE_ERROR_MESSAGES: Array<[string, string]> = [
   ["PEOPLE_LINK_EVIDENCE_STALE", "ช่วงของผู้พูดเปลี่ยนแล้ว รายการนี้ใช้ไม่ได้"],
   ["PEOPLE_LINK_UNREADABLE", "อ่านรายการนี้ไม่ได้ในตอนนี้ ตรวจการปลดล็อก vault แล้วลองใหม่ (สถานะไม่ถูกเปลี่ยน)"],
   ["PEOPLE_LINK_REVISION_CONFLICT", "รายการถูกแก้ไขแล้ว กรุณาโหลดใหม่"],
+  // Archiving a person first revokes their voice data. These codes come
+  // before the generic frontier-conflict entry because an archive error can
+  // carry both texts.
+  ["VOICE_ALREADY_REVOKED", "ถอนสิทธิ์จำเสียงของบุคคลนี้แล้ว แต่ยังเก็บเข้าคลังไม่สำเร็จ กรุณากดเก็บเข้าคลังอีกครั้ง"],
+  ["VOICE_KEY_UNAVAILABLE", VOICE_KEY_RECOVERY_MESSAGE],
+  ["VOICE_REVOKE_SUSPECTED_KEY_PROBLEM", VOICE_KEY_RECOVERY_MESSAGE],
+  ["VOICE_REVOKE_FAILED", "ถอนสิทธิ์จำเสียงก่อนเก็บเข้าคลังไม่สำเร็จ (ไม่มีข้อมูลถูกเปลี่ยน) กรุณาลองใหม่"],
+  ["VOICE_KEY_DESTROY_FAILED", "ถอนสิทธิ์จำเสียงแล้ว แต่ยังลบกุญแจหรือไฟล์เสียงไม่ครบ ระบบจะลบต่อเมื่อเปิดแอปครั้งถัดไป"],
+  ["VOICE_IDENTITY_CONFLICT", "ข้อมูลเสียงถูกแก้ไขพร้อมกัน กรุณาลองใหม่"],
   // Lost compare-and-set: another People write landed after the load.
   ["expected frontier conflict", "รายการถูกแก้ไขพร้อมกัน กรุณาโหลดใหม่"],
   ["LOCAL_OWNER_LOCKED", "กรุณาปลดล็อก local owner vault ก่อน"],
@@ -599,7 +612,12 @@ export type MeetingNativeCommandResult = {
   meeting_people_list: MeetingPeopleSnapshot;
   meeting_people_profile_create: MeetingPeopleProfile;
   meeting_people_profile_update: MeetingPeopleProfile;
-  meeting_people_profile_archive: void;
+  /** Voice data revoked before the archive; `undecryptableConsentsRevoked` counts consents or lineages revoked without a readable consent. */
+  meeting_people_profile_archive: {
+    voiceConsentsRevoked: number;
+    voiceSamplesDestroyed: number;
+    undecryptableConsentsRevoked: number;
+  };
   meeting_people_link_propose: MeetingPeopleLink;
   meeting_people_link_confirm: void;
   meeting_people_link_reject: void;
@@ -657,7 +675,10 @@ export type MeetingIntelligenceService = {
   people: (scope: MeetingScope) => Promise<MeetingPeopleSnapshot>;
   createPersonProfile: (projectId: string, displayName: string) => Promise<MeetingPeopleProfile>;
   updatePersonProfile: (projectId: string, profileId: string, expectedRevision: number, displayName: string) => Promise<MeetingPeopleProfile>;
-  archivePersonProfile: (profileId: string, expectedRevision: number) => Promise<void>;
+  archivePersonProfile: (
+    profileId: string,
+    expectedRevision: number,
+  ) => Promise<{ voiceConsentsRevoked: number; voiceSamplesDestroyed: number; undecryptableConsentsRevoked: number }>;
   proposeSpeakerIdentity: (request: MeetingPeopleLinkProposalRequest) => Promise<MeetingPeopleLink>;
   confirmSpeakerIdentity: (request: MeetingPeopleLinkMutationRequest) => Promise<void>;
   rejectSpeakerIdentity: (request: MeetingPeopleLinkMutationRequest) => Promise<void>;

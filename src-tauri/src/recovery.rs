@@ -219,7 +219,7 @@ fn terminalize_stale_jobs(storage: &genesis_block_native::Storage) -> Result<usi
             // Leave the engine's own work alone: it resumes these itself,
             // and terminalising a queued row at startup is precisely the
             // behaviour the durable queue exists to replace.
-            if crate::job_engine::JobKind::parse(&job_type).is_some() {
+            if crate::job_engine::JobKind::parse_stored(&job_type).is_some() {
                 continue;
             }
             let _ = crate::set_job_status(

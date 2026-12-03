@@ -729,8 +729,9 @@ export async function fetchAndTranscribe(url: string, projectId?: string): Promi
 
 /**
  * A file the project has exported. `kind` matches the `export_artifacts`
- * enum: `wav`/`mp3` source-audio exports, `srt`/`vtt` subtitle renders, and
- * `txt` from a meeting summary.
+ * enum: `wav`/`mp3` source-audio exports, `srt`/`vtt` subtitle renders,
+ * `txt`/`json` transcript renders from the same job, and `txt` from a
+ * meeting summary or task export.
  */
 export type ExportArtifact = {
   id: string;

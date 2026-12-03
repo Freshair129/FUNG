@@ -1535,18 +1535,20 @@ pub(crate) struct OsKnowledgeKeyBackend;
 
 static NATIVE_KNOWLEDGE_KEYRING_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
+/// Named machine-wide mutex that serializes keyring writes across app
+/// processes (a no-op off Windows). Shared by knowledge and People keys.
 #[cfg(windows)]
-struct NativeKeyringProcessLock {
+pub(crate) struct NativeKeyringProcessLock {
     handle: windows_sys::Win32::Foundation::HANDLE,
     owned: bool,
 }
 
 #[cfg(not(windows))]
-struct NativeKeyringProcessLock;
+pub(crate) struct NativeKeyringProcessLock;
 
 #[cfg(windows)]
 impl NativeKeyringProcessLock {
-    fn acquire(name: &str) -> Result<Self, String> {
+    pub(crate) fn acquire(name: &str) -> Result<Self, String> {
         use std::ptr::null;
         use windows_sys::Win32::{
             Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0},
@@ -1574,7 +1576,7 @@ impl NativeKeyringProcessLock {
         }
     }
 
-    fn release(mut self) -> Result<(), String> {
+    pub(crate) fn release(mut self) -> Result<(), String> {
         use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::ReleaseMutex};
 
         let released = unsafe { ReleaseMutex(self.handle) } != 0;
@@ -1606,11 +1608,11 @@ impl Drop for NativeKeyringProcessLock {
 
 #[cfg(not(windows))]
 impl NativeKeyringProcessLock {
-    fn acquire(_name: &str) -> Result<Self, String> {
+    pub(crate) fn acquire(_name: &str) -> Result<Self, String> {
         Ok(Self)
     }
 
-    fn release(self) -> Result<(), String> {
+    pub(crate) fn release(self) -> Result<(), String> {
         Ok(())
     }
 }

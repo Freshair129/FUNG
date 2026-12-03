@@ -297,6 +297,9 @@ const PEOPLE_ERROR_MESSAGES: Array<[string, string]> = [
   // before the generic frontier-conflict entry because an archive error can
   // carry both texts.
   ["VOICE_ALREADY_REVOKED", "ถอนสิทธิ์จำเสียงของบุคคลนี้แล้ว แต่ยังเก็บเข้าคลังไม่สำเร็จ กรุณากดเก็บเข้าคลังอีกครั้ง"],
+  // The vault key is missing but People rows sealed with it still exist: a
+  // new key would orphan them, so creating a person is refused.
+  ["PEOPLE_KEY_UNAVAILABLE", "ไม่พบกุญแจของ vault People ในเครื่องนี้ แต่ยังมีข้อมูลบุคคลที่เข้ารหัสด้วยกุญแจเดิมอยู่ จึงยังเพิ่มบุคคลไม่ได้ และไม่มีข้อมูลถูกเปลี่ยน กรุณากู้คืนกุญแจเดิมจากเครื่องเดิมหรือข้อมูลสำรอง แล้วลองใหม่"],
   ["VOICE_KEY_UNAVAILABLE", VOICE_KEY_RECOVERY_MESSAGE],
   ["VOICE_REVOKE_SUSPECTED_KEY_PROBLEM", VOICE_KEY_RECOVERY_MESSAGE],
   ["VOICE_REVOKE_FAILED", "ถอนสิทธิ์จำเสียงก่อนเก็บเข้าคลังไม่สำเร็จ (ไม่มีข้อมูลถูกเปลี่ยน) กรุณาลองใหม่"],

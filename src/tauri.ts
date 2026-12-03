@@ -1210,6 +1210,22 @@ export async function closeWindow(): Promise<void> {
   await getCurrentWindow().close();
 }
 
+/** Sent when closing waits for a running job to finish (#129). */
+export type AppClosePending = { jobLabel: string };
+
+export async function onAppClosePending(
+  handler: (payload: AppClosePending) => void,
+): Promise<() => void> {
+  if (!canInvoke()) return () => undefined;
+  return listen<AppClosePending>("app-close-pending", (event) => handler(event.payload));
+}
+
+/** Stops waiting: asks the running job to stop and closes FUNG. */
+export async function closeAppNow(): Promise<void> {
+  if (!canInvoke()) return;
+  await invoke<void>("desktop_close_now");
+}
+
 export async function openExternalAccountPortal(): Promise<void> {
   if (canInvoke()) {
     await invoke<void>("open_external_account_portal");

@@ -86,6 +86,13 @@ const contracts = runCommonJs(
   },
 );
 
+const routedPlanMemoryPath = fileURLToPath(new URL("../src/lib/routedPlanMemory.ts", import.meta.url));
+const routedPlanMemory = runCommonJs(
+  transpile(await readFile(routedPlanMemoryPath, "utf8"), routedPlanMemoryPath),
+  routedPlanMemoryPath,
+  {},
+);
+
 const reactStub = {
   useCallback: (callback) => callback,
   useEffect: () => undefined,
@@ -125,6 +132,7 @@ const workspace = runCommonJs(
     "../ExternalMeetingToolsPanel": { ExternalMeetingToolsPanel: () => null },
     "../../tauri": {},
     "../../lib/meetingSummaries": {},
+    "../../lib/routedPlanMemory": routedPlanMemory,
     "./contracts": contracts,
   },
 );

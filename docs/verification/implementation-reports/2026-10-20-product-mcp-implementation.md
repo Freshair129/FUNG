@@ -1,8 +1,8 @@
 ---
-version: "0.1.7b"
+version: "0.1.8b"
 created_at: "2026-10-20"
 last_update: "2026-12-03"
-status: "under review"
+status: "accepted"
 superseded_by: null
 attributes:
   domain: "product-mcp"
@@ -278,10 +278,30 @@ physical table naming (`app_<namespace>__<table>`). The query-plan test fails
 if that naming changes. MCP-02 stays `REVIEW` until an independent review
 accepts the fix.
 
+## Acceptance 2026-12-03
+
+MCP-02 is **accepted by the lead agent under the owner's delegation on
+2026-12-03; not a human acceptance**. The owner delegated approval decisions
+for the overnight run to the lead agent.
+
+Basis: two independent agent reviews of the pagination fix (the first
+round's two majors were fixed; the re-review returned READY: yes), CI green,
+and PR #162 merged to `main`.
+
+Recorded residuals:
+
+1. Empty job-list pages that still carry a continuation cursor hint that
+   hidden rows sort later. This predates the fix and is documented in
+   contract v0.1.5b.
+2. The cursor restart lifetime is untested: the cursor key is a static
+   per-process value.
+3. No packaged-app or real MCP-client re-run was done for the pagination fix.
+
 ## Version Diff
 
 | Version | Change |
 | --- | --- |
+| 0.1.8b | Recorded MCP-02 acceptance by the lead agent under the owner's delegation (not a human acceptance) with three residuals. |
 | 0.1.7b | Addendum updated after agent re-review (READY: yes): encode-side cursor id limit, contract status note, residuals recorded. Earlier in 0.1.7b: addendum updated after independent review of the fix: sealed (AEAD) job-list cursor, contract v0.1.5b pagination clarification, UUIDv4 ordering caveat, corrected read-bound wording. Front-matter `version` now matches this table; it had stayed at 0.1.3b through 0.1.4b and 0.1.5b. |
 | 0.1.6b | Added 2026-12-03 addendum: P2 job-list pagination finding patched with a keyed primary-key seek and bounded-read tests; independent re-review still pending. |
 | 0.1.5b | Added current-HEAD synthetic CPU workflow PASS; retained the independent P2 finding and explicit native mic-signal limitation. |

@@ -101,7 +101,7 @@
 }
 
 .account-settings-input:focus {
-  outline: none;
+  outline: 2px solid transparent; /* visible in forced-colors mode */
   border-color: var(--fung-focus);
 }
 
@@ -360,4 +360,8 @@
 
 .theme-dark .account-settings-device-info small {
   color: var(--fung-text-secondary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .account-settings-panel { animation: none; }
 }

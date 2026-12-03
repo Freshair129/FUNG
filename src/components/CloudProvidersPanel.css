@@ -231,3 +231,7 @@
 .cloud-providers-input--narrow { max-width: 100px; }
 .cloud-providers-badge { font-size: 0.75rem; color: var(--fung-state-local-fg); margin-left: 8px; }
 .theme-dark .cloud-providers-badge { color: var(--fung-state-local-fg); }
+
+@media (prefers-reduced-motion: reduce) {
+  .cloud-providers-switch i { transition: none; }
+}

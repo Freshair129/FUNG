@@ -9,7 +9,8 @@
 //!
 //! Endpoints (nothing else is reachable):
 //! - Trello: `GET /1/boards/{id}` (test + list picker), `POST /1/cards`
-//! - Notion: `GET /v1/databases/{id}` (test + property picker), `POST /v1/pages`
+//! - Notion: `GET /v1/databases/{id}` and `GET /v1/data_sources/{id}`
+//!   (test + data source and property picker), `POST /v1/pages`
 //!
 //! @req FR-122 — Trello and Notion task destinations
 //! @req FR-123 — per-task send status and duplicate protection
@@ -21,6 +22,7 @@ use crate::meeting_tasks::{self, MeetingTask};
 use crate::task_dispatch::{
     self, audit, credential_account, short_text, text, validate_token, CredentialStore, HttpReply,
     TaskDispatchStatus, DESTINATION_COLUMNS, MAX_RESPONSE_BYTES, STATUS_FAILED, STATUS_SENT,
+    STATUS_UNKNOWN,
 };
 use genesis_block_native::{RelationalRowMutation, Storage};
 use serde::{Deserialize, Serialize};
@@ -34,8 +36,18 @@ const TRELLO_CARDS_PATH: &str = "/1/cards";
 const TRELLO_BOARDS_PATH: &str = "/1/boards/";
 const NOTION_PAGES_PATH: &str = "/v1/pages";
 const NOTION_DATABASES_PATH: &str = "/v1/databases/";
+const NOTION_DATA_SOURCES_PATH: &str = "/v1/data_sources/";
 /// Pinned so a Notion API change cannot silently change what FUNG sends.
-pub(crate) const NOTION_VERSION: &str = "2022-06-28";
+/// From 2025-09-03 a database holds one or more data sources and pages are
+/// created in a data source; 2022-06-28 fails once a database has two.
+pub(crate) const NOTION_VERSION: &str = "2026-03-11";
+/// Notion's limit for one rich text `text.content`, in UTF-16 units.
+const NOTION_TEXT_LIMIT: usize = 2000;
+/// Notion's limit for the items of one rich text array.
+const NOTION_RICH_TEXT_ITEMS: usize = 100;
+/// The title property's id is always `title`, whatever its name.
+const NOTION_TITLE_ID: &str = "title";
+const MAX_DATA_SOURCES: usize = 10;
 /// §7.2: one approval covers at most 20 tasks.
 pub(crate) const MAX_PER_PREVIEW: usize = 20;
 const MAX_OPTIONS: usize = 200;
@@ -43,7 +55,6 @@ const MAX_PROPERTY_CHARS: usize = 100;
 const MAX_LABEL_CHARS: usize = 80;
 
 pub(crate) const STATUS_SENDING: &str = "sending";
-pub(crate) const STATUS_UNKNOWN: &str = "unknown";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TrackerKind {
@@ -101,27 +112,38 @@ impl TrackerKind {
         }
     }
 
+    fn read_prefixes(self) -> &'static [&'static str] {
+        match self {
+            Self::Trello => &[TRELLO_BOARDS_PATH],
+            Self::Notion => &[NOTION_DATABASES_PATH, NOTION_DATA_SOURCES_PATH],
+        }
+    }
+
     fn error(self, what: &str) -> String {
         format!("{}_{what}", self.code())
     }
 }
 
-/// Only the create endpoint and the one read endpoint of each tracker.
+/// Only the create endpoint and the read endpoints of each tracker.
 pub(crate) fn endpoint_allowed(kind: TrackerKind, method: &str, url: &str) -> bool {
     match method {
         "POST" => url == kind.create_url(),
-        "GET" => {
-            let prefix = match kind {
-                TrackerKind::Trello => format!("{TRELLO_ORIGIN}{TRELLO_BOARDS_PATH}"),
-                TrackerKind::Notion => format!("{NOTION_ORIGIN}{NOTION_DATABASES_PATH}"),
-            };
-            url.strip_prefix(&prefix).is_some_and(|rest| {
-                let id = rest.split('?').next().unwrap_or_default();
-                !id.is_empty() && id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
-            })
-        }
+        "GET" => kind.read_prefixes().iter().any(|path| {
+            url.strip_prefix(&format!("{}{path}", kind.origin()))
+                .is_some_and(|rest| {
+                    let id = rest.split('?').next().unwrap_or_default();
+                    !id.is_empty() && id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+                })
+        }),
         _ => false,
     }
+}
+
+/// Hosts of Notion links people paste and Notion returns. `app.notion.com`
+/// is the link domain since June 2026; the notion.so links still open.
+fn notion_link_host(host: &str) -> bool {
+    matches!(host, "notion.so" | "www.notion.so" | "app.notion.com")
+        || host.ends_with(".notion.site")
 }
 
 // ---------------------------------------------------------------------------
@@ -129,7 +151,7 @@ pub(crate) fn endpoint_allowed(kind: TrackerKind, method: &str, url: &str) -> bo
 //
 // Stored in `task_destinations` (schema v19) without a new column:
 // `base_url` = the fixed API origin, `workspace_code` = board / database id,
-// `project_code` = Trello list id / Notion title property,
+// `project_code` = Trello list id / Notion data source id,
 // `workstream_code` = Notion date property.
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -142,12 +164,12 @@ pub(crate) struct TrackerDestination {
     pub(crate) host: String,
     /// Trello board id, or Notion database id.
     pub(crate) container_id: String,
-    /// Trello list id, or the Notion database's title property.
+    /// Trello list id, or the Notion data source id.
     pub(crate) target: Option<String>,
     /// Notion only: the date property that receives the due date.
     pub(crate) date_property: Option<String>,
     pub(crate) has_credentials: bool,
-    /// Has everything a send needs (a list, or a title property).
+    /// Has everything a send needs (a list, or a data source).
     pub(crate) ready: bool,
     pub(crate) updated_at: String,
     #[serde(skip)]
@@ -221,9 +243,7 @@ pub(crate) fn parse_notion_database(raw: &str) -> Result<String, String> {
     let segment = match url::Url::parse(raw) {
         Ok(url) => {
             let host = url.host_str().unwrap_or_default();
-            let host_ok =
-                matches!(host, "notion.so" | "www.notion.so") || host.ends_with(".notion.site");
-            if url.scheme() != "https" || !host_ok {
+            if url.scheme() != "https" || !notion_link_host(host) {
                 return Err("notion_database_invalid".into());
             }
             url.path_segments()
@@ -235,16 +255,31 @@ pub(crate) fn parse_notion_database(raw: &str) -> Result<String, String> {
         }
         Err(_) => raw.to_owned(),
     };
+    notion_id_tail(&segment).ok_or_else(|| "notion_database_invalid".into())
+}
+
+/// A Notion data source id: a UUID, with or without dashes.
+pub(crate) fn parse_notion_data_source(raw: &str) -> Result<String, String> {
+    let raw = raw.trim();
+    let compact = raw.chars().filter(|ch| *ch != '-').count();
+    if compact != 32 {
+        return Err("notion_data_source_invalid".into());
+    }
+    notion_id_tail(raw).ok_or_else(|| "notion_data_source_invalid".into())
+}
+
+/// The last 32 hex characters (dashes ignored) as a dashed, lowercase UUID.
+fn notion_id_tail(segment: &str) -> Option<String> {
     let compact: Vec<char> = segment.chars().filter(|ch| *ch != '-').collect();
     if compact.len() < 32 {
-        return Err("notion_database_invalid".into());
+        return None;
     }
     let tail: String = compact[compact.len() - 32..].iter().collect();
     if !is_hex(&tail, 32) {
-        return Err("notion_database_invalid".into());
+        return None;
     }
     let tail = tail.to_ascii_lowercase();
-    Ok(format!(
+    Some(format!(
         "{}-{}-{}-{}-{}",
         &tail[0..8],
         &tail[8..12],
@@ -267,7 +302,12 @@ fn property_name(value: Option<&str>, field: &str) -> Result<Option<String>, Str
 
 fn destination_from_row(row: &Value, has_credentials: bool) -> Option<TrackerDestination> {
     let kind = TrackerKind::parse(&text(row, "task_destinations.kind")?).ok()?;
-    let target = text(row, "task_destinations.project_code");
+    // A Notion destination saved before data sources kept a property name
+    // here; it must be tested and saved again.
+    let target = text(row, "task_destinations.project_code").filter(|target| match kind {
+        TrackerKind::Trello => true,
+        TrackerKind::Notion => parse_notion_data_source(target).is_ok(),
+    });
     Some(TrackerDestination {
         id: text(row, "task_destinations.id")?,
         project_id: text(row, "task_destinations.project_id")?,
@@ -366,7 +406,13 @@ pub(crate) fn save_destination(
         ),
         TrackerKind::Notion => (
             parse_notion_database(&input.container)?,
-            property_name(input.target.as_deref(), "notion_title_property")?,
+            input
+                .target
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(parse_notion_data_source)
+                .transpose()?,
             property_name(input.date_property.as_deref(), "notion_date_property")?,
         ),
     };
@@ -569,14 +615,23 @@ pub(crate) struct NamedOption {
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct NotionDataSource {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    /// The name of its title property (every data source has one).
+    pub(crate) title_property: Option<String>,
+    /// Properties of type `date`.
+    pub(crate) date_properties: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct TrackerOptions {
     pub(crate) container_name: Option<String>,
     /// Trello: the open lists of the board.
     pub(crate) lists: Vec<NamedOption>,
-    /// Notion: the database's title property (every database has one).
-    pub(crate) title_property: Option<String>,
-    /// Notion: properties of type `date`.
-    pub(crate) date_properties: Vec<String>,
+    /// Notion: the database's data sources (at most 10 are read).
+    pub(crate) data_sources: Vec<NotionDataSource>,
 }
 
 fn plain_title(value: Option<&Value>) -> Option<String> {
@@ -616,29 +671,71 @@ pub(crate) fn options_from_reply(kind: TrackerKind, body: &Value) -> TrackerOpti
                 .unwrap_or_default(),
             ..TrackerOptions::default()
         },
-        TrackerKind::Notion => {
-            let properties = body.get("properties").and_then(Value::as_object);
-            let of_type = |kind: &str| -> Vec<String> {
-                let mut names: Vec<String> = properties
-                    .into_iter()
-                    .flatten()
-                    .filter(|(_, property)| {
-                        property.get("type").and_then(Value::as_str) == Some(kind)
-                    })
-                    .map(|(name, _)| name.clone())
-                    .filter(|name| name.chars().count() <= MAX_PROPERTY_CHARS)
-                    .take(MAX_OPTIONS)
-                    .collect();
-                names.sort();
-                names
-            };
-            TrackerOptions {
-                container_name: plain_title(body.get("title")),
-                title_property: of_type("title").into_iter().next(),
-                date_properties: of_type("date"),
-                ..TrackerOptions::default()
-            }
-        }
+        TrackerKind::Notion => TrackerOptions {
+            container_name: plain_title(body.get("title")),
+            ..TrackerOptions::default()
+        },
+    }
+}
+
+/// The data sources listed by `GET /v1/databases/{id}`: (id, name).
+pub(crate) fn notion_data_source_ids(body: &Value) -> Vec<(String, String)> {
+    body.get("data_sources")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|source| {
+            let id = parse_notion_data_source(source.get("id").and_then(Value::as_str)?).ok()?;
+            let name = source
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.trim().is_empty())
+                .map(short_text)
+                .unwrap_or_else(|| id.clone());
+            Some((id, name))
+        })
+        .take(MAX_DATA_SOURCES)
+        .collect()
+}
+
+/// One data source from `GET /v1/data_sources/{id}`.
+pub(crate) fn notion_data_source(id: &str, name: &str, body: &Value) -> NotionDataSource {
+    let properties = body.get("properties").and_then(Value::as_object);
+    let of_type = |kind: &str| -> Vec<String> {
+        let mut names: Vec<String> = properties
+            .into_iter()
+            .flatten()
+            .filter(|(_, property)| property.get("type").and_then(Value::as_str) == Some(kind))
+            .map(|(name, _)| name.clone())
+            .filter(|name| name.chars().count() <= MAX_PROPERTY_CHARS)
+            .take(MAX_OPTIONS)
+            .collect();
+        names.sort();
+        names
+    };
+    NotionDataSource {
+        id: id.to_owned(),
+        name: plain_title(body.get("title")).unwrap_or_else(|| name.to_owned()),
+        title_property: of_type("title").into_iter().next(),
+        date_properties: of_type("date"),
+    }
+}
+
+fn read(
+    transport: &dyn TrackerTransport,
+    kind: TrackerKind,
+    secret: &str,
+    url: String,
+) -> Result<Value, String> {
+    let request = OutboundRequest {
+        method: "GET",
+        url,
+        body: None,
+    };
+    match transport.send(kind, secret, &request) {
+        Ok(reply) if (200..300).contains(&reply.status) => Ok(reply.body),
+        Ok(reply) => Err(error_code(kind, reply.status)),
+        Err(SendFailure::NotSent(code) | SendFailure::Unknown(code)) => Err(code),
     }
 }
 
@@ -656,27 +753,60 @@ pub(crate) fn fetch_options(
     let secret = credentials
         .get(&destination.credential_account)?
         .ok_or_else(|| "token_missing".to_string())?;
-    let request = OutboundRequest {
-        method: "GET",
-        url: kind.read_url(&destination.container_id),
-        body: None,
-    };
-    let outcome = match transport.send(kind, &secret, &request) {
-        Ok(reply) if (200..300).contains(&reply.status) => {
-            Ok(options_from_reply(kind, &reply.body))
+    let mut resolved_board = None;
+    let outcome = read(
+        transport,
+        kind,
+        &secret,
+        kind.read_url(&destination.container_id),
+    )
+    .and_then(|body| {
+        let mut options = options_from_reply(kind, &body);
+        match kind {
+            // Keep the board's 24-hex id: Trello documents board ids, not
+            // the short link in the board URL.
+            TrackerKind::Trello => {
+                resolved_board = body
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::to_ascii_lowercase)
+                    .filter(|id| is_hex(id, 24) && *id != destination.container_id);
+            }
+            TrackerKind::Notion => {
+                for (id, name) in notion_data_source_ids(&body) {
+                    let url = format!("{NOTION_ORIGIN}{NOTION_DATA_SOURCES_PATH}{id}");
+                    let source = read(transport, kind, &secret, url)?;
+                    options
+                        .data_sources
+                        .push(notion_data_source(&id, &name, &source));
+                }
+                if options.data_sources.is_empty() {
+                    return Err("notion_no_data_source".into());
+                }
+            }
         }
-        Ok(reply) => Err(error_code(kind, reply.status)),
-        Err(SendFailure::NotSent(code) | SendFailure::Unknown(code)) => Err(code),
-    };
-    ga::commit_rows(
-        storage,
-        vec![audit(
-            project_id,
-            "task_destination.tested",
-            json!({"destinationId": destination.id, "ok": outcome.is_ok(), "code": outcome.as_ref().err()}),
-            at,
-        )],
-    )?;
+        Ok(options)
+    });
+    let mut mutations = vec![audit(
+        project_id,
+        "task_destination.tested",
+        json!({"destinationId": destination.id, "ok": outcome.is_ok(), "code": outcome.as_ref().err()}),
+        at,
+    )];
+    if let (Ok(_), Some(board)) = (&outcome, &resolved_board) {
+        let row = stored_destination(storage, kind, project_id)?.ok_or("destination_missing")?;
+        let mut updated = Map::new();
+        for column in DESTINATION_COLUMNS {
+            let key = format!("task_destinations.{column}");
+            updated.insert(
+                (*column).to_owned(),
+                row.get(&key).cloned().unwrap_or(Value::Null),
+            );
+        }
+        updated.insert("workspace_code".into(), json!(board));
+        mutations.insert(0, ga::upsert("task_destinations", Value::Object(updated)));
+    }
+    ga::commit_rows(storage, mutations)?;
     outcome
 }
 
@@ -732,28 +862,53 @@ pub(crate) fn trello_card(list_id: &str, payload: &StandardPayload) -> Value {
     card.insert("name".into(), json!(payload.title));
     card.insert("desc".into(), json!(desc));
     card.insert("pos".into(), json!("bottom"));
-    if let Some(due) = &payload.due_date {
+    if let Some(due) = payload.due_date.as_deref().and_then(trello_due) {
         card.insert("due".into(), json!(due));
     }
     Value::Object(card)
 }
 
-fn rich_text(content: &str) -> Value {
-    json!([{"type": "text", "text": {"content": content}}])
+/// A task's `YYYY-MM-DD` due date as 17:00 on that day in Thailand
+/// (UTC+7), written in UTC. A bare date would be read as midnight UTC.
+pub(crate) fn trello_due(date: &str) -> Option<String> {
+    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+        .ok()
+        .map(|day| format!("{}T10:00:00.000Z", day.format("%Y-%m-%d")))
 }
 
-/// `POST /v1/pages` into a database. Only the title property (and the date
-/// property, when chosen) is set; everything else goes in the page body so
-/// it works with any database layout.
+/// Notion caps one `text.content` at 2000 UTF-16 units and a rich text
+/// array at 100 items, so long text is split (and anything past that cut).
+fn rich_text(content: &str) -> Value {
+    let mut chunks: Vec<Value> = Vec::new();
+    let mut current = String::new();
+    let mut units = 0;
+    for ch in content.chars() {
+        if units + ch.len_utf16() > NOTION_TEXT_LIMIT {
+            chunks.push(json!({"type": "text", "text": {"content": current}}));
+            current = String::new();
+            units = 0;
+        }
+        current.push(ch);
+        units += ch.len_utf16();
+    }
+    if !current.is_empty() || chunks.is_empty() {
+        chunks.push(json!({"type": "text", "text": {"content": current}}));
+    }
+    chunks.truncate(NOTION_RICH_TEXT_ITEMS);
+    Value::Array(chunks)
+}
+
+/// `POST /v1/pages` into a data source. Only the title property (by its
+/// fixed id) and the date property, when chosen, are set; everything else
+/// goes in the page body so it works with any database layout.
 pub(crate) fn notion_page(
-    database_id: &str,
-    title_property: &str,
+    data_source_id: &str,
     date_property: Option<&str>,
     payload: &StandardPayload,
 ) -> Value {
     let mut properties = Map::new();
     properties.insert(
-        title_property.into(),
+        NOTION_TITLE_ID.into(),
         json!({"title": rich_text(&payload.title)}),
     );
     if let (Some(property), Some(due)) = (date_property, &payload.due_date) {
@@ -767,7 +922,7 @@ pub(crate) fn notion_page(
         children.push(json!({"object": "block", "type": "bulleted_list_item", "bulleted_list_item": {"rich_text": rich_text(&line)}}));
     }
     json!({
-        "parent": {"database_id": database_id},
+        "parent": {"type": "data_source_id", "data_source_id": data_source_id},
         "properties": Value::Object(properties),
         "children": children,
     })
@@ -874,12 +1029,7 @@ fn body_for(destination: &TrackerDestination, payload: &StandardPayload) -> Resu
         .ok_or_else(|| "destination_incomplete".to_string())?;
     Ok(match TrackerKind::parse(&destination.kind)? {
         TrackerKind::Trello => trello_card(target, payload),
-        TrackerKind::Notion => notion_page(
-            &destination.container_id,
-            target,
-            destination.date_property.as_deref(),
-            payload,
-        ),
+        TrackerKind::Notion => notion_page(target, destination.date_property.as_deref(), payload),
     })
 }
 
@@ -1022,9 +1172,7 @@ pub(crate) fn trusted_external_url(kind: TrackerKind, raw: &str) -> bool {
         && raw.len() <= 500
         && match kind {
             TrackerKind::Trello => host == "trello.com",
-            TrackerKind::Notion => {
-                matches!(host, "notion.so" | "www.notion.so") || host.ends_with(".notion.site")
-            }
+            TrackerKind::Notion => notion_link_host(host),
         }
 }
 
@@ -1055,8 +1203,9 @@ fn classify(kind: TrackerKind, result: Result<HttpReply, SendFailure>) -> ItemRe
                 stop: false,
             }
         }
-        // A server error may or may not have created the card or page.
-        Ok(reply) if reply.status >= 500 => ItemResult {
+        // A server error, or a conflict while writing, may or may not have
+        // created the card or page.
+        Ok(reply) if reply.status >= 500 || reply.status == 409 => ItemResult {
             status: STATUS_UNKNOWN,
             code: Some(error_code(kind, reply.status)),
             external_ref: None,
@@ -1305,6 +1454,8 @@ mod tests {
 
     const LIST: &str = "5f1e2d3c4b5a69788796a5b4";
     const DB: &str = "1a2b3c4d5e6f708192a3b4c5d6e7f809";
+    const DS: &str = "9f8e7d6c-5b4a-3928-1706-f5e4d3c2b1a0";
+    const BOARD_ID: &str = "60d5ecb2a1b2c3d4e5f60718";
 
     fn open_storage() -> Storage {
         let path = std::env::temp_dir().join(format!("fung-task-trackers-{}", Uuid::new_v4()));
@@ -1378,7 +1529,7 @@ mod tests {
             container: format!(
                 "https://www.notion.so/acme/Tasks-{DB}?v=ffffffffffffffffffffffffffffffff"
             ),
-            target: Some("งาน".into()),
+            target: Some(DS.into()),
             date_property: Some("กำหนดส่ง".into()),
             token: Some("ntn_secret".into()),
             ..TrackerDestinationInput::default()
@@ -1408,6 +1559,14 @@ mod tests {
             parse_notion_database(&format!("https://acme.notion.site/งานทีม-{DB}")).unwrap(),
             uuid
         );
+        // The link domain Notion uses since June 2026.
+        assert_eq!(
+            parse_notion_database(&format!("https://app.notion.com/p/{DB}")).unwrap(),
+            uuid
+        );
+        assert_eq!(parse_notion_data_source(&DS.replace('-', "")).unwrap(), DS);
+        assert!(parse_notion_data_source("งาน").is_err());
+        assert!(parse_notion_data_source(&format!("x{DB}")).is_err());
         assert!(
             parse_notion_database("https://evil.example/x-1a2b3c4d5e6f708192a3b4c5d6e7f809")
                 .is_err()
@@ -1437,7 +1596,22 @@ mod tests {
             "GET",
             &TrackerKind::Notion.read_url(DB)
         ));
+        assert!(endpoint_allowed(
+            TrackerKind::Notion,
+            "GET",
+            &format!("https://api.notion.com/v1/data_sources/{DS}")
+        ));
         for (kind, method, url) in [
+            (
+                TrackerKind::Notion,
+                "GET",
+                "https://api.notion.com/v1/users/me",
+            ),
+            (
+                TrackerKind::Trello,
+                "GET",
+                "https://api.trello.com/v1/data_sources/x",
+            ),
             (
                 TrackerKind::Trello,
                 "POST",
@@ -1564,7 +1738,7 @@ mod tests {
         .unwrap();
         let fake = FakeTracker::new(vec![reply(
             200,
-            json!({"name":"Team","lists":[{"id":LIST,"name":"To do"},{"id":"bad","name":"x"}]}),
+            json!({"id":BOARD_ID,"name":"Team","lists":[{"id":LIST,"name":"To do"},{"id":"bad","name":"x"}]}),
         )]);
         let options = fetch_options(
             &storage,
@@ -1593,13 +1767,84 @@ mod tests {
             "credentials never ride in the URL"
         );
 
-        let notion = options_from_reply(
+        // The short link in the board URL is replaced by the board's id.
+        let saved = get_destination(&storage, &credentials, "p1", TrackerKind::Trello)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.container_id, BOARD_ID);
+        assert!(saved.has_credentials);
+
+        // Notion: the database lists its data sources, each read on its own.
+        save_destination(
+            &storage,
+            &credentials,
+            "p1",
             TrackerKind::Notion,
-            &json!({"title":[{"plain_text":"งานทีม"}],"properties":{"งาน":{"type":"title"},"กำหนดส่ง":{"type":"date"},"Done":{"type":"checkbox"}}}),
-        );
+            TrackerDestinationInput {
+                target: None,
+                ..notion_input()
+            },
+            "t1",
+        )
+        .unwrap();
+        let notion_fake = FakeTracker::new(vec![
+            reply(
+                200,
+                json!({"object":"database","title":[{"plain_text":"งานทีม"}],"data_sources":[{"id":DS,"name":"Tasks"},{"id":"bad","name":"x"}]}),
+            ),
+            reply(
+                200,
+                json!({"object":"data_source","title":[{"plain_text":"งาน"}],"properties":{"ชื่องาน":{"id":"title","type":"title"},"กำหนดส่ง":{"id":"a1","type":"date"},"Done":{"id":"b2","type":"checkbox"}}}),
+            ),
+        ]);
+        let notion = fetch_options(
+            &storage,
+            &credentials,
+            &notion_fake,
+            "p1",
+            TrackerKind::Notion,
+            "t2",
+        )
+        .unwrap();
         assert_eq!(notion.container_name.as_deref(), Some("งานทีม"));
-        assert_eq!(notion.title_property.as_deref(), Some("งาน"));
-        assert_eq!(notion.date_properties, vec!["กำหนดส่ง".to_string()]);
+        assert_eq!(
+            notion.data_sources,
+            vec![NotionDataSource {
+                id: DS.into(),
+                name: "งาน".into(),
+                title_property: Some("ชื่องาน".into()),
+                date_properties: vec!["กำหนดส่ง".into()],
+            }]
+        );
+        let urls: Vec<String> = notion_fake
+            .requests
+            .borrow()
+            .iter()
+            .map(|(_, _, request)| request.url.clone())
+            .collect();
+        assert_eq!(
+            urls,
+            vec![
+                format!(
+                    "https://api.notion.com/v1/databases/{}",
+                    parse_notion_database(DB).unwrap()
+                ),
+                format!("https://api.notion.com/v1/data_sources/{DS}"),
+            ]
+        );
+        let empty = FakeTracker::new(vec![reply(200, json!({"data_sources":[]}))]);
+        assert_eq!(
+            fetch_options(
+                &storage,
+                &credentials,
+                &empty,
+                "p1",
+                TrackerKind::Notion,
+                "t3"
+            )
+            .unwrap_err(),
+            "notion_no_data_source"
+        );
 
         let denied = FakeTracker::new(vec![reply(401, json!({}))]);
         assert_eq!(
@@ -1639,15 +1884,39 @@ mod tests {
         let desc = card["desc"].as_str().unwrap();
         assert!(desc.contains("ผู้รับผิดชอบ: Nok") && desc.contains("ความสำคัญ: สูง"));
         assert!(desc.contains("รหัสอ้างอิง FUNG: fung-0123456789ab"));
-        let page = notion_page(DB, "งาน", Some("กำหนดส่ง"), &payload);
-        assert_eq!(page["parent"]["database_id"], DB);
+        // 17:00 in Thailand, not midnight UTC.
+        assert_eq!(card["due"], "2026-12-05T10:00:00.000Z");
+        let page = notion_page(DS, Some("กำหนดส่ง"), &payload);
         assert_eq!(
-            page["properties"]["งาน"]["title"][0]["text"]["content"],
+            page["parent"],
+            json!({"type":"data_source_id","data_source_id":DS})
+        );
+        assert_eq!(
+            page["properties"]["title"]["title"][0]["text"]["content"],
             "Send the budget"
         );
         assert_eq!(page["properties"]["กำหนดส่ง"]["date"]["start"], "2026-12-05");
-        let without_date = notion_page(DB, "Name", None, &payload);
+        let without_date = notion_page(DS, None, &payload);
         assert_eq!(without_date["properties"].as_object().unwrap().len(), 1);
+
+        // Long text is split at Notion's 2000-unit limit, counting UTF-16.
+        let long = format!("{}{}", "ก".repeat(1999), "😀x");
+        let parts = rich_text(&long);
+        let parts = parts.as_array().unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(
+            parts[0]["text"]["content"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            1999
+        );
+        assert_eq!(parts[1]["text"]["content"], "😀x");
+        assert_eq!(
+            rich_text(&"a".repeat(2000 * 150)).as_array().unwrap().len(),
+            100
+        );
         for body in [card.to_string(), page.to_string()] {
             for forbidden in ["ส่งงบภายในศุกร์", "s1", "confidence", "C:\\", "file://"]
             {
@@ -1920,6 +2189,19 @@ mod tests {
             classify(TrackerKind::Trello, reply(502, json!({}))).status,
             STATUS_UNKNOWN
         );
+        let conflict = classify(TrackerKind::Notion, reply(409, json!({})));
+        assert_eq!(
+            (conflict.status, conflict.code.as_deref(), conflict.stop),
+            (STATUS_UNKNOWN, Some("notion_conflict"), true)
+        );
+        assert!(trusted_external_url(
+            TrackerKind::Notion,
+            "https://app.notion.com/p/abc"
+        ));
+        assert!(!trusted_external_url(
+            TrackerKind::Notion,
+            "https://app.notion.com.evil.example/p/abc"
+        ));
         let bad = classify(
             TrackerKind::Notion,
             reply(400, json!({"code":"validation_error"})),
@@ -1938,6 +2220,48 @@ mod tests {
             Err(SendFailure::NotSent("trello_unreachable".into())),
         );
         assert_eq!((offline.status, offline.stop), (STATUS_FAILED, true));
+    }
+
+    #[test]
+    fn a_notion_destination_saved_before_data_sources_must_be_tested_again() {
+        let storage = open_storage();
+        seed(&storage, 1);
+        let credentials = MemoryCredentials::default();
+        save_destination(
+            &storage,
+            &credentials,
+            "p1",
+            TrackerKind::Notion,
+            notion_input(),
+            "t1",
+        )
+        .unwrap();
+        let row = stored_destination(&storage, TrackerKind::Notion, "p1")
+            .unwrap()
+            .unwrap();
+        let mut old = Map::new();
+        for column in DESTINATION_COLUMNS {
+            old.insert(
+                (*column).to_owned(),
+                row[format!("task_destinations.{column}").as_str()].clone(),
+            );
+        }
+        // Before data sources, the title property's name was stored here.
+        old.insert("project_code".into(), json!("งาน"));
+        ga::commit_rows(
+            &storage,
+            vec![ga::upsert("task_destinations", Value::Object(old))],
+        )
+        .unwrap();
+        let destination = get_destination(&storage, &credentials, "p1", TrackerKind::Notion)
+            .unwrap()
+            .unwrap();
+        assert!(!destination.ready);
+        assert_eq!(
+            build_preview(&storage, &credentials, "p1", "r1", TrackerKind::Notion, &[])
+                .unwrap_err(),
+            "destination_incomplete"
+        );
     }
 
     #[test]

@@ -102,11 +102,16 @@ export function TrackerDispatchSection({ projectId, recordingId, kind, confirmed
   const testConnection = () => void act(async () => {
     const result = await trackerDestinationOptions(projectId, kind);
     setOptions(result);
-    setForm((current) => ({
-      ...current,
-      target: kind === "notion" ? (result.titleProperty ?? "") : (result.lists.some((list) => list.id === current.target) ? current.target : (result.lists[0]?.id ?? "")),
-      dateProperty: kind === "notion" && result.dateProperties.includes(current.dateProperty) ? current.dateProperty : "",
-    }));
+    setForm((current) => {
+      const choices = kind === "notion" ? result.dataSources : result.lists;
+      const target = choices.some((item) => item.id === current.target) ? current.target : (choices[0]?.id ?? "");
+      const source = result.dataSources.find((item) => item.id === target);
+      return {
+        ...current,
+        target,
+        dateProperty: source?.dateProperties.includes(current.dateProperty) ? current.dateProperty : "",
+      };
+    });
     setMessage(`เชื่อมต่อ ${name} ได้${result.containerName ? ` · ${result.containerName}` : ""}`);
   });
 
@@ -158,7 +163,7 @@ export function TrackerDispatchSection({ projectId, recordingId, kind, confirmed
           value={form.container}
           required
           inputMode="url"
-          placeholder={kind === "trello" ? "https://trello.com/b/…" : "https://www.notion.so/…"}
+          placeholder={kind === "trello" ? "https://trello.com/b/…" : "https://app.notion.com/…"}
           onChange={(event) => setForm({ ...form, container: event.target.value })}
         />
       </label>
@@ -186,6 +191,7 @@ export function TrackerDispatchSection({ projectId, recordingId, kind, confirmed
     </form>
   );
 
+  const notionSource = options?.dataSources.find((source) => source.id === form.target) ?? null;
   const targetPicker = options ? (
     <div className="meeting-tasks__form" role="group" aria-label={`เลือกที่ลงงานใน ${name}`}>
       {kind === "trello" ? (
@@ -197,12 +203,20 @@ export function TrackerDispatchSection({ projectId, recordingId, kind, confirmed
         </label>
       ) : (
         <>
-          <p className="meeting-tasks__note">ชื่องานลงใน property หัวเรื่อง: <strong>{options.titleProperty ?? "ไม่พบ"}</strong></p>
+          {options.dataSources.length > 1 ? (
+            <label>
+              <span>แหล่งข้อมูลใน database ที่จะสร้างหน้า</span>
+              <select value={form.target} onChange={(event) => setForm({ ...form, target: event.target.value, dateProperty: "" })}>
+                {options.dataSources.map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
+              </select>
+            </label>
+          ) : null}
+          <p className="meeting-tasks__note">ชื่องานลงใน property หัวเรื่อง: <strong>{notionSource?.titleProperty ?? "ไม่พบ"}</strong></p>
           <label>
             <span>property วันที่สำหรับกำหนดส่ง (ไม่บังคับ)</span>
             <select value={form.dateProperty} onChange={(event) => setForm({ ...form, dateProperty: event.target.value })}>
               <option value="">ไม่ใส่ (เขียนไว้ในเนื้อหาหน้า)</option>
-              {options.dateProperties.map((property) => <option key={property} value={property}>{property}</option>)}
+              {(notionSource?.dateProperties ?? []).map((property) => <option key={property} value={property}>{property}</option>)}
             </select>
           </label>
         </>

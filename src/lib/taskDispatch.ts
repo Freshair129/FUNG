@@ -122,6 +122,7 @@ const MESSAGES: Record<string, string> = {
   token_missing: "ไม่พบ API key ของ Zuri ในเครื่อง ใส่ใหม่ในการตั้งค่า",
   token_required: "ใส่ API key ของ Zuri",
   token_invalid: "API key มีรูปแบบไม่ถูกต้อง",
+  zuri_key_invalid: "ใช้ API key ของ Zuri ที่ขึ้นต้นด้วย apik_",
   keyring_unavailable: "เปิดที่เก็บรหัสของระบบไม่ได้",
   base_url_invalid: "ที่อยู่ Zuri ไม่ถูกต้อง",
   base_url_not_https: "ที่อยู่ Zuri ต้องขึ้นต้นด้วย https://",
@@ -141,13 +142,14 @@ const MESSAGES: Record<string, string> = {
   zuri_contract: "ข้อมูลไม่ตรงกับรูปแบบที่ Zuri รับ (ปัญหาฝั่ง FUNG)",
   zuri_forbidden: "Zuri ไม่อนุญาตคำขอนี้",
   zuri_rate_limited: "ส่งถี่เกินไป รอสักครู่แล้วลองใหม่",
-  zuri_server: "Zuri ขัดข้อง ลองใหม่ภายหลัง",
+  zuri_server: "Zuri ขัดข้อง ไม่แน่ใจว่างานถูกบันทึกหรือยัง ตรวจใน Zuri ก่อนส่งอีกครั้ง",
   zuri_redirected: "Zuri ตอบกลับให้ไปที่อื่น FUNG ไม่ตามไป ตรวจที่อยู่ Zuri",
-  zuri_timeout: "Zuri ไม่ตอบภายในเวลาที่กำหนด ลองส่งอีกครั้งได้โดยไม่เกิดงานซ้ำ",
+  zuri_timeout: "Zuri ไม่ตอบภายในเวลาที่กำหนด ไม่แน่ใจว่างานถูกบันทึกหรือยัง ตรวจใน Zuri ก่อนส่งอีกครั้ง",
+  zuri_no_reply: "ส่งไปแล้วแต่ไม่ได้คำตอบจาก Zuri ไม่แน่ใจว่างานถูกบันทึกหรือยัง ตรวจใน Zuri ก่อนส่งอีกครั้ง",
   zuri_unreachable: "เชื่อมต่อ Zuri ไม่ได้ ตรวจอินเทอร์เน็ตหรือที่อยู่ Zuri",
   zuri_response_too_large: "คำตอบจาก Zuri ใหญ่ผิดปกติ จึงไม่อ่าน",
   zuri_client: "เตรียมการเชื่อมต่อไม่สำเร็จ",
-  zuri_idempotency_conflict: "งานชุดนี้เคยส่งด้วยข้อมูลอื่นแล้ว",
+  zuri_idempotency_conflict: "Zuri เคยรับงานชุดนี้ไปแล้ว ตรวจใน Zuri ว่างานครบไหม",
   zuri_rejected: "Zuri ไม่รับงานชุดนี้",
   task_dispatch_interrupted: "การส่งถูกขัดจังหวะ ลองใหม่",
 };
@@ -164,6 +166,11 @@ export function dispatchStatusLabel(status: TaskDispatchStatus | undefined): str
   if (status.targetKind && status.targetKind !== "zuri") return trackerStatusLabel(status);
   if (status.status === "sent") return "ส่งเข้า Zuri แล้ว";
   if (status.status === "failed") return `ส่งไม่สำเร็จ · ${MESSAGES[status.errorCode ?? ""] ?? "ลองใหม่"}`;
+  if (status.status === "unknown" || status.status === "sending") {
+    return status.errorCode === "zuri_idempotency_conflict"
+      ? `ไม่แน่ใจว่าส่งเข้า Zuri ครบไหม · ${MESSAGES.zuri_idempotency_conflict}`
+      : "ไม่แน่ใจว่าส่งถึง Zuri ไหม · ตรวจใน Zuri ก่อนส่งอีกครั้ง";
+  }
   return "ตรวจกับ Zuri แล้ว รอส่ง";
 }
 

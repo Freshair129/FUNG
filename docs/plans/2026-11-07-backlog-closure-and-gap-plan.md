@@ -1,7 +1,7 @@
 ---
-version: "0.1.0b"
+version: "0.1.1b"
 created_at: "2026-11-07"
-last_update: "2026-11-07"
+last_update: "2026-12-03"
 status: "candidate"
 superseded_by: null
 attributes:
@@ -101,8 +101,12 @@ races. Starts only after W2.
 
 Outcome (2026-11-07): the correction was already implemented on `main`, so no
 Luna code round was needed. A Terra coverage audit added five gap tests, and
-the playback close plan now records the scenario-to-test mapping. One residual
-remains: no test forces the exact start/expiry interleaving.
+the playback close plan now records the scenario-to-test mapping. The one
+residual (no test forced the exact start/expiry interleaving) was closed on
+2026-12-03: a `cfg(test)`-only clock probe in `ProcessOpenClaim::take_task`
+lets three deterministic CPU tests pin start-at-deadline, expiry between
+dequeue and start, and start-just-before-deadline; see the playback close plan.
+No product behavior change and no bug was found.
 
 ### W5 — #96 paired renderer-queue diagnostic (Codex, Terra/high)
 

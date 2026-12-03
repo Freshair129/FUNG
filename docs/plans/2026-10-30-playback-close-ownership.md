@@ -1,7 +1,7 @@
 ---
-version: "0.1.1b"
+version: "0.1.2b"
 created_at: "2026-10-30"
-last_update: "2026-11-07"
+last_update: "2026-12-03"
 status: "candidate"
 superseded_by: null
 attributes:
@@ -268,7 +268,7 @@ Scenario coverage (CPU unit tests in `desktop_playback.rs`):
 | --- | --- |
 | Scheduler rejection | `process_owner_scheduler_reject_before_start_rolls_back_exact_owner` |
 | Accepted but stalled | `process_owner_accepted_stalled_executor_times_out_then_late_start_rolls_back_exact_claim` |
-| Start versus timeout | Both outcomes: the stalled late-start test above; `process_owner_ready_result_polled_after_deadline_is_fenced_and_closed`; `process_owner_start_at_expired_deadline_rolls_back_before_prepare` (W4). No test forces the exact start/expiry interleaving. The boundary relies on the locked re-check in `take_task`. |
+| Start versus timeout | Both outcomes: the stalled late-start test above; `process_owner_ready_result_polled_after_deadline_is_fenced_and_closed`; `process_owner_start_at_expired_deadline_rolls_back_before_prepare` (W4). Exact interleavings (2026-12-03): `process_owner_start_at_exact_deadline_instant_loses_to_timeout_in_both_orders` (start check reads exactly the deadline, caller timer before or after); `process_owner_deadline_between_dequeue_and_start_rolls_back_exact_claim` (expiry between the first check and the started transition, with and without the caller timer firing in that window); `process_owner_start_one_tick_before_deadline_wins_then_timeout_fences_executor` (start wins, timer fires right after). |
 | Discard | `process_owner_accepted_scheduler_drop_releases_locks_before_task_destructor` |
 | Poison | `process_owner_scheduler_reject_with_poison_keeps_terminal_owner`; `process_owner_poisoned_queued_claim_never_releases_guard_on_reject_discard_or_late_start` and `process_owner_timeout_with_poisoned_queued_owner_retains_guard_and_task` (W4) |
 | Timer/runtime shutdown | `process_owner_pending_timer_runtime_drop_retains_then_discards_exact_claim` (W4) |
@@ -276,6 +276,37 @@ Scenario coverage (CPU unit tests in `desktop_playback.rs`):
 
 W4 tests were written by Codex gpt-6.1-terra (effort high) and verified on
 hosted CI, not locally. These are CPU checks, not installed or audio acceptance.
+
+### Start/expiry interleaving — closed 2026-12-03 (v0.1.2b)
+
+A `cfg(test)`-only seam, `take_task_now(TakeTaskCheck)`, replaces the two
+`Instant::now()` reads in `ProcessOpenClaim::take_task`. Non-test builds still
+call `Instant::now()`. A thread-local probe pins the executor's clock at
+`BeforeTake` and `AfterTake`. It also observes `Started`, which fires after the
+claim is in `Executing` and while the registry lock is still held. The open is
+handed off with a zero budget, so the caller's `timeout_at` fires on its first
+poll without sleeping. The test owns the supervisor queue. The three tests:
+
+- Start reads exactly the deadline: expiry wins (`>=`), the task is never
+  taken, `cancel_unstarted` rolls back the exact generation, and the caller
+  returns `PLAYBACK_OPEN_TIMEOUT`. This holds whether the caller timer fires
+  before or after the executor. Before the rollback, the claim and task capsule
+  stay retained.
+- Deadline between dequeue and start: the first check passes one tick early.
+  In the window, the caller timer fires inside the locked section (its path
+  takes no registry or capsule lock), or only the clock crosses the deadline.
+  Either way the task goes back and is rolled back once, and prepare is never
+  called.
+- Start one tick early, then the timer fires at `Started`: start wins.
+  `cancel_unstarted` refuses the started claim. The executor fails closed on
+  its spent budget before preparation, submits exactly one claim, and
+  `complete()` releases the guard once.
+
+Each test then reserves a new admission. Where the old caller is still
+pending, the test polls it after that reservation. The new guard and slot stay
+intact and no extra open claim is submitted, so no double release occurs.
+
+No product bug was found. Evidence (2026-12-03, local Windows run on this branch, not CI): the three new tests passed 20 of 20 repeated runs; the full `cargo test --lib` run passed 1251 with 0 failed and 16 ignored. These are CPU checks only, not audio or installed-app acceptance.
 
 ### Original proposal (2026-10-31)
 

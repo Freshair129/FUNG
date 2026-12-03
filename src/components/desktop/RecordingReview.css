@@ -1104,3 +1104,8 @@ fieldset.meeting-tasks__check legend {
   padding: 0 4px;
   color: var(--review-muted);
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .recording-review__pull-refresh-icon { transition: none; }
+  .recording-review__pull-refresh[data-state="refreshing"] .recording-review__pull-refresh-icon { animation-duration: 3s; }
+}

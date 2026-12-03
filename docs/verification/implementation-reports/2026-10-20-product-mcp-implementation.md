@@ -1,8 +1,8 @@
 ---
-version: "0.1.3b"
+version: "0.1.8b"
 created_at: "2026-10-20"
-last_update: "2026-10-20"
-status: "under review"
+last_update: "2026-12-03"
+status: "accepted"
 superseded_by: null
 attributes:
   domain: "product-mcp"
@@ -118,8 +118,9 @@ from this report.
 
 ## Next gate
 
-Resolve or explicitly accept the independent P2 pagination-performance
-finding before MCP-02 leaves `REVIEW`. Only after MCP-02 is accepted may the
+The independent P2 pagination-performance finding is patched (see the
+2026-12-03 addendum). An independent review must accept that fix before
+MCP-02 leaves `REVIEW`. Only after MCP-02 is accepted may the
 DAG advance to MCP-03 capture-source discovery.
 Package/client interoperability is reserved for MCP-10/MCP-18 as specified in
 the roadmap.
@@ -163,10 +164,146 @@ microphone signal from ONIKUMA or native live-capture transcript output. The
 mic input needs one short spoken-signal run to distinguish an idle/quiet room
 from a device or routing failure.
 
+## Addendum 2026-12-03 — P2 job-list pagination finding patched
+
+**Finding (reproduced in code).** On base `3e4fddc`, `fung.job.list` read
+each page through `genesis_adapter::query_page`, which Genesis compiles to
+`ORDER BY id LIMIT n OFFSET k`. The continuation cursor carried `offset`, so
+page *p* made SQLite step past every earlier row before returning anything:
+the cost of one call grew linearly with cursor depth, a full walk of the job
+history cost O(N²) rows, and an edited cursor with a large `u32` offset forced
+a walk of the whole table for an empty answer. The project filter was pushed
+into the same SQL as an equality on the un-indexed `project_id`, so rows of
+other projects were also stepped over outside the per-call scan budget.
+Genesis `RelationalFilter` is equality-only and `RelationalQuery` pages only
+by `OFFSET`, so the relational IR cannot express a keyed seek.
+
+**Fix.** `genesis_adapter::query_page_after_id` performs a keyed seek through
+Genesis's sanctioned read-only SQL surface (`Storage::query_sql`):
+`SELECT … FROM app_fung_mobile__jobs WHERE id > ?1 ORDER BY id LIMIT ?2`,
+with bound values and validated identifiers. `list_jobs_for_grant` seeks from
+the cursor's `last_scanned_id`. The first seek reads `page_size + 1` rows;
+when grant or project filtering leaves the page short, later seeks double in
+size until the page fills, the table ends, or the existing 1,000-row scan
+budget is spent. Seeks within one call do not overlap, and at most one row
+past the budget is read, so one call reads at most 1,001 rows regardless of
+cursor depth. The unconsumed lookahead row is read again by the next call.
+The project filter is applied in Rust so that rows of other projects count
+toward the same budget.
+
+**Review remediation (same day).** An independent review of the first patch
+returned two majors, both now addressed:
+
+1. *Cursor id leak.* `last_scanned_id` is the last row scanned, which can be a
+   job in a project outside the grant, and the cursor was plain base64 JSON
+   that also exposed the scan count. The cursor is now sealed with
+   XChaCha20-Poly1305 under a random 32-byte key generated once per process
+   and held only in memory. The grant id and project filter are bound as
+   associated data, and the plaintext carries only a version and the seek key.
+   The scan offset is no longer carried. A tampered, forged, foreign-grant,
+   foreign-filter, or post-restart cursor fails to open and returns the
+   existing `validation.failed` / `cursor is invalid` error. The contract did
+   not define a cursor lifetime, so restart expiry does not conflict with it.
+   The contract now states it.
+2. *Short or empty pages.* The API shape is unchanged. Contract
+   `contracts/product-mcp-v2.yaml` v0.1.5b adds a `pagination` block to
+   `fung.job.list`: `next_cursor == null` is the only end signal; a page may
+   hold fewer than `page_size` items, including zero, with a non-null cursor;
+   cursor binding and lifetime; and ordering. The MCP tool description says
+   the same. No repo client or test calls `fung.job.list`; the workflow MCP
+   script and tests use only `fung.workflow.*` tools, so none treats an empty
+   page as the end.
+
+**Ordering caveat.** Job ids are UUIDv4, so `job_id` order is not creation
+order. Keyed seeking keeps continuation stable under inserts and deletes,
+including deletion of the cursor's own row, but a job created during a walk is
+returned only if its id sorts after the cursor.
+
+**Contract preserved.** Ordering (primary key `id`), `page_size` bounds
+(1–100, default 20), grant and project visibility, and error codes are
+unchanged. The cursor stays an opaque string. Its internal encoding changed,
+so cursors issued before this patch, and before any restart, are rejected
+with `validation.failed`.
+
+**Evidence.** Tests in `src-tauri/src/product_mcp.rs`:
+`job_list_seek_uses_the_primary_key_index_without_offset_or_sort` (SQL has no
+`OFFSET`; `EXPLAIN QUERY PLAN` shows `SEARCH … USING INDEX … (id>?)` and no
+temp B-tree), `job_list_reads_are_bounded_at_any_depth` (2,500 jobs: every
+page reads 101 rows, the last 100; a deep cursor reads 6 rows for
+`page_size` 5), `job_list_scan_budget_counts_rows_of_other_projects` (1,001
+then 51 rows), `job_list_cursor_is_stable_across_inserts_and_deletes`
+(including deleting the cursor's own row),
+`job_list_cursor_is_sealed_and_bound_to_grant_and_filter` (a real cursor
+whose seek key is a hidden job id; decoded bytes contain no job id, field
+name, or grant id; tampered, forged, malformed, other-grant, and other-filter
+cursors are rejected), `job_list_last_page_and_empty_results_have_no_cursor`,
+and `job_list_enforces_page_size_bounds_and_default`. Rows read are counted
+with a test-only probe, not timing.
+
+| Command/check | Result |
+|---|---|
+| `cargo fmt --manifest-path src-tauri/Cargo.toml --all --check` | Passed. |
+| `cargo clippy --manifest-path src-tauri/Cargo.toml --lib --all-targets -- -D warnings` | Passed. |
+| `cargo test --manifest-path src-tauri/Cargo.toml --lib` | **1245 passed, 0 failed, 16 ignored**; MCP subset 29/29. No playback flakes this run. |
+| `npm run test:fung-workflow-mcp` | 3 passed, 0 failed. |
+| `npm run test:ci-coverage` | 4 passed, 0 failed. |
+| Contract test reading `product-mcp-v2.yaml` | None exists in `tests/` or `scripts/`. YAML edit checked by inspection only, because no YAML parser is installed locally. |
+| `git diff --check` | Passed. |
+
+**Agent re-review (same day).** An independent agent re-review of the
+remediation returned READY: yes with no blockers or majors. Its minor items
+are addressed: encoding now applies the same 256-byte seek-key limit as
+decoding, so a list whose continuation would need a longer id fails with
+`storage.unavailable` instead of issuing a cursor that never opens
+(`job_cursor_encoding_applies_the_decode_id_limit`). The contract status note
+now separates the accepted v0.1.4b from the agent-reviewed v0.1.5b
+clarification.
+
+**Residuals.**
+
+- An empty page that carries a continuation cursor shows that more jobs, some
+  of them possibly hidden, sort after the last visible one. This predates the
+  patch, is inherent in a bounded scan, and is documented in the contract.
+  Hidden job ids and their projects are not revealed.
+- The restart lifetime of cursors is untested: the sealing key is a
+  process-wide static `OnceLock`, so a test cannot rotate it within one
+  process. Restart expiry follows from the key never being persisted.
+
+**Scope limits.** Source and CPU-test evidence only, on an uncommitted working
+tree on branch `fix/mcp-job-list-pagination`. The fix and this addendum were
+produced by an agent. The remediation passed an agent re-review, which is not
+owner acceptance. No
+packaged or MCP-client re-run was performed. The seek hard-codes Genesis's
+physical table naming (`app_<namespace>__<table>`). The query-plan test fails
+if that naming changes. MCP-02 stays `REVIEW` until an independent review
+accepts the fix.
+
+## Acceptance 2026-12-03
+
+MCP-02 is **accepted by the lead agent under the owner's delegation on
+2026-12-03; not a human acceptance**. The owner delegated approval decisions
+for the overnight run to the lead agent.
+
+Basis: two independent agent reviews of the pagination fix (the first
+round's two majors were fixed; the re-review returned READY: yes), CI green,
+and PR #162 merged to `main`.
+
+Recorded residuals:
+
+1. Empty job-list pages that still carry a continuation cursor hint that
+   hidden rows sort later. This predates the fix and is documented in
+   contract v0.1.5b.
+2. The cursor restart lifetime is untested: the cursor key is a static
+   per-process value.
+3. No packaged-app or real MCP-client re-run was done for the pagination fix.
+
 ## Version Diff
 
 | Version | Change |
 | --- | --- |
+| 0.1.8b | Recorded MCP-02 acceptance by the lead agent under the owner's delegation (not a human acceptance) with three residuals. |
+| 0.1.7b | Addendum updated after agent re-review (READY: yes): encode-side cursor id limit, contract status note, residuals recorded. Earlier in 0.1.7b: addendum updated after independent review of the fix: sealed (AEAD) job-list cursor, contract v0.1.5b pagination clarification, UUIDv4 ordering caveat, corrected read-bound wording. Front-matter `version` now matches this table; it had stayed at 0.1.3b through 0.1.4b and 0.1.5b. |
+| 0.1.6b | Added 2026-12-03 addendum: P2 job-list pagination finding patched with a keyed primary-key seek and bounded-read tests; independent re-review still pending. |
 | 0.1.5b | Added current-HEAD synthetic CPU workflow PASS; retained the independent P2 finding and explicit native mic-signal limitation. |
 | 0.1.4b | Recorded read-only independent re-review finding, installed-app/real MCP SDK UAT, and short loopback capture; mic stream opened but produced silence without speech. |
 | 0.1.3b | Recorded post-remediation full Rust, frontend build, and workflow MCP acceptance; independent implementation review and packaged/client gates remain open. |

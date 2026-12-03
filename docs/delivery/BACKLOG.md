@@ -1,7 +1,7 @@
 ---
-version: "0.1.2b"
+version: "0.1.3b"
 created_at: "2026-11-07"
-last_update: "2026-11-07"
+last_update: "2026-12-03"
 status: "beta"
 superseded_by: null
 attributes:
@@ -36,7 +36,7 @@ project owner, for decisions, hardware sessions and release actions.
 | B-05 | P0 | E4: transcription for routed recordings (spec, code, tests) | Lead → Codex | 2–3 | Done 2026-11-07 (PR #103) | B-03, B-04 | [E4](../plans/2026-11-07-endpoint-first-release-plan.md) |
 | B-06 | P0 | E6: routed mic integration | Codex/Lead | 1–3 | Done 2026-11-08 (PR #104, e7608d0) | B-04 | — |
 | B-07 | P0 | Build installed candidate and write the E5 runbook | Lead/Codex | 0.5 | Done 2026-11-08: candidate from e7608d0, [runbook](../plans/2026-11-08-e5-installed-endpoint-acceptance-runbook.md) | B-02, B-03, B-05 | [Routing Task 4](../plans/2026-10-25-dedicated-endpoint-routing-plan.md) |
-| B-08 | P0 | E5: installed endpoint acceptance session | Owner + Lead | 1–2 | Ready for owner session | B-07 | same |
+| B-08 | P0 | E5: installed endpoint acceptance session | Owner + Lead | 1–2 | Ready for owner session. 2026-12-03: installed reruns (2026-11-25) found defects fixed at source (B-40); no passing E5 report in `docs/verification`, so not accepted | B-07 | same |
 | B-09 | P0 | #94 installed delayed-playback alignment retest | Owner + Lead | 0.5 | Open | B-07 | Issue #94 |
 | B-10 | P1 | #79 standalone transcription through durable restart | Codex/Lead | 0.5–1 | Open | B-07 | Issue #79 |
 | B-11 | P1 | #81 shell layout / nested scroll native visual check | Codex (Terra) | 0.5 | Open | B-07 | Issue #81 |
@@ -47,12 +47,33 @@ project owner, for decisions, hardware sessions and release actions.
 
 Critical path: B-03 → B-04 → B-05 → B-07 → B-08 → B-14.
 
+## Merged on main since 2026-11-08 (as of 2026-12-03)
+
+Recorded from `git log --merges` and `gh pr list --state merged`; merge dates are
+GitHub UTC times. "Source/test" means Rust/frontend/script tests and CI only.
+Nothing below is accepted on an installed build, hardware or by the owner unless
+a [verification report](../verification/) says so; none of it is in a release.
+Installed observations quoted from PR descriptions are not verification reports.
+
+| ID | Item | PR / issue | Merged | Verification level |
+| --- | --- | --- | --- | --- |
+| B-40 | Routed capture fixes found in E5 installed reruns: project on first routed Start (#106), mic arming (#107), live durations (#110), sink headroom (#113), clock base (#115), fresh source ids, sink-fault attribution (refs #112), transcript language (#125), default-role move (#126), writer overflow after ~11 min (#135, GenesisBlock pin) | PR #108, #109, #111, #114, #116, #123, #124, #132, #133, #136 | 2026-11-08 to 2026-11-25 | Source/test. Installed rerun after the fixes is pending; the >11 min installed recording was not run (PR #136). #112 and #134 remain open |
+| B-41 | In-app speaker diarization add-on (#137): wheel install, token and gated-model fetch, remove; spec approved 2026-11-26 | PR #138 (spec), #141 | 2026-11-26, 2026-11-27 | Source/test. PR #141 reports an installed NSIS UAT (install, cancel, links, bad token, remove) on a separate test identity, not recorded in `docs/verification`. A real token, model download and diarizing a real recording were not verified |
+| B-42 | Meeting tasks (spec approved 2026-11-29): P1 local review/assign (FR-118/119), P3 Zuri dispatch (FR-121/123), P2 CSV and Minute of Note export (FR-120), P4 Trello and Notion dispatch (FR-122; Jira deferred). Dispatch is off by default behind `FUNG_TASK_DISPATCH` flags | PR #143 (spec), #144, #145, #146, #147 | 2026-11-28 to 2026-11-29 | Source/test with fake transports. No real Zuri, Trello or Notion, no Excel/save-dialog check, no installed UAT. PR #148 (contract alignment) is open, in review |
+| B-43 | Voice identity: P0 spec v0.3.0b, data contract and tests (#149); P1 meeting roster and confirmed-name resolver (#150); P2 offline qualification harness (#151); P3b embedding worker, not wired into the app (#158) | PR #149, #150, #151, #158 | 2026-12-02 | Source/test. Model qualification is NOT_RUN (needs consented corpus and owner approval to download models); the ECAPA path in the worker was not run; P1 was not tried in the running app. P3a (PR #156) is open, in review |
+| B-44 | Fixes: summary echoing the schema template (#127), stale transcription banner (#128), silent queued-export wait (#131), E5 runbook UI blocks (#130, docs), routed plan restore and close-time wait (#129) | PR #153, #154, #155, #157, #159 | 2026-12-02 to 2026-12-03 | Source/test. Not tried in the installed app; PR #159 lists a manual installed test as needed before release |
+| B-45 | App icons and breathing glow; home hero illustration | PR #139, #140 | 2026-11-27 | Source/test and dev-browser view only; not checked on an installed taskbar or Tauri window |
+| B-46 | Dependabot `/scripts` resolves with Python 3.11 | PR #142 | 2026-11-28 | Local resolve check only; see B-21 |
+
+In review (open PRs, not done): #156 voice identity P3a, #148 meeting-task
+dispatch contract alignment, #152 `cookie` dependency bump.
+
 ## Maintenance (any time)
 
 | ID | Pri | Item | Owner | Est. | State | Link |
 | --- | --- | --- | --- | --- | --- | --- |
-| B-20 | P1 | Dependabot #90/#92: rebase on current `main`, merge when CI passes | Lead | 0.1 | Frontend CI failed on a stale base | PR #90, PR #92 |
-| B-21 | P1 | Dependabot security job fails resolving `filelock` (unresolvable dependency) | Lead | 0.25 | Open | Actions "Dependabot Updates" |
+| B-20 | P1 | Dependabot #90/#92: rebase on current `main`, merge when CI passes | Lead | 0.1 | Frontend CI failed on a stale base. 2026-12-03: both PRs are closed, not merged | PR #90, PR #92 |
+| B-21 | P1 | Dependabot security job fails resolving `filelock` (unresolvable dependency) | Lead | 0.25 | Open. 2026-12-03: PR #142 (merged 2026-11-28) pins `/scripts` to Python 3.11; not confirmed by a Dependabot run, and `filelock` may still have no patched version | Actions "Dependabot Updates", PR #142 |
 | B-22 | P2 | Remove Cargo lane `F:\cargo-lanes\fung-issue96-w1-20261107` (machine-local) | Lead | <0.1 | — | — |
 | B-23 | P2 | Codex local build admission blocked by concurrent-growth policy; agree a standing storage budget so Codex can run Cargo locally | Owner + Lead | decision | Open | `~/.codex/policies` |
 
@@ -71,6 +92,7 @@ Critical path: B-03 → B-04 → B-05 → B-07 → B-08 → B-14.
 
 | Version | Date | Summary | Agent |
 | --- | --- | --- | --- |
+| 0.1.3b | 2026-12-03 | Added merged-since-2026-11-08 section (B-40 to B-46) with verification levels; B-08, B-20, B-21 state notes. No M1 gate closed. | Claude (lead) |
 | 0.1.2b | 2026-11-08 | B-06 done; B-07 candidate and E5 runbook done; B-08 ready. | Claude (lead) |
 | 0.1.1b | 2026-11-07 | B-02, B-03, B-05 done; B-06 spec next. | Claude (lead) |
 | 0.1.0b | 2026-11-07 | First consolidated backlog for M1 (v0.1.2 endpoint-first), maintenance, M2+. | Claude (lead) |

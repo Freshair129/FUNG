@@ -1,5 +1,5 @@
 ---
-version: "0.2.4b"
+version: "0.2.4c"
 created_at: "2026-09-21T03:45:30+07:00,RWANG,base-b336f33"
 last_update: "2026-11-29,Claude"
 status: "candidate"
@@ -299,7 +299,7 @@ audio or transcript content.
 
 The client is `https_only`, follows no redirects, uses no proxy and verifies
 certificates with the pinned rustls backend. Its timeouts are 10 s to connect
-and 20 s per request, and it reads at most 1 MB of the response. The key
+and 20 s per request (130 s for commit, which Zuri may take up to 120 s to save), and it reads at most 1 MB of the response. The key
 lives in the OS keyring under `task-destinations/<destination id>`. GenesisBlockDB
 stores only the destination settings and per-task send outcomes. Audit
 events store hashes, counts and error codes, not the request body. AI
@@ -310,11 +310,11 @@ never part of the payload. Spec: `docs/specs/2026-11-27-meeting-task-assignment-
 
 | Path | Payload | Destination | Consent gate |
 |---|---|---|---|
-| `task_trackers.rs` (`HttpsTrackerTransport`) | One request per **confirmed** task: title, optional description, assignee display name, due date, priority, a source label (project name · meeting title · date) and a FUNG reference derived from the idempotency key. Trello gets a card body (`idList`, `name`, `desc`, `due`, `pos`); Notion gets a page body (database parent, title property, optional date property, text blocks). No transcript, quote, audio, speaker list, local path or confidence. Credentials travel only in headers (Trello `Authorization: OAuth …`, Notion `Bearer`). | `https://api.trello.com` (`GET /1/boards/{id}`, `POST /1/cards`) and `https://api.notion.com` (`GET /v1/databases/{id}`, `POST /v1/pages`) only; any other method, host or path is refused before a connection opens. Internet egress. | Off unless `FUNG_TASK_DISPATCH=1` plus `FUNG_TASK_DISPATCH_TRELLO=1` or `FUNG_TASK_DISPATCH_NOTION=1` (native) and `VITE_FUNG_TASK_DISPATCH=1` (UI). The read call runs only on "ทดสอบการเชื่อมต่อ". A send needs the local preview and one press of "ส่งไป …"; the preview hash must still match. Responses are reduced to an id and a link back into the tracker. |
+| `task_trackers.rs` (`HttpsTrackerTransport`) | One request per **confirmed** task: title, optional description, assignee display name, due date, priority, a source label (project name · meeting title · date) and a FUNG reference derived from the idempotency key. Trello gets a card body (`idList`, `name`, `desc`, `due`, `pos`); Notion gets a page body (data source parent, title property, optional date property, text blocks). No transcript, quote, audio, speaker list, local path or confidence. Credentials travel only in headers (Trello `Authorization: OAuth …`, Notion `Bearer`). | `https://api.trello.com` (`GET /1/boards/{id}`, `POST /1/cards`) and `https://api.notion.com` (`GET /v1/databases/{id}`, `GET /v1/data_sources/{id}`, `POST /v1/pages`; `Notion-Version: 2026-03-11`) only; any other method, host or path is refused before a connection opens. Internet egress. | Off unless `FUNG_TASK_DISPATCH=1` plus `FUNG_TASK_DISPATCH_TRELLO=1` or `FUNG_TASK_DISPATCH_NOTION=1` (native) and `VITE_FUNG_TASK_DISPATCH=1` (UI). The read calls run only on "ทดสอบการเชื่อมต่อ". A send needs the local preview and one press of "ส่งไป …"; the preview hash must still match. Responses are reduced to an id and a link back into the tracker. |
 
 Both trackers use the same pinned client as §1.11 (https only, no redirects,
 no proxy, 10 s / 20 s timeouts, 1 MB response cap). Neither API takes an
-idempotency key, so a timeout after sending or a 5xx is stored as `unknown`
+idempotency key, so a timeout after sending, a 409 or a 5xx is stored as `unknown`
 and is not resent until the person checks the tracker and asks again. The
 credentials live in the OS keyring under `task-destinations/trello:<project>`
 or `task-destinations/notion:<project>`. Spec: `docs/specs/2026-11-27-meeting-task-assignment-and-dispatch.md` §7.2a.

@@ -1,8 +1,8 @@
 ---
-version: "0.2.0b"
+version: "0.3.0b"
 created_at: "2026-09-21T02:16:12+07:00,RWANG,base-b336f33"
-last_update: "2026-09-21T03:58:31+07:00,RWANG"
-status: "candidate"
+last_update: "2026-12-01T00:00:00+07:00,CLAUDE"
+status: "beta"
 superseded_by: null
 attributes:
   domain: "speaker-identity"
@@ -339,7 +339,7 @@ Genesis signed WAL ไม่เท่ากับ at-rest encryption การ `
 | ข้อมูล | Default v1 |
 | --- | --- |
 | Enrollment preview ที่ยังไม่ commit | memory/session only; cancel/expiry/next startup ล้าง orphan ที่ระบบสร้าง |
-| Dedicated enrollment raw sample | ลบหลัง commit profile สำเร็จ; ให้เลือกเก็บแบบ encrypted เพื่อ re-enroll ได้อย่างชัดเจน |
+| Dedicated enrollment raw sample | เก็บแบบ encrypted ใน `voice_biometric` namespace (owner decision OD-02) เพื่อ re-embed เมื่อเปลี่ยน model; ลบเมื่อ revoke, ลบตัวอย่าง หรือลบบุคคล; ไม่อยู่ใน default backup |
 | ช่วงที่อ้างจาก meeting audio | เก็บ reference ไม่ copy audio ซ้ำ; voice-profile delete ไม่ลบ original recording |
 | Active templates | อยู่จน revoke/expiry/delete; project/recording scope จำกัดการใช้ |
 | Matching probe embeddings | ไม่เก็บถาวรใน v1; ล้างเมื่อ job จบ/cancel/lock |
@@ -465,10 +465,27 @@ Migration เป็น add-only และ feature-default-off จนพร้อ
 | VI-04 | Person ใช้ซ้ำได้ใน vault; matching ต้องเลือก roster และมี scoped consent ทุกครั้ง; reuse ข้ามประชุม opt-in |
 | VI-05 | Model เสนอชื่อ; human confirmation ก่อน identity-linked output; unknown เป็นผลลัพธ์ปกติ |
 | VI-06 | Embedding model ทดลอง WeSpeaker ก่อนและเทียบ ECAPA; lock หลัง qualification |
-| VI-07 | ไม่เก็บ dedicated raw enrollment audio หลัง commit เป็นค่าเริ่มต้น; ไม่มี self-training |
+| VI-07 | ~~ไม่เก็บ dedicated raw enrollment audio หลัง commit~~ → **แก้ตาม OD-02:** เก็บ raw enrollment audio แบบ encrypted (key แยกต่อ profile, namespace `voice_biometric`) เพื่อ re-embed ได้; ไม่มี self-training |
 | VI-08 | Default encrypted backup รวม People recovery แต่ไม่รวม voice keys/private assets; restore recognition ต้อง re-enroll; portable voice-profile backup แยกระยะ |
 | VI-09 | Identity ผูก recording/run/revision; summary/export ต้องตรวจ stale identity snapshot |
 | VI-10 | ไม่มี voice authentication, automatic voice cloning, silent cloud matching หรือ continuous background identification |
+
+### 16.1 Owner decisions — 2026-12-01
+
+ผู้ใช้ (product owner) ตอบคำถามที่เปิดอยู่ใน session วันที่ 2026-12-01 หลังเลือกให้เริ่มส่วน "จำเสียงคนข้ามการประชุม" ก่อน คำตอบเหล่านี้เป็นข้อมูลสำหรับ spec ยังไม่ใช่การอนุมัติให้เริ่ม implementation จนกว่าจะบันทึก approval state ด้านล่าง
+
+| ID | คำถาม | คำตอบของ owner | ผลต่อแบบ |
+| --- | --- | --- | --- |
+| OD-01 | ประชุมใหม่เทียบเสียงกับใคร | เลือกรายชื่อผู้เข้าร่วมทุกครั้ง | ยืนยัน VI-04: matching ใช้เฉพาะ roster ที่ผู้ใช้เลือกต่อ recording; ไม่มี auto-match กับทุกคนในคลัง |
+| OD-02 | ไฟล์เสียงตัวอย่างหลังสร้างลายเสียง | เก็บแบบเข้ารหัส | แก้ VI-07 และ §11.2; ไฟล์อยู่ใน `voice_biometric` namespace, ไม่เข้า default backup (VI-08 คงเดิม), ถูกทำลายเมื่อ revoke/delete |
+| OD-03 | เสียงสำหรับ qualification ภาษาไทย (P2) | owner อัดเสียงสมาชิกทีมที่ยินยอม | P2 ใช้ corpus ภายในที่มี consent record ต่อคน; แยก enrollment/calibration/test sessions ตาม §14; corpus อยู่นอก repo และไม่ commit |
+| OD-04 | ค่าเริ่มต้น VI-01–VI-10 ที่เหลือ | รับทั้งหมด | local-only, consent ก่อน enroll, human confirmation, backup ไม่รวม voice keys, WeSpeaker ก่อนแล้วเทียบ ECAPA, ไม่มี voice login/cloning |
+
+**ขอบเขตรุ่นแรกหลังคำตอบ:** P1 (People directory + manual links + `people_metadata` encryption) มีใน source แล้วจากงาน M1–M5 ดังนั้นลำดับถัดไปคือ P0 (voice contract/schema/typed jobs ส่วนที่ยังขาด) → P2 (qualification ด้วย corpus ตาม OD-03) → P3 (consent + enrollment) → P4 (assisted matching + review) ตาม §15 โดย feature ปิดเป็นค่าเริ่มต้นจนผ่าน P5
+
+**P0 contract:** [`contracts/voice-identity-v1.yaml`](../../contracts/voice-identity-v1.yaml) ตรวจด้วย `npm run test:voice-identity-contract`; P2 protocol: [qualification protocol](../ai-system/2026-12-01-voice-identity-qualification-protocol.md)
+
+**Approval state:** owner อนุมัติ v0.3.0b เมื่อ 2026-12-01 (ข้อความของ owner ส่งผ่าน lead session: "อนุมัติ spec แล้ว เริ่มทำ P0 ได้เลย") อนุญาตเฉพาะ P0 ตาม §15; P2–P5 ต้องผ่าน gate ของแต่ละระยะ และข้อความ consent ต้องอนุมัติแยกก่อน P3
 
 สิ่งที่ต้องตัดสินด้วยหลักฐานใน P0/P2: exact model/dependency revisions, duration/quality thresholds, minimum useful coverage, scope/expiry wording และ local unlock implementation ไม่มีการอ้างว่าค่าเหล่านี้ผ่านการทดสอบแล้วจากการอนุมัติ design
 
@@ -484,6 +501,7 @@ Document review checklist: identity names/scope ไม่ชน schema เดิ
 
 | Version | Change |
 | --- | --- |
+| 0.2.0b → 0.3.0b | Recorded owner decisions OD-01–OD-04 (per-meeting roster, encrypted enrollment audio retained, internal consented Thai corpus, remaining defaults accepted); owner approved 2026-12-01; P0 authorized. |
 | 0.2.0b | Extended speaker domains with API participant evidence, D10-D13 integration and separate room-publication/agent identity controls. |
 | 0.0.0 → 0.1.0b | เพิ่ม domain design ครบ 9 ขอบเขต, account/person separation, encrypted identity data model, enrollment/matching/review, lifecycle/backup, UI/API, qualification และ phased delivery บน FUNG เดิม |
 
@@ -491,5 +509,6 @@ Document review checklist: identity names/scope ไม่ชน schema เดิ
 
 | Version | Date | Status | Summary | Commit Hash | Agent |
 | --- | --- | --- | --- | --- | --- |
+| 0.3.0b | 2026-12-01 | beta | Recorded owner decisions OD-01–OD-04 and next build order; owner approved, P0 authorized. | working-tree | CLAUDE |
 | 0.2.0b | 2026-09-21 | candidate | Extended speaker domains with API participant evidence, D10-D13 integration and separate room-publication/agent identity controls. | working-tree | RWANG |
 | 0.1.0b | 2026-09-21 | candidate | Proposed supporting domains and concrete implementation boundaries for assisted speaker recognition; documentation only. | working-tree; base b336f33 | RWANG |

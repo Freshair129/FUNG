@@ -2043,18 +2043,20 @@ impl ProcessOpenClaim {
                 return Err(safe_storage_error());
             }
 
-            let mut rejected_as_timeout = Instant::now() >= self.deadline;
+            let mut rejected_as_timeout = take_task_now(TakeTaskCheck::BeforeTake) >= self.deadline;
             let cancelled = current.lease.cancel.load(Ordering::Acquire);
             if rejected_as_timeout || cancelled {
                 (None, rejected_as_timeout)
             } else {
                 let task = pending.take().ok_or_else(safe_storage_error)?;
-                rejected_as_timeout = Instant::now() >= self.deadline;
+                rejected_as_timeout = take_task_now(TakeTaskCheck::AfterTake) >= self.deadline;
                 if rejected_as_timeout || task.lease.cancel.load(Ordering::Acquire) {
                     *pending = Some(task);
                     (None, rejected_as_timeout)
                 } else {
                     slot.phase = ProcessOwnerPhase::Executing;
+                    #[cfg(test)]
+                    take_task_now(TakeTaskCheck::Started);
                     (Some(task), false)
                 }
             }
@@ -2077,6 +2079,39 @@ impl ProcessOpenClaim {
             )
         })
     }
+}
+
+// Points inside `take_task` where the start/expiry boundary is decided. Tests
+// install a thread-local probe to pin the clock reading at each point and to
+// interleave the caller's deadline timer deterministically. `Started` is
+// reported after the claim moved to Executing, while the registry lock is held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TakeTaskCheck {
+    BeforeTake,
+    AfterTake,
+    #[cfg(test)]
+    Started,
+}
+
+#[cfg(not(test))]
+fn take_task_now(_check: TakeTaskCheck) -> Instant {
+    Instant::now()
+}
+
+#[cfg(test)]
+type TakeTaskProbe = Box<dyn FnMut(TakeTaskCheck) -> Option<Instant>>;
+
+#[cfg(test)]
+thread_local! {
+    static TAKE_TASK_PROBE: std::cell::RefCell<Option<TakeTaskProbe>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn take_task_now(check: TakeTaskCheck) -> Instant {
+    TAKE_TASK_PROBE
+        .with(|probe| probe.borrow_mut().as_mut().and_then(|probe| probe(check)))
+        .unwrap_or_else(Instant::now)
 }
 
 // One process-lifetime worker; a single process registry admits at most one
@@ -9670,6 +9705,10 @@ fn dispatch_close_playback(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::cell::RefCell;
+    use std::pin::Pin;
+    use std::rc::Rc;
+    use std::sync::atomic::AtomicUsize;
 
     // Shared by source-custody regression fixtures; exercises preparation without
     // creating a CPAL stream or accessing any output device.
@@ -13196,6 +13235,395 @@ pub(crate) mod tests {
         assert!(registry.slot.lock().unwrap().is_none());
         assert!(!guard.playback_open());
         drop(ProcessOpenAdmission::reserve(manager, guard, registry).unwrap());
+    }
+
+    // Clears the thread-local take_task probe even when an assertion unwinds.
+    struct TakeTaskProbeGuard;
+
+    impl Drop for TakeTaskProbeGuard {
+        fn drop(&mut self) {
+            TAKE_TASK_PROBE.with(|probe| probe.borrow_mut().take());
+        }
+    }
+
+    fn install_take_task_probe(
+        probe: impl FnMut(TakeTaskCheck) -> Option<Instant> + 'static,
+    ) -> TakeTaskProbeGuard {
+        TAKE_TASK_PROBE.with(|slot| *slot.borrow_mut() = Some(Box::new(probe)));
+        TakeTaskProbeGuard
+    }
+
+    struct StartExpiryRace {
+        registry: Arc<ProcessOwnerRegistry>,
+        manager: PlaybackManager,
+        guard: Arc<NativeCaptureGuard>,
+        generation: u64,
+        lease: OpenLease,
+        deadline: Instant,
+        prepare_calls: Arc<AtomicUsize>,
+        worker_rx: mpsc::Receiver<()>,
+        supervisor_rx: mpsc::Receiver<ProcessCleanupJob>,
+        future: Pin<Box<dyn std::future::Future<Output = Result<PlaybackState, ReviewError>>>>,
+        job: Box<dyn FnOnce() -> Result<PlaybackState, ReviewError> + Send>,
+    }
+
+    // A routed open handed off with a zero budget: its absolute deadline is
+    // already in the past on the real clock, so the caller's runtime timer
+    // fires on its first poll without sleeping. The executor's view of the
+    // clock inside `take_task` is pinned by the probe. The supervisor queue is
+    // owned by the test so that executor completion is driven explicitly.
+    fn start_expiry_race() -> StartExpiryRace {
+        let registry = Arc::new(ProcessOwnerRegistry::new());
+        let (sender, supervisor_rx) = mpsc::sync_channel::<ProcessCleanupJob>(8);
+        let supervisor = Arc::new(ProcessCleanupSupervisor {
+            sender,
+            failed: Arc::new(Mutex::new(None)),
+            alive: Arc::new(AtomicBool::new(true)),
+            root_registry: Arc::new(OnceLock::new()),
+        });
+        let manager = PlaybackManager::new();
+        let guard = Arc::new(NativeCaptureGuard::default());
+        let admission = ProcessOpenAdmission::reserve(
+            manager.clone(),
+            Arc::clone(&guard),
+            Arc::clone(&registry),
+        )
+        .unwrap();
+        let generation = admission.lease.generation;
+        let lease = admission.lease.clone();
+        let token = admission.guard_token;
+        let prepare_calls = Arc::new(AtomicUsize::new(0));
+        let prepare_seen = Arc::clone(&prepare_calls);
+        let (harness, worker_rx, _) = worker_harness();
+        admission
+            .handoff(
+                OpenPlaybackIo {
+                    prepare: Box::new(move |_| {
+                        prepare_seen.fetch_add(1, Ordering::AcqRel);
+                        Err(safe_storage_error())
+                    }),
+                    worker: worker_factory(harness),
+                },
+                Duration::ZERO,
+                17,
+            )
+            .unwrap();
+        let claim = registry.claim_open(&manager, generation).unwrap();
+        let deadline = claim.deadline;
+        let queued = Arc::new(Mutex::new(None));
+        let scheduled = Arc::clone(&queued);
+        let future = dispatch_process_open_with_scheduler(
+            ProcessOpenDispatch {
+                claim,
+                supervisor,
+                playback: manager.clone(),
+                guard: Arc::clone(&guard),
+                guard_token: token,
+                lease: lease.clone(),
+                owner: 17,
+            },
+            move |job| {
+                *scheduled.lock().unwrap() = Some(job);
+                std::future::pending::<Result<Result<PlaybackState, ReviewError>, ReviewError>>()
+            },
+        );
+        let job = queued.lock().unwrap().take().unwrap();
+        StartExpiryRace {
+            registry,
+            manager,
+            guard,
+            generation,
+            lease,
+            deadline,
+            prepare_calls,
+            worker_rx,
+            supervisor_rx,
+            future: Box::pin(future),
+            job,
+        }
+    }
+
+    fn poll_caller_to_timeout(
+        future: Pin<Box<dyn std::future::Future<Output = Result<PlaybackState, ReviewError>>>>,
+    ) -> ReviewError {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(future)
+            .unwrap_err()
+    }
+
+    fn assert_slot_retained_unstarted(race: &StartExpiryRace) {
+        let root = race.registry.slot.lock().unwrap();
+        let slot = root.as_ref().expect("timeout must retain the queued owner");
+        assert_eq!(slot.generation, race.generation);
+        assert_eq!(slot.phase, ProcessOwnerPhase::Claimed);
+        assert!(slot
+            .pending_open
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .is_some());
+        drop(root);
+        assert!(race.guard.playback_open(), "timeout is not cleanup");
+    }
+
+    // After the race resolved, a fresh admission must survive every leftover
+    // actor of the old generation: no second guard release, no slot overwrite.
+    fn reserve_next_and_assert_no_double_release(race: &StartExpiryRace) -> ProcessOpenAdmission {
+        let next = ProcessOpenAdmission::reserve(
+            race.manager.clone(),
+            Arc::clone(&race.guard),
+            Arc::clone(&race.registry),
+        )
+        .unwrap();
+        assert_ne!(next.lease.generation, race.generation);
+        assert!(race.guard.playback_open());
+        next
+    }
+
+    fn assert_next_admission_intact(race: &StartExpiryRace, next: &ProcessOpenAdmission) {
+        assert!(
+            race.guard.playback_open(),
+            "old generation released the next admission"
+        );
+        assert_eq!(
+            race.registry
+                .slot
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .generation,
+            next.lease.generation
+        );
+    }
+
+    fn drain_open_jobs(race: &StartExpiryRace) -> Vec<ProcessOpenClaim> {
+        let mut claims = Vec::new();
+        while let Ok(job) = race.supervisor_rx.try_recv() {
+            if let ProcessCleanupJob::Open(claim) = job {
+                claims.push(claim);
+            }
+        }
+        claims
+    }
+
+    #[test]
+    fn process_owner_start_at_exact_deadline_instant_loses_to_timeout_in_both_orders() {
+        // Order (a): the executor's start check reads exactly the absolute
+        // deadline. `>=` makes expiry win; the task is never taken.
+        for caller_first in [true, false] {
+            let mut race = start_expiry_race();
+            let deadline = race.deadline;
+            let checks = Rc::new(RefCell::new(Vec::new()));
+            let seen = Rc::clone(&checks);
+            let _probe = install_take_task_probe(move |check| {
+                seen.borrow_mut().push(check);
+                Some(deadline)
+            });
+
+            let mut future = Some(std::mem::replace(
+                &mut race.future,
+                Box::pin(std::future::pending()),
+            ));
+            if caller_first {
+                let error = poll_caller_to_timeout(future.take().unwrap());
+                assert_eq!(error.code, "PLAYBACK_OPEN_TIMEOUT");
+                assert!(race.lease.cancel.load(Ordering::Acquire));
+                assert_slot_retained_unstarted(&race);
+            }
+
+            let job = std::mem::replace(&mut race.job, Box::new(|| Err(safe_storage_error())));
+            assert_eq!(job().unwrap_err().code, "PLAYBACK_OPEN_TIMEOUT");
+            assert_eq!(*checks.borrow(), [TakeTaskCheck::BeforeTake]);
+            assert_eq!(race.prepare_calls.load(Ordering::Acquire), 0);
+            assert!(race.worker_rx.try_recv().is_err());
+            assert!(race.registry.slot.lock().unwrap().is_none());
+            assert!(!race.guard.playback_open());
+            assert!(
+                drain_open_jobs(&race).is_empty(),
+                "rejected start never submits"
+            );
+
+            let next = reserve_next_and_assert_no_double_release(&race);
+            if let Some(future) = future.take() {
+                let error = poll_caller_to_timeout(future);
+                assert_eq!(error.code, "PLAYBACK_OPEN_TIMEOUT");
+                assert!(race.lease.cancel.load(Ordering::Acquire));
+            }
+            assert!(drain_open_jobs(&race).is_empty());
+            assert_next_admission_intact(&race, &next);
+            drop(next);
+        }
+    }
+
+    #[test]
+    fn process_owner_deadline_between_dequeue_and_start_rolls_back_exact_claim() {
+        // Order (b): the executor was dequeued and passed its first check
+        // one tick before the deadline; expiry lands before the task is
+        // marked started. Either the caller's timer has already fenced the
+        // generation in that window, or only the clock crossed the deadline.
+        for timer_fired_in_window in [true, false] {
+            let mut race = start_expiry_race();
+            let deadline = race.deadline;
+            let before = deadline - Duration::from_nanos(1);
+            let checks = Rc::new(RefCell::new(Vec::new()));
+            let seen = Rc::clone(&checks);
+            let caller_result = Rc::new(RefCell::new(None));
+            let caller_seen = Rc::clone(&caller_result);
+            let mut in_window = Some(std::mem::replace(
+                &mut race.future,
+                Box::pin(std::future::pending()),
+            ));
+            let mut after_race = None;
+            if !timer_fired_in_window {
+                after_race = in_window.take();
+            }
+            let lease = race.lease.clone();
+            let _probe = install_take_task_probe(move |check| {
+                seen.borrow_mut().push(check);
+                match check {
+                    TakeTaskCheck::BeforeTake => {
+                        assert!(!lease.cancel.load(Ordering::Acquire));
+                        Some(before)
+                    }
+                    TakeTaskCheck::AfterTake => {
+                        // The registry and task capsule are locked here. The
+                        // caller's timeout path touches neither, so it can
+                        // complete inside the window.
+                        if let Some(future) = in_window.take() {
+                            *caller_seen.borrow_mut() = Some(poll_caller_to_timeout(future));
+                            assert!(lease.cancel.load(Ordering::Acquire));
+                        }
+                        Some(deadline)
+                    }
+                    TakeTaskCheck::Started => panic!("expired task must not start"),
+                }
+            });
+
+            let job = std::mem::replace(&mut race.job, Box::new(|| Err(safe_storage_error())));
+            assert_eq!(job().unwrap_err().code, "PLAYBACK_OPEN_TIMEOUT");
+            assert_eq!(
+                *checks.borrow(),
+                [TakeTaskCheck::BeforeTake, TakeTaskCheck::AfterTake]
+            );
+            assert_eq!(
+                caller_result
+                    .borrow()
+                    .as_ref()
+                    .map(|error| error.code.clone()),
+                timer_fired_in_window.then(|| "PLAYBACK_OPEN_TIMEOUT".to_string())
+            );
+            assert_eq!(race.prepare_calls.load(Ordering::Acquire), 0);
+            assert!(race.worker_rx.try_recv().is_err());
+            assert!(race.registry.slot.lock().unwrap().is_none());
+            assert!(!race.guard.playback_open());
+            assert!(
+                drain_open_jobs(&race).is_empty(),
+                "rejected start never submits"
+            );
+
+            let next = reserve_next_and_assert_no_double_release(&race);
+            if let Some(future) = after_race {
+                let error = poll_caller_to_timeout(future);
+                assert_eq!(error.code, "PLAYBACK_OPEN_TIMEOUT");
+                assert!(race.lease.cancel.load(Ordering::Acquire));
+            }
+            assert!(drain_open_jobs(&race).is_empty());
+            assert_next_admission_intact(&race, &next);
+            drop(next);
+        }
+    }
+
+    #[test]
+    fn process_owner_start_one_tick_before_deadline_wins_then_timeout_fences_executor() {
+        // Contrast case: both start checks read one tick before the deadline,
+        // so start wins. The caller's timer fires immediately after the claim
+        // moved to Executing. Rollback of the unstarted envelope is no longer
+        // allowed; the executor owns cleanup and completes exactly once.
+        let mut race = start_expiry_race();
+        let before = race.deadline - Duration::from_nanos(1);
+        let checks = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&checks);
+        let caller_result = Rc::new(RefCell::new(None));
+        let caller_seen = Rc::clone(&caller_result);
+        let mut after_start = Some(std::mem::replace(
+            &mut race.future,
+            Box::pin(std::future::pending()),
+        ));
+        let lease = race.lease.clone();
+        let _probe = install_take_task_probe(move |check| {
+            seen.borrow_mut().push(check);
+            match check {
+                TakeTaskCheck::BeforeTake | TakeTaskCheck::AfterTake => {
+                    assert!(!lease.cancel.load(Ordering::Acquire));
+                    Some(before)
+                }
+                TakeTaskCheck::Started => {
+                    let future = after_start.take().unwrap();
+                    *caller_seen.borrow_mut() = Some(poll_caller_to_timeout(future));
+                    assert!(lease.cancel.load(Ordering::Acquire));
+                    None
+                }
+            }
+        });
+
+        let job = std::mem::replace(&mut race.job, Box::new(|| Err(safe_storage_error())));
+        let executor_error = job().unwrap_err();
+        assert_eq!(
+            *checks.borrow(),
+            [
+                TakeTaskCheck::BeforeTake,
+                TakeTaskCheck::AfterTake,
+                TakeTaskCheck::Started
+            ]
+        );
+        assert_eq!(
+            caller_result.borrow().as_ref().unwrap().code,
+            "PLAYBACK_OPEN_TIMEOUT"
+        );
+        // The executor started but its remaining budget was already spent, so
+        // it fails closed before spawning preparation or a worker.
+        assert_eq!(executor_error.code, "PLAYBACK_OPEN_TIMEOUT");
+        assert_eq!(race.prepare_calls.load(Ordering::Acquire), 0);
+        assert!(race.worker_rx.try_recv().is_err());
+
+        // Exactly one owner: the started executor handed its claim to the
+        // supervisor and the unstarted task capsule is gone.
+        let mut claims = drain_open_jobs(&race);
+        assert_eq!(claims.len(), 1, "started executor must submit its claim");
+        let mut claim = claims.pop().unwrap();
+        assert_eq!(claim.generation, race.generation);
+        {
+            let root = race.registry.slot.lock().unwrap();
+            let slot = root.as_ref().expect("started claim retains the owner");
+            assert_eq!(slot.generation, race.generation);
+            assert_ne!(slot.phase, ProcessOwnerPhase::Claimed);
+            assert!(slot
+                .pending_open
+                .as_ref()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .is_none());
+        }
+        assert!(
+            claim.cancel_unstarted().is_err(),
+            "a started claim must not roll back as unstarted"
+        );
+
+        claim.complete().unwrap();
+        drop(claim);
+        assert!(race.registry.slot.lock().unwrap().is_none());
+        assert!(!race.guard.playback_open());
+
+        let next = reserve_next_and_assert_no_double_release(&race);
+        assert!(drain_open_jobs(&race).is_empty());
+        assert_next_admission_intact(&race, &next);
+        drop(next);
     }
 
     #[test]

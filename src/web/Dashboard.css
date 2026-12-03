@@ -258,7 +258,7 @@
 }
 
 .dashboard-connect-input:focus {
-  outline: none;
+  outline: 2px solid transparent; /* visible in forced-colors mode */
   border-color: var(--fung-focus);
 }
 
@@ -826,4 +826,9 @@
   .dashboard-tile-devices {
     grid-column: auto;
   }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dashboard-rec-dot { animation: none; }
+  .dashboard-level-fill { transition: none; }
 }

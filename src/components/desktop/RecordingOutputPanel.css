@@ -127,3 +127,7 @@
     justify-content: center;
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .recording-output-spin { animation-duration: 3s; }
+}

@@ -651,7 +651,9 @@ export type RecordingReviewActions = {
     correctedText: string,
   ) => Promise<void>;
   renameSpeaker: (speakerId: string, displayName: string) => Promise<void>;
-  queueExistingJob: (selection: RecordingKey, jobType: string) => Promise<Job>;
+  queueExistingJob: (selection: RecordingKey, jobType: string, options?: { useConfirmedNames?: boolean }) => Promise<Job>;
+  /** Why a just-queued job is waiting (issue #131); optional for older fakes. */
+  queuedJobWaitReason?: (job: Job) => Promise<string | null>;
   diarizationReadiness: () => Promise<DiarizationReadiness | null>;
   detailedTranscriptionReadiness: () => Promise<DetailedTranscriptionReadiness>;
   listDetailedTranscriptProposals: (selection: RecordingKey) => Promise<DetailedTranscriptProposal[]>;

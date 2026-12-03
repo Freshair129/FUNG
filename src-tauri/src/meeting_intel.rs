@@ -974,6 +974,17 @@ fn load_segments(
     project_id: &str,
     recording_id: &str,
 ) -> Result<Vec<SegmentView>, String> {
+    load_segments_named(storage, project_id, recording_id, None)
+}
+
+/// [`load_segments`] where `names` (speaker id to label) wins over the
+/// project-level `speakers.display_name`.
+fn load_segments_named(
+    storage: &genesis_block_native::Storage,
+    project_id: &str,
+    recording_id: &str,
+    names: Option<&std::collections::HashMap<String, String>>,
+) -> Result<Vec<SegmentView>, String> {
     let speaker_names: std::collections::HashMap<String, String> = genesis_adapter::query(
         storage,
         "speakers",
@@ -1017,7 +1028,11 @@ fn load_segments(
                 speaker: row
                     .get("transcript_segments.speaker_id")
                     .and_then(serde_json::Value::as_str)
-                    .and_then(|id| speaker_names.get(id))
+                    .and_then(|id| {
+                        names
+                            .and_then(|names| names.get(id))
+                            .or_else(|| speaker_names.get(id))
+                    })
                     .cloned()
                     .unwrap_or_else(|| "ไม่ระบุ".to_string()),
                 start_ms: row
@@ -1029,6 +1044,23 @@ fn load_segments(
         .collect();
     segments.sort_by_key(|segment| segment.start_ms);
     Ok(segments)
+}
+
+/// `(segment id, speaker label)` exactly as a named summary would see them;
+/// lets other modules' tests check the summary input without a model.
+#[cfg(test)]
+pub(crate) fn segment_speakers_named(
+    storage: &genesis_block_native::Storage,
+    project_id: &str,
+    recording_id: &str,
+    names: Option<&std::collections::HashMap<String, String>>,
+) -> Result<Vec<(String, String)>, String> {
+    Ok(
+        load_segments_named(storage, project_id, recording_id, names)?
+            .into_iter()
+            .map(|segment| (segment.id, segment.speaker))
+            .collect(),
+    )
 }
 
 fn refs_to_segment_ids(
@@ -1054,6 +1086,91 @@ fn refs_to_segment_ids(
     ids.sort();
     ids.dedup();
     ids
+}
+
+/// Example texts shown to the model in the summary prompts. A small local
+/// model sometimes copies them back instead of summarising (issue #127), so
+/// the same constants are used to reject that echo.
+const STORY_PLACEHOLDER: &str = "ย่อหน้าสรุปเรื่องราวการประชุมทั้งหมด 4-8 ประโยค";
+const POINT_PLACEHOLDER: &str = "ประเด็นสำคัญ";
+const ACTION_PLACEHOLDER: &str = "งานหรือข้อตัดสินใจ";
+const OWNER_PLACEHOLDER: &str = "ชื่อผู้รับผิดชอบถ้าระบุใน transcript ไม่งั้น null";
+
+const SUMMARY_ECHO_ERROR: &str =
+    "โมเดลสรุปตอบกลับเป็นแบบฟอร์มตัวอย่างแทนสรุปจริง — ลองสรุปใหม่ หรือเปลี่ยนโมเดล";
+
+fn normalized_text(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The whole-story paragraph from a model reply, or an error that fails the
+/// summary job instead of storing junk.
+///
+/// A reply that parses as a JSON object must carry a real `story`. Any other
+/// reply is accepted only as plain prose: text that starts like a JSON object
+/// or carries a `"story"` key is a broken or echoed answer, never a summary.
+fn extract_story(value: &serde_json::Value, raw: &str) -> Result<String, String> {
+    let story = if value.is_object() {
+        match value.get("story") {
+            Some(serde_json::Value::String(story)) => story.trim().to_string(),
+            _ => return Err(SUMMARY_ECHO_ERROR.to_string()),
+        }
+    } else {
+        let prose = raw.trim();
+        if prose.starts_with('{') || prose.contains("\"story\"") {
+            return Err(SUMMARY_ECHO_ERROR.to_string());
+        }
+        prose.to_string()
+    };
+    if story.is_empty() || normalized_text(&story).contains(&normalized_text(STORY_PLACEHOLDER)) {
+        return Err(SUMMARY_ECHO_ERROR.to_string());
+    }
+    Ok(story)
+}
+
+/// Drop list items whose text is (or starts with) the prompt's example text,
+/// and clear an echoed example owner.
+fn without_placeholder_items(
+    items: serde_json::Value,
+    key: &str,
+    placeholder: &str,
+) -> serde_json::Value {
+    let placeholder = normalized_text(placeholder);
+    let owner_placeholder = normalized_text(OWNER_PLACEHOLDER);
+    match items {
+        serde_json::Value::Array(list) => serde_json::Value::Array(
+            list.into_iter()
+                .filter(|item| {
+                    item.get(key)
+                        .and_then(serde_json::Value::as_str)
+                        .map(|text| {
+                            // "ประเด็นสำคัญ", "ประเด็นสำคัญ 1." — but keep a real
+                            // point that only begins with the same words.
+                            let text = normalized_text(text);
+                            text.strip_prefix(placeholder.as_str()).is_none_or(|rest| {
+                                !rest.chars().all(|c| {
+                                    c.is_ascii_digit()
+                                        || c.is_whitespace()
+                                        || c.is_ascii_punctuation()
+                                })
+                            })
+                        })
+                        .unwrap_or(true)
+                })
+                .map(|mut item| {
+                    let echoed_owner = item
+                        .get("owner")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|owner| normalized_text(owner) == owner_placeholder);
+                    if echoed_owner {
+                        item["owner"] = serde_json::Value::Null;
+                    }
+                    item
+                })
+                .collect(),
+        ),
+        _ => serde_json::json!([]),
+    }
 }
 
 fn collect_item_refs(items: &serde_json::Value, segments: &[SegmentView]) -> Vec<String> {
@@ -1230,7 +1347,27 @@ pub(crate) fn summarize_and_export(
     project_id: &str,
     recording_id: &str,
 ) -> Result<String, String> {
-    let segments = load_segments(storage, project_id, recording_id)?;
+    summarize_and_export_named(storage, project_id, recording_id, None)
+}
+
+/// [`summarize_and_export`] with optional per-speaker label overrides, used
+/// only for summaries the owner asked to name.
+///
+/// A named run is kept apart from the anonymous summary: it writes only its
+/// own Markdown file (`meeting-<id>-named.md`, listed with the recording's
+/// exports) and never the `summaries` rows. Those rows feed the summary panel
+/// and task export, which must stay anonymous, and would otherwise keep a
+/// person's name after the link is withdrawn or the vault is locked. With no
+/// usable names the run is an ordinary anonymous summary.
+pub(crate) fn summarize_and_export_named(
+    storage: &genesis_block_native::Storage,
+    project_id: &str,
+    recording_id: &str,
+    names: Option<&std::collections::HashMap<String, String>>,
+) -> Result<String, String> {
+    let names = names.filter(|names| !names.is_empty());
+    let named = names.is_some();
+    let segments = load_segments_named(storage, project_id, recording_id, names)?;
     if segments.is_empty() {
         return Err(
             "ยังไม่มี transcript ของเซสชันนี้ — ถ้าถอดสดล้มเหลว ให้ถอดจากไฟล์ chunk ย้อนหลังก่อน".to_string(),
@@ -1257,36 +1394,40 @@ pub(crate) fn summarize_and_export(
     let result = (|| -> Result<String, String> {
         // 1) whole_story — narrative paragraph.
         let raw = call_llm(&endpoint, &model, &format!(
-            "{shared_rules} รูปแบบ: {{\"story\": \"ย่อหน้าสรุปเรื่องราวการประชุมทั้งหมด 4-8 ประโยค\", \"refs\": [0,1]}}\n\nTranscript:\n{transcript_block}"
+            "{shared_rules} รูปแบบ: {{\"story\": \"{STORY_PLACEHOLDER}\", \"refs\": [0,1]}}\n\nTranscript:\n{transcript_block}"
         ))?;
         let story_value = tolerant_json(&raw);
-        let story = story_value
-            .get("story")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or(raw.trim())
-            .to_string();
+        let story = extract_story(&story_value, &raw)?;
         let story_refs = refs_to_segment_ids(&story_value, "refs", &segments);
 
         // 2) timeline — key points in order.
         let raw = call_llm(&endpoint, &model, &format!(
-            "{shared_rules} รูปแบบ: {{\"points\": [{{\"point\": \"ประเด็นสำคัญ\", \"refs\": [3]}}]}} เรียงตามลำดับเวลา 4-10 ข้อ\n\nTranscript:\n{transcript_block}"
+            "{shared_rules} รูปแบบ: {{\"points\": [{{\"point\": \"{POINT_PLACEHOLDER}\", \"refs\": [3]}}]}} เรียงตามลำดับเวลา 4-10 ข้อ\n\nTranscript:\n{transcript_block}"
         ))?;
         let points_value = tolerant_json(&raw);
-        let points = points_value
-            .get("points")
-            .cloned()
-            .unwrap_or(serde_json::json!([]));
+        let points = without_placeholder_items(
+            points_value
+                .get("points")
+                .cloned()
+                .unwrap_or(serde_json::json!([])),
+            "point",
+            POINT_PLACEHOLDER,
+        );
         let points_refs = collect_item_refs(&points, &segments);
 
         // 3) decisions_actions — decisions made + tasks owned.
         let raw = call_llm(&endpoint, &model, &format!(
-            "{shared_rules} รูปแบบ: {{\"items\": [{{\"item\": \"งานหรือข้อตัดสินใจ\", \"owner\": \"ชื่อผู้รับผิดชอบถ้าระบุใน transcript ไม่งั้น null\", \"refs\": [5]}}]}}\n\nTranscript:\n{transcript_block}"
+            "{shared_rules} รูปแบบ: {{\"items\": [{{\"item\": \"{ACTION_PLACEHOLDER}\", \"owner\": \"{OWNER_PLACEHOLDER}\", \"refs\": [5]}}]}}\n\nTranscript:\n{transcript_block}"
         ))?;
         let actions_value = tolerant_json(&raw);
-        let actions = actions_value
-            .get("items")
-            .cloned()
-            .unwrap_or(serde_json::json!([]));
+        let actions = without_placeholder_items(
+            actions_value
+                .get("items")
+                .cloned()
+                .unwrap_or(serde_json::json!([])),
+            "item",
+            ACTION_PLACEHOLDER,
+        );
         let actions_refs = collect_item_refs(&actions, &segments);
 
         // Persist: one model_run + one summary row per kind.
@@ -1327,11 +1468,19 @@ pub(crate) fn summarize_and_export(
             ));
             persisted.push((kind.to_string(), content));
         }
-        genesis_adapter::commit_rows(storage, mutations)?;
+        if !named {
+            genesis_adapter::commit_rows(storage, mutations)?;
+        }
 
         // Markdown export closes the loop.
-        let export_path =
-            write_markdown_export(storage, project_id, recording_id, &persisted, &segments)?;
+        let export_path = write_markdown_export(
+            storage,
+            project_id,
+            recording_id,
+            &persisted,
+            &segments,
+            named,
+        )?;
         Ok(export_path)
     })();
 
@@ -1353,6 +1502,7 @@ fn write_markdown_export(
     recording_id: &str,
     summaries: &[(String, String)],
     segments: &[SegmentView],
+    named: bool,
 ) -> Result<String, String> {
     let project = genesis_adapter::query(
         storage,
@@ -1430,8 +1580,9 @@ fn write_markdown_export(
     std::fs::create_dir_all(&exports_dir)
         .map_err(|error| format!("create exports dir failed: {error}"))?;
     let file_path = exports_dir.join(format!(
-        "meeting-{}.md",
-        &recording_id[..8.min(recording_id.len())]
+        "meeting-{}{}.md",
+        &recording_id[..8.min(recording_id.len())],
+        if named { "-named" } else { "" }
     ));
     std::fs::write(&file_path, body).map_err(|error| format!("write export failed: {error}"))?;
 
@@ -1930,6 +2081,74 @@ mod tests {
     }
 
     #[test]
+    fn summary_story_rejects_the_echoed_prompt_template() {
+        // Issue #127: the model copied the example with an unparsable "…".
+        let echo =
+            "{\"story\": \"ย่อหน้าสรุปเรื่องราวการประชุมทั้งหมด 4-8 ประโยค\", \"refs\": [0, 1, 2, …]}";
+        assert!(extract_story(&tolerant_json(echo), echo).is_err());
+        let parsed_echo = format!("{{\"story\": \"{STORY_PLACEHOLDER}\", \"refs\": [0]}}");
+        assert!(extract_story(&tolerant_json(&parsed_echo), &parsed_echo).is_err());
+        for broken in [
+            "{\"story\": \"ครึ่งเดียว",
+            "",
+            "   ",
+            "{\"story\": \"\"}",
+            "{\"refs\": [0]}",
+        ] {
+            assert!(
+                extract_story(&tolerant_json(broken), broken).is_err(),
+                "{broken:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn summary_story_accepts_real_json_and_plain_prose() {
+        let reply = "{\"story\": \"ทีมตกลงเลื่อนเปิดตัวไปเดือนหน้า\", \"refs\": [0]}";
+        assert_eq!(
+            extract_story(&tolerant_json(reply), reply).unwrap(),
+            "ทีมตกลงเลื่อนเปิดตัวไปเดือนหน้า"
+        );
+        let prose = "ทีมคุยเรื่องงบประมาณและตกลงลดค่าใช้จ่าย";
+        assert_eq!(extract_story(&tolerant_json(prose), prose).unwrap(), prose);
+        // Prose may mention braces; only an object-shaped reply is suspect.
+        let braces = "ทีมคุยเรื่อง template {name} ของอีเมลแจ้งเตือน";
+        assert_eq!(
+            extract_story(&tolerant_json(braces), braces).unwrap(),
+            braces
+        );
+        // A bare JSON scalar is not an object, so it is read as prose.
+        assert_eq!(
+            extract_story(&tolerant_json("\"สรุปสั้น\""), "\"สรุปสั้น\"").unwrap(),
+            "\"สรุปสั้น\""
+        );
+    }
+
+    #[test]
+    fn summary_lists_drop_echoed_example_items() {
+        let points = serde_json::json!([
+            {"point": POINT_PLACEHOLDER, "refs": [3]},
+            {"point": format!("{POINT_PLACEHOLDER} 2."), "refs": [3]},
+            {"point": "สรุปงบไตรมาสสาม", "refs": [1]},
+            {"point": format!("{POINT_PLACEHOLDER}คือการลดงบ"), "refs": [2]},
+        ]);
+        let kept = without_placeholder_items(points, "point", POINT_PLACEHOLDER);
+        assert_eq!(kept.as_array().unwrap().len(), 2);
+        assert_eq!(kept[0]["point"], "สรุปงบไตรมาสสาม");
+        let actions = serde_json::json!([
+            {"item": "ส่งใบเสนอราคา", "owner": OWNER_PLACEHOLDER, "refs": [5]},
+            {"item": "นัดลูกค้า", "owner": "สมชาย", "refs": [6]},
+        ]);
+        let kept = without_placeholder_items(actions, "item", ACTION_PLACEHOLDER);
+        assert_eq!(kept[0]["owner"], serde_json::Value::Null);
+        assert_eq!(kept[1]["owner"], "สมชาย");
+        assert_eq!(
+            without_placeholder_items(serde_json::json!({"x": 1}), "item", ACTION_PLACEHOLDER),
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
     fn contains_any_is_case_insensitive_and_counts_hits() {
         let keywords = vec!["Genesis".to_string(), "สัญญา".to_string()];
         assert_eq!(contains_any("คุยเรื่องสัญญาและ genesis กัน", &keywords), 2);
@@ -2275,6 +2494,148 @@ mod tests {
         assert_eq!(
             segments.last().unwrap().text,
             format!("บรรทัด {}", total - 1)
+        );
+
+        drop(storage);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    fn seed_named_speaker(storage: &genesis_block_native::Storage) {
+        genesis_adapter::commit_rows(
+            storage,
+            vec![
+                genesis_adapter::upsert(
+                    "speakers",
+                    serde_json::json!({
+                        "id": "sp-1", "project_id": "p1", "key": "sp-1",
+                        "display_name": "Speaker 1", "confidence": null,
+                        "created_at": "t", "updated_at": "t",
+                    }),
+                ),
+                genesis_adapter::upsert(
+                    "transcript_segments",
+                    serde_json::json!({
+                        "id": "s0", "project_id": "p1", "recording_id": "r1",
+                        "speaker_id": "sp-1", "start_ms": 0, "end_ms": 900,
+                        "text": "hello", "confidence": 0.9,
+                        "created_at": "t", "updated_at": "t",
+                    }),
+                ),
+            ],
+        )
+        .unwrap();
+    }
+
+    /// A local stand-in for Ollama: one `/api/tags` answer, then one chat
+    /// answer per summary kind, for each run.
+    fn serve_summary_runs(stories: Vec<&'static str>) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let mut bodies = Vec::new();
+        for story in stories {
+            bodies.push(r#"{"models":[{"name":"llama3.1:8b"}]}"#.to_string());
+            for content in [
+                serde_json::json!({"story": story, "refs": [0]}).to_string(),
+                serde_json::json!({"points": [{"point": story, "refs": [0]}]}).to_string(),
+                serde_json::json!({"items": [{"item": story, "owner": null, "refs": [0]}]})
+                    .to_string(),
+            ] {
+                bodies.push(serde_json::json!({"message": {"content": content}}).to_string());
+            }
+        }
+        std::thread::spawn(move || {
+            for body in bodies {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut request = [0u8; 65536];
+                let _ = stream.read(&mut request);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn a_named_summary_never_writes_the_anonymous_summary_rows() {
+        let (path, storage) = open_storage();
+        seed(&storage, 0);
+        seed_named_speaker(&storage);
+        let project_dir = path.join("project");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        let endpoint = serve_summary_runs(vec!["Alice agreed", "Speaker 1 agreed"]);
+        genesis_adapter::commit_rows(
+            &storage,
+            vec![
+                genesis_adapter::upsert(
+                    "projects",
+                    serde_json::json!({"id":"p1","name":"m","storage_path":project_dir.display().to_string(),"active_recording_id":null,"created_at":"t","updated_at":"t"}),
+                ),
+                genesis_adapter::upsert(
+                    "model_providers",
+                    serde_json::json!({
+                        "id": "ollama-summary-intent", "label": "test", "runtime_location": "local",
+                        "kind": "llm", "enabled": true,
+                        "config_json": serde_json::json!({"endpoint": endpoint, "model": "llama3.1:8b"}).to_string(),
+                        "created_at": "t", "updated_at": "t",
+                    }),
+                ),
+            ],
+        )
+        .unwrap();
+        let names = std::collections::HashMap::from([("sp-1".to_string(), "Alice".to_string())]);
+
+        let named_path = summarize_and_export_named(&storage, "p1", "r1", Some(&names)).unwrap();
+        assert!(named_path.ends_with("meeting-r1-named.md"));
+        assert!(std::fs::read_to_string(&named_path)
+            .unwrap()
+            .contains("**Alice**: hello"));
+        assert!(
+            summaries_for_recording(&storage, "p1", "r1")
+                .unwrap()
+                .rows
+                .is_empty(),
+            "a named run must not write the rows task export and the panel read"
+        );
+
+        let anonymous_path = summarize_and_export(&storage, "p1", "r1").unwrap();
+        assert!(anonymous_path.ends_with("meeting-r1.md"));
+        let rows = summaries_for_recording(&storage, "p1", "r1").unwrap().rows;
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|row| !row.content.contains("Alice")));
+        // The anonymous run did not replace the named file either.
+        assert!(std::fs::read_to_string(&named_path)
+            .unwrap()
+            .contains("Alice"));
+
+        drop(storage);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn named_segments_override_the_project_speaker_name_only_when_asked() {
+        let (path, storage) = open_storage();
+        seed(&storage, 0);
+        seed_named_speaker(&storage);
+        let names = std::collections::HashMap::from([("sp-1".to_string(), "Alice".to_string())]);
+
+        assert_eq!(
+            load_segments(&storage, "p1", "r1").unwrap()[0].speaker,
+            "Speaker 1"
+        );
+        assert_eq!(
+            load_segments_named(&storage, "p1", "r1", None).unwrap()[0].speaker,
+            "Speaker 1"
+        );
+        assert_eq!(
+            load_segments_named(&storage, "p1", "r1", Some(&names)).unwrap()[0].speaker,
+            "Alice"
         );
 
         drop(storage);

@@ -717,6 +717,10 @@
   }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .live-workspace__feed { scroll-behavior: auto; }
+}
+
 .theme-dark .live-workspace__check,
 .theme-dark .live-workspace__field {
   color: var(--workspace-ink);

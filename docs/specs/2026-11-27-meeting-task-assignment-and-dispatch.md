@@ -1,5 +1,5 @@
 ---
-version: "0.5.0"
+version: "0.5.1"
 created_at: "2026-11-27"
 last_update: "2026-11-29"
 status: "beta"
@@ -214,8 +214,10 @@ Zuri มี contract รับงานจาก FUNG อยู่แล้ว (
 #### กันส่งซ้ำ
 
 - ส่ง key เดิมกับเนื้อหาเดิม → Zuri ตอบ `replay: true` พร้อมผลเดิม ไม่สร้างงานใหม่ FUNG ถือว่าสำเร็จ
-- ส่ง key เดิมกับเนื้อหาต่าง → Zuri ปฏิเสธ (`idempotencyConflict`) FUNG แสดงเป็นข้อผิดพลาด ไม่ส่งซ้ำเอง
-- network ล้มระหว่าง `commit` → ส่งซ้ำด้วย key และเนื้อหาเดิมได้อย่างปลอดภัย
+- ส่ง key เดิมกับเนื้อหาต่าง → Zuri ปฏิเสธ (`idempotencyConflict`) FUNG บันทึกเป็น `unknown` (Zuri เคย commit key นี้แล้ว)
+  ให้ผู้ใช้ตรวจใน Zuri ไม่ส่งซ้ำเอง
+- network ล้มระหว่าง `commit` → FUNG บันทึกเป็น `unknown`; การส่งซ้ำใช้ key เดิมจึงไม่สร้างงานซ้ำ
+  แต่ตอนนี้ Zuri จะตอบเป็น conflict แทน `replay: true` จนกว่าจะแก้ข้อบกพร่องฝั่ง Zuri (§7.2b)
 
 #### ข้อผิดพลาดที่ต้องแสดงเป็นภาษาไทย
 
@@ -291,29 +293,49 @@ P4 เพิ่ม adapter ของ Jira, Trello และ Notion โดยไ�
 
 - โค้ดอยู่ใน `task_trackers.rs` บนตาราง schema v19 เดิม ไม่มี schema ใหม่:
   `base_url` = origin คงที่ของระบบ, `workspace_code` = board / database id,
-  `project_code` = Trello list id / ชื่อ title property ของ Notion, `workstream_code` = date property ของ Notion
+  `project_code` = Trello list id / Notion data source id, `workstream_code` = date property ของ Notion
 - หนึ่งโปรเจกต์มีปลายทางได้ระบบละหนึ่งที่ (`trello:<project_id>`, `notion:<project_id>`)
 - Endpoint ต่อระบบ (นอกนี้ถูกปฏิเสธก่อนออกจากเครื่อง):
 
   | ระบบ | ทดสอบ / เลือกที่ลงงาน | สร้างงาน | Auth |
   | --- | --- | --- | --- |
   | Trello | `GET /1/boards/{id}` (ชื่อบอร์ด + ลิสต์ที่เปิดอยู่) | `POST /1/cards` | header `Authorization: OAuth oauth_consumer_key, oauth_token` (API key + token) ไม่ใส่ใน URL |
-  | Notion | `GET /v1/databases/{id}` (title property + date properties) | `POST /v1/pages` | `Bearer` integration token, `Notion-Version: 2022-06-28` |
+  | Notion | `GET /v1/databases/{id}` (รายชื่อ data source) แล้ว `GET /v1/data_sources/{id}` ทีละแหล่ง (title property + date properties) | `POST /v1/pages` (parent = `data_source_id`) | `Bearer` integration token, `Notion-Version: 2026-03-11` |
 
 - ตั้งค่า 2 ขั้น: ใส่ลิงก์บอร์ด/database + token แล้วบันทึก → กด "ทดสอบการเชื่อมต่อ" เพื่อเลือกลิสต์ (Trello)
-  หรือ date property (Notion; title property เลือกให้เองเพราะทุก database มีหนึ่งตัว) แล้วบันทึกที่ลงงาน
-- รับลิงก์ Notion ที่มี `?v=` ได้ โดยใช้ id จาก path ไม่ใช่ view id
-- Trello: ชื่อ = `title`, `due` = `due_date`; ผู้รับผิดชอบ ความสำคัญ ที่มา และรหัสอ้างอิงอยู่ใน `desc`.
+  หรือ data source + date property (Notion; เลือก data source เมื่อ database มีมากกว่าหนึ่งแหล่ง, title property ใช้ id คงที่ `title`) แล้วบันทึกที่ลงงาน.
+  Trello: หลังทดสอบสำเร็จ เก็บ board id 24 hex ที่ Trello ตอบกลับแทน short link จากลิงก์บอร์ด.
+  ปลายทาง Notion ที่บันทึกก่อน 0.5.1 (เก็บชื่อ title property) ต้องกดทดสอบและบันทึกที่ลงงานใหม่
+- รับลิงก์ Notion ที่มี `?v=` ได้ โดยใช้ id จาก path ไม่ใช่ view id; รับโดเมน `app.notion.com` (โดเมนลิงก์ของ Notion ตั้งแต่มิ.ย. 2026) ด้วย
+- Trello: ชื่อ = `title`, `due` = 17:00 เวลาไทยของ `due_date` เขียนเป็น UTC (`YYYY-MM-DDT10:00:00.000Z`) เพราะวันที่อย่างเดียวถูกอ่านเป็นเที่ยงคืน UTC;
+  ผู้รับผิดชอบ ความสำคัญ ที่มา และรหัสอ้างอิงอยู่ใน `desc`.
   Notion: ชื่อลง title property, กำหนดส่งลง date property ถ้าเลือกไว้; ที่เหลือเป็นเนื้อหาหน้า.
+  ข้อความยาวถูกแบ่งเป็นก้อนละไม่เกิน 2000 หน่วย UTF-16 (ไม่เกิน 100 ก้อน) ตามข้อจำกัดของ Notion.
   ทั้งสองระบบไม่ส่ง member/user id (§11 Q2)
 - ทุกการ์ด/หน้ามี "รหัสอ้างอิง FUNG" (`fung-` + 12 hex จาก idempotency key) ให้ค้นในระบบปลายทางเมื่อผลไม่แน่ใจ
-- สถานะ `unknown`: timeout หลังส่ง, อ่านคำตอบไม่ครบ หรือ HTTP 5xx; preview ถัดไปไม่รวมงานนี้จนผู้ใช้ติ๊ก
+- สถานะ `unknown`: timeout หลังส่ง, อ่านคำตอบไม่ครบ, HTTP 409 หรือ 5xx; preview ถัดไปไม่รวมงานนี้จนผู้ใช้ติ๊ก
   "ตรวจแล้วว่ายังไม่มี ส่งอีกครั้ง" — การส่งซ้ำเขียนทับแถว dispatch เดิม (id ผูกกับ task revision + ปลายทาง)
-- หยุดทั้งชุดเมื่อเจอ 401/403/404/429/redirect, เชื่อมต่อไม่ได้ หรือผลไม่แน่ใจ; 400/409 นับเป็นล้มเหลวเฉพาะงานนั้นแล้วส่งงานต่อไป.
+- หยุดทั้งชุดเมื่อเจอ 401/403/404/429/redirect, เชื่อมต่อไม่ได้ หรือผลไม่แน่ใจ; 400 นับเป็นล้มเหลวเฉพาะงานนั้นแล้วส่งงานต่อไป.
   งานที่ล้มเหลว (ไม่ใช่ `unknown`) กลับเข้า preview รอบถัดไปได้
-- เก็บลิงก์กลับ (`external_url`) เฉพาะที่ชี้ไป `trello.com`, `notion.so` หรือ `*.notion.site`; ปุ่ม "เปิดดู" เปิดผ่าน Rust
+- เก็บลิงก์กลับ (`external_url`) เฉพาะที่ชี้ไป `trello.com`, `notion.so`, `app.notion.com` หรือ `*.notion.site`; ปุ่ม "เปิดดู" เปิดผ่าน Rust
 - Flag แยกต่อระบบ: `FUNG_TASK_DISPATCH_TRELLO=1`, `FUNG_TASK_DISPATCH_NOTION=1` (ต้องมี `FUNG_TASK_DISPATCH=1` ด้วย)
 - สถานะการส่งแยกตาม (งาน, ระบบ): ส่งไป Trello แล้วยังส่งเข้า Zuri ได้
+
+### 7.2b ตรวจ contract กับต้นทางจริง (2026-11-29)
+
+ตรวจกับเอกสารทางการของ Trello (developer.atlassian.com, หน้า authorization อัปเดต 2026-10-01) และ Notion
+(developers.notion.com: upgrade guide 2025-09-03, changelog) และกับโค้ด Zuri (`F:\zuri.ai`, contract `e88c53df`) แล้วแก้:
+
+- Notion: ย้ายจาก `2022-06-28` ไป data source (ดู §7.2a) เพราะ 2022-06-28 สร้างหน้าใน database ที่มีหลาย data source ไม่ได้
+- Zuri commit: timeout หลังส่ง, ไม่ได้คำตอบ (`zuri_no_reply`) หรือ 5xx บันทึกเป็น `unknown` ไม่ใช่ `failed`;
+  เชื่อมต่อไม่ได้ (`zuri_unreachable`) ยังเป็น `checked` เพราะคำขอไม่ได้ออกไป. งาน `unknown` กลับเข้า preview ด้วย key เดิม
+  และต้อง dry-run ใหม่ก่อน commit
+- Zuri commit รอคำตอบได้ 130 วินาที (dry-run ยัง 20 วินาที) เพราะ Zuri ให้ transaction ของ commit ได้ถึง 120 วินาที
+- Zuri ตอบ `committed:false` + "Idempotency key ... already used" = Zuri เคย commit key นี้แล้ว → บันทึกเป็น `unknown`
+  (`zuri_idempotency_conflict`) ให้ผู้ใช้ตรวจใน Zuri. **ข้อบกพร่องฝั่ง Zuri:** `buildMeetingActionPlan` ประทับ `generatedAt`
+  ใหม่ทุกคำขอและรวมในลายนิ้วมือ idempotency ทำให้การส่งซ้ำด้วย key เดิมไม่ได้ `replay:true` (ต้องแก้ใน Zuri)
+- Zuri API key ต้องขึ้นต้นด้วย `apik_` (`zuri_key_invalid`) ตรวจตอนบันทึก
+- ยังไม่ได้ยืนยันกับบัญชีจริง: วันที่ `due` ของ Trello, short link บอร์ด, และความยาวสูงสุดของชื่อ/รายละเอียดการ์ด
 
 ### 7.3 Payload มาตรฐาน
 

@@ -1762,10 +1762,12 @@ fn dispatch(
                             "id": Uuid::new_v4().to_string(), "job_id": job.id,
                             "status": "running",
                             "message": format!(
-                                "เขียนซับไตเติล {} ท่อน: {} และ {}{}",
+                                "เขียนซับไตเติล {} ท่อน: {} และ {} · ข้อความถอดเสียง {} และ {}{}",
                                 export.cue_count,
                                 export.srt_path,
                                 export.vtt_path,
+                                export.txt_path,
+                                export.json_path,
                                 audio_detail,
                             ),
                             "created_at": now(),

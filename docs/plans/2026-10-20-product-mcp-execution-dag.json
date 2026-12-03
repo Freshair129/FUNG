@@ -152,8 +152,14 @@
       "lane": "library",
       "title": "Expose project, recording, transcript, and artifact read APIs",
       "depends_on": ["MCP-02", "MCP-01"],
-      "status": "NOT_STARTED",
+      "status": "IN_PROGRESS",
       "tool_domains": ["project", "recording", "transcript", "summary", "export"],
+      "evidence": [
+        "2026-12-03-product-mcp-05-read-tools.md",
+        "../verification/implementation-reports/2026-10-20-product-mcp-implementation.md"
+      ],
+      "review_status": "SLICE_1_IMPLEMENTED_REVIEW_PENDING",
+      "progress_note": "2026-12-03, agent-produced and uncommitted on branch feat/mcp-05-read-tools: fung.project.list, fung.recording.list and fung.transcript.get are implemented in src-tauri/src/product_mcp/library.rs with contract v0.1.6b candidate schemas. Reads are grant-scoped, bounded by the job-list keyed seek (at most 1,001 rows per call), paginated with sealed tool/grant/filter-bound cursors, return identical resource.not_found for missing and hidden objects, carry no paths, and label speakers only with speakers.display_name. 12 new tests pass. Not done: fung.summary.list and fung.export.list (schemas undefined; export rows hold file paths), revision fields and artifact references (exit criterion 2), independent review. Dependency note: this DAG still records MCP-02 as REVIEW; the lead reported it accepted, and the dependency policy requires ACCEPTED before MCP-05 can be accepted.",
       "exit_criteria": [
         "List/get operations are bounded, paginated, and permission-filtered.",
         "Responses carry stable IDs, revision, processing status, and artifact references."

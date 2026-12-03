@@ -17,6 +17,7 @@ attributes:
 
 ## จุดอ้างอิงหลัก
 
+- [Product MCP MCP-05 — project, recording and transcript reads](2026-12-03-product-mcp-05-read-tools.md) — draft; `fung.project.list`, `fung.recording.list` and `fung.transcript.get` with grant-scoped bounded reads, sealed cursors and anonymous speaker labels. Summary/export lists deferred; MCP-05 stays IN_PROGRESS.
 - [Transcript export — TXT and JSON](2026-12-03-transcript-text-json-export.md) — beta; `export.render` also writes `transcript-<id>.txt/.json` (and `-named` only for opted-in unlocked runs) from the same cues as SRT/VTT.
 - [Voice identity P1 — roster and resolver](2026-12-01-voice-identity-p1-roster-and-resolver.md) — beta; meeting roster on `recording_participants` and confirmed names only in user-initiated export/summary while unlocked.
 - [Voice identity P2 — qualification harness](2026-12-01-voice-identity-p2-qualification-harness.md) — beta; offline WeSpeaker/ECAPA scoring harness and corpus rules; real runs wait on the owner's consented corpus.

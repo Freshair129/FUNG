@@ -1,5 +1,5 @@
 ---
-version: "0.1.7b"
+version: "0.1.8b"
 created_at: "2026-12-03"
 last_update: "2026-12-03"
 status: "beta"
@@ -88,7 +88,7 @@ The voice tests live in `src-tauri/src/voice_identity_tests.rs` (`voice_identity
 - **Known dead end, vault-wide: no person can be archived in P3a while any voice consent in the vault fails to authenticate.** If the vault's people_metadata key is missing (`VOICE_KEY_UNAVAILABLE`), or any consent of anyone fails authentication (`VOICE_REVOKE_SUSPECTED_KEY_PROBLEM`: a different key under the same ref, for example after a restore on a new machine, or a tampered or bit-rotted row), archiving every person is blocked and nothing changes. Restoring the original keyring entry from the original machine or a backup fixes the key cases; it does not fix a bit-rotted row. An owner-confirmed override is planned for P3b or P4.
 - **Accepted risk: a structurally malformed consent can be over-revoked.** Someone with write access to the ledger can make a victim's only consent unparseable, and the next archive of any person then shreds that victim's live lineage (at most one target per call). Requiring owner confirmation for over-revokes is planned with the override.
 - **Not surfaced yet:** `MeetingPeoplePanel` ignores the archive result, so `undecryptableConsentsRevoked` is logged but not shown. Each over-revoked lineage commits separately, so a mid-loop failure leaves a partial revoke; that is the safe direction and a retry completes it.
-- **Follow-up (pre-existing People issue, not changed here):** `OsPeopleMetadataKeyBackend::ensure_key` mints a fresh key under an existing vault ref when the keyring entry is missing. It should refuse when rows sealed under that ref already exist.
+- **Follow-up done (0.1.8b):** People profile creation no longer mints a fresh key under an existing vault ref. `ensure_people_metadata_key` mints only when no row in the vault references the key and otherwise fails with `PEOPLE_KEY_UNAVAILABLE`. See [People key: no silent re-mint](2026-12-03-people-key-no-silent-remint.md).
 - `sessions_failed` and `refused_entries` are counts without per-item reason codes. `expire_error` holds a stable code only (`VOICE_SESSION_EXPIRY_FAILED` for any non-code text).
 - The startup reconciler records a session-expiry failure (`expire_error`), per-session close failures (`sessions_failed`) and refused or unreadable directory entries (`refused_entries`) in its report, keeps shredding, and logs the whole report (counts and codes only).
 - `apply_restore_rules` commits its row rewrites in chunks of 500. A failure part-way leaves the restore target partly rewritten; the restore then fails and the target is removed by the existing restore cleanup, but the rules are not one atomic transaction.
@@ -118,6 +118,7 @@ Matching (`speakers.identify`), review UI, gallery — เป็น P4
 | --- | --- |
 | 0.1.0b | First P3 plan with the P3a/P3b split. |
 | 0.1.1b | P3a implemented in the working tree: what was built, decisions, test names and known limitations. |
+| 0.1.8b | ensure_key follow-up marked done: profile creation refuses to mint over sealed rows (`PEOPLE_KEY_UNAVAILABLE`). |
 | 0.1.7b | Sixth-review fix: any authentication/AAD failure fails closed (no key-ref heuristic); only malformed rows are corrupt; one Thai key-recovery message; archive dead end and ensure_key follow-up documented. |
 | 0.1.6b | Fifth-review fix: authentication failures count as corruption only when another consent under the same key ref opens; unbound damaged consents share the one-target safety valve; `VOICE_KEY_UNAVAILABLE` with Thai messages; key recovery documented. |
 | 0.1.5b | Fourth-review fix: damaged-consent handling classifies key failures (fail closed) apart from corruption, attributes lineages through readable sibling consents, over-revokes only unattributable live lineages with a one-lineage safety valve, and returns the count from the archive command. |
@@ -137,3 +138,4 @@ Matching (`speakers.identify`), review UI, gallery — เป็น P4
 | 0.1.5b | 2026-12-03 | beta | Fourth-review blocker and findings fixed. | working-tree | CLAUDE |
 | 0.1.6b | 2026-12-03 | beta | Fifth-review wrong-key classification fixed. | working-tree | CLAUDE |
 | 0.1.7b | 2026-12-03 | beta | Sixth-review blocker fixed with the fail-closed rule. | working-tree | CLAUDE |
+| 0.1.8b | 2026-12-03 | beta | People key re-mint follow-up closed on `fix/people-key-no-silent-remint`. | working-tree | CLAUDE |

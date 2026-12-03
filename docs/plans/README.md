@@ -1,7 +1,7 @@
 ---
-version: "0.1.4l"
+version: "0.1.5l"
 created_at: "2026-10-19"
-last_update: "2026-11-08"
+last_update: "2026-12-03"
 status: "beta"
 superseded_by: null
 attributes:
@@ -20,6 +20,7 @@ attributes:
 - [Transcript export — TXT and JSON](2026-12-03-transcript-text-json-export.md) — beta; `export.render` also writes `transcript-<id>.txt/.json` (and `-named` only for opted-in unlocked runs) from the same cues as SRT/VTT.
 - [Voice identity P1 — roster and resolver](2026-12-01-voice-identity-p1-roster-and-resolver.md) — beta; meeting roster on `recording_participants` and confirmed names only in user-initiated export/summary while unlocked.
 - [Voice identity P2 — qualification harness](2026-12-01-voice-identity-p2-qualification-harness.md) — beta; offline WeSpeaker/ECAPA scoring harness and corpus rules; real runs wait on the owner's consented corpus.
+- [People key: no silent re-mint](2026-12-03-people-key-no-silent-remint.md) — beta; profile creation mints the vault People key only when no sealed row references it, otherwise `PEOPLE_KEY_UNAVAILABLE`.
 - [Voice identity P3 — consent and custody](2026-12-03-voice-identity-p3-consent-and-custody.md) — beta; P3a consent records, encrypted samples, shredding, revoke/delete and backup/restore rules behind a default-off flag; P3b waits on model selection and approved consent text.
 - [Endpoint-first release plan](2026-11-07-endpoint-first-release-plan.md) — candidate; delivers endpoint capture as the release per-app mode (UI, transcription, installed acceptance), creates a project on first routed start when needed, and marks PID experimental per the [2026-11-07 decision](../decisions/2026-11-07-endpoint-first-release-pid-experimental.md).
 

@@ -11,7 +11,7 @@ use crate::meeting_intelligence_schema::{
     AuthorizedPerson, CommittedMeetingEvent, IdentityAadContext, IdentityKeyBackend,
     MeetingCommitAttempt, MeetingIngestBatchRequest, MeetingIngestBatchResult, MeetingReplayCursor,
     MeetingReplayPage, MeetingRevisionRequest, MeetingScope, MeetingTranscriptSnapshot,
-    OsPeopleMetadataKeyBackend, ParticipantAttribution, PrivateIdentityReference,
+    OsPeopleMetadataKeyBackend, ParticipantAttribution, PeopleKeyStore, PrivateIdentityReference,
     SourceCoverageInput, SourceCoverageKind, TranscriptOrigin,
 };
 use genesis_block_native::{
@@ -8829,6 +8829,108 @@ pub(crate) fn people_metadata_key_ref(vault_id: &str) -> Result<String, String> 
     Ok(format!("people_metadata:{}", vault.simple()))
 }
 
+/// The vault's People key is missing while rows sealed under it still exist.
+/// Minting a new key under the same fixed ref would leave those rows
+/// unreadable for good, so the only recovery is restoring the original key.
+pub(crate) const PEOPLE_KEY_UNAVAILABLE: &str = "PEOPLE_KEY_UNAVAILABLE";
+
+/// Tables whose rows for a vault carry ciphertext sealed with that vault's
+/// `people_metadata` key, by the column that scopes them to the vault. Any row
+/// counts, whatever its status or whether its ciphertext column is null: an
+/// archived profile or an emptied roster entry still means the vault has had
+/// a key. `identity_vaults.self_person_ref_ciphertext_json` is never written.
+const PEOPLE_SEALED_VAULT_TABLES: [&str; 3] = [
+    "participant_profiles",
+    "speaker_identity_links",
+    "recording_participants",
+];
+
+/// The schema_v20 voice tables. A ledger restored from an older bundle does
+/// not have them, which is the only read error treated as "no rows".
+const PEOPLE_SEALED_VOICE_TABLES: [&str; 4] = [
+    "voice_consents",
+    "voice_enrollment_sessions",
+    "voice_identity_samples",
+    "voice_identity_profiles",
+];
+
+/// Whether any row sealed (or kept alongside rows sealed) under the vault's
+/// `people_metadata` key exists. Read errors fail closed.
+pub(crate) fn people_vault_has_sealed_rows(
+    storage: &Storage,
+    vault_id: &str,
+    key_ref: &str,
+) -> Result<bool, String> {
+    for table in PEOPLE_SEALED_VAULT_TABLES {
+        if !query(
+            storage,
+            table,
+            &["id"],
+            vec![eq(table, "vault_id", json!(vault_id))],
+            1,
+        )?
+        .is_empty()
+        {
+            return Ok(true);
+        }
+    }
+    if !query(
+        storage,
+        "meeting_private_assets",
+        &["id"],
+        vec![eq("meeting_private_assets", "key_ref", json!(key_ref))],
+        1,
+    )?
+    .is_empty()
+    {
+        return Ok(true);
+    }
+    for table in PEOPLE_SEALED_VOICE_TABLES {
+        match query(
+            storage,
+            table,
+            &["id"],
+            vec![eq(table, "vault_id", json!(vault_id))],
+            1,
+        ) {
+            Ok(rows) if !rows.is_empty() => return Ok(true),
+            Ok(_) => {}
+            // Only a table the ledger confirms it does not have counts as
+            // empty; any other read error fails closed.
+            Err(error) if is_unknown_table_error(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
+}
+
+/// Whether a relational read failed only because the ledger has no such
+/// table (a restore from an older schema). Unlike `table_present`, other
+/// errors are not treated as absence.
+fn is_unknown_table_error(error: &str) -> bool {
+    error.contains("relational query references unknown table")
+}
+
+/// Returns the vault's People key, minting one only for a vault that has
+/// never sealed anything. A missing key with sealed rows present is
+/// `PEOPLE_KEY_UNAVAILABLE`, never a silent new key.
+pub(crate) fn ensure_people_metadata_key(
+    storage: &Storage,
+    vault_id: &str,
+    key_ref: &str,
+    store: &dyn PeopleKeyStore,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+    if let Some(key) = store.get_key(key_ref)? {
+        return Ok(zeroize::Zeroizing::new(key));
+    }
+    if people_vault_has_sealed_rows(storage, vault_id, key_ref)? {
+        return Err(PEOPLE_KEY_UNAVAILABLE.to_string());
+    }
+    // `mint_key` keeps a key that appeared since the read above, so two
+    // first profiles racing still end up with one key.
+    Ok(zeroize::Zeroizing::new(store.mint_key(key_ref)?))
+}
+
 fn people_profile_context(
     trusted: &TrustedIdentityContext,
     profile_id: &str,
@@ -9680,16 +9782,45 @@ pub(crate) fn create_meeting_people_profile(
     {
         return Err("PEOPLE_PROFILE_NAME_INVALID".to_string());
     }
+    let trusted = capture_native_identity_context(storage, session)?.context;
+    create_meeting_people_profile_inner(
+        storage,
+        &session.data_root,
+        &trusted,
+        &OsPeopleMetadataKeyBackend,
+        request,
+        || {
+            let owner_fence = session.begin_operation_fence()?;
+            revalidate_native_local_owner_session_under_fence(
+                storage,
+                session,
+                &NativeLifecycleWitnessSource,
+            )?;
+            Ok(owner_fence)
+        },
+    )
+}
+
+/// Creates a People profile with a trusted context. `before_commit` takes
+/// the owner fence and revalidates the session; its guard is held until the
+/// commit returns.
+fn create_meeting_people_profile_inner<S: PeopleKeyStore, G>(
+    storage: &Storage,
+    data_root: &Path,
+    trusted: &TrustedIdentityContext,
+    backend: &S,
+    request: &meeting_intelligence_schema::MeetingPeopleProfileCreateRequest,
+    before_commit: impl FnOnce() -> Result<G, String>,
+) -> Result<meeting_intelligence_schema::MeetingPeopleProfile, String> {
     validate_project_exists(storage, &request.project_id)?;
     let attempt = begin_meeting_commit(
         storage,
         &format!("people-profile-create::{}", Uuid::new_v4()),
         &chrono::Utc::now().to_rfc3339(),
     )?;
-    let trusted = capture_native_identity_context(storage, session)?.context;
     let key_ref = people_metadata_key_ref(&trusted.vault_id)?;
-    let backend = OsPeopleMetadataKeyBackend;
-    let created_key = zeroize::Zeroizing::new(backend.ensure_key(&key_ref)?);
+    // Runs before any file or row is written, so a refusal leaves nothing.
+    let created_key = ensure_people_metadata_key(storage, &trusted.vault_id, &key_ref, backend)?;
     if created_key.len() != 32 {
         return Err("identity key has invalid length".to_string());
     }
@@ -9705,14 +9836,14 @@ pub(crate) fn create_meeting_people_profile(
         vault_id: trusted.vault_id.clone(),
         revision: 1,
     };
-    let context = people_profile_context(&trusted, &profile_id, 1);
+    let context = people_profile_context(trusted, &profile_id, 1);
     let reference =
-        meeting_intelligence_schema::seal_person_profile(&payload, &context, &key_ref, &backend)?;
+        meeting_intelligence_schema::seal_person_profile(&payload, &context, &key_ref, backend)?;
     let (relative, ciphertext_bytes, retention) =
-        write_people_profile_asset(&session.data_root, &asset_id, &reference)?;
+        write_people_profile_asset(data_root, &asset_id, &reference)?;
     let profile_row = people_profile_row(
         &profile_id,
-        &trusted,
+        trusted,
         &asset_id,
         &reference.ciphertext_sha256,
         &key_ref,
@@ -9724,7 +9855,7 @@ pub(crate) fn create_meeting_people_profile(
     let asset_row = profile_asset_row(
         &asset_id,
         &request.project_id,
-        &trusted,
+        trusted,
         &profile_id,
         1,
         &key_ref,
@@ -9734,12 +9865,7 @@ pub(crate) fn create_meeting_people_profile(
         retention,
         &created_at,
     );
-    let _owner_fence = session.begin_operation_fence()?;
-    revalidate_native_local_owner_session_under_fence(
-        storage,
-        session,
-        &NativeLifecycleWitnessSource,
-    )?;
+    let _owner_fence = before_commit()?;
     commit_rows_at_frontier(
         storage,
         attempt.expected_frontier,
@@ -19366,6 +19492,298 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert!(resolved.is_empty());
+        cleanup_fixture(fixture);
+    }
+
+    fn people_profile_create_with(
+        fixture: &IdentityFixture,
+        context: &TrustedIdentityContext,
+        store: &meeting_intelligence_schema::InMemoryPeopleKeyStore,
+    ) -> Result<meeting_intelligence_schema::MeetingPeopleProfile, String> {
+        create_meeting_people_profile_inner(
+            &fixture.storage,
+            &canonical_data_root(&fixture.storage).unwrap(),
+            context,
+            store,
+            &meeting_intelligence_schema::MeetingPeopleProfileCreateRequest {
+                project_id: fixture.scope.project_id.clone(),
+                display_name: "New Person".to_string(),
+            },
+            || Ok(()),
+        )
+    }
+
+    /// Profile rows, profile asset rows and People asset files, for proving
+    /// that a refused create wrote nothing.
+    fn people_write_counts(fixture: &IdentityFixture) -> (usize, usize, usize) {
+        let profiles = query_all(&fixture.storage, "participant_profiles", &["id"], vec![])
+            .unwrap()
+            .len();
+        let assets = query_all(&fixture.storage, "meeting_private_assets", &["id"], vec![])
+            .unwrap()
+            .len();
+        let people_dir = canonical_data_root(&fixture.storage)
+            .unwrap()
+            .join("meeting-assets")
+            .join("people");
+        let files = std::fs::read_dir(people_dir)
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        (profiles, assets, files)
+    }
+
+    #[test]
+    fn people_key_is_minted_for_a_vault_with_no_sealed_rows() {
+        let fixture = identity_fixture();
+        // A second vault in the same ledger: the fixture's sealed rows belong
+        // to the first vault and must not block this one.
+        let vault_id = "00000000-0000-0000-0000-000000000002";
+        let context = test_local_identity_context(vault_id);
+        commit_rows(
+            &fixture.storage,
+            vec![upsert(
+                "identity_vaults",
+                identity_vault_row(vault_id, &context.owner_principal_ref, None, "active"),
+            )],
+        )
+        .unwrap();
+        let key_ref = people_metadata_key_ref(vault_id).unwrap();
+        assert!(!people_vault_has_sealed_rows(&fixture.storage, vault_id, &key_ref).unwrap());
+        let store = meeting_intelligence_schema::InMemoryPeopleKeyStore::default();
+        let before = people_write_counts(&fixture);
+
+        let profile = people_profile_create_with(&fixture, &context, &store).unwrap();
+
+        assert_eq!(store.minted(), 1);
+        assert_eq!(
+            store.get_key(&key_ref).unwrap().map(|key| key.len()),
+            Some(32)
+        );
+        assert!(people_vault_has_sealed_rows(&fixture.storage, vault_id, &key_ref).unwrap());
+        assert_eq!(profile.revision, 1);
+        let after = people_write_counts(&fixture);
+        assert_eq!(after, (before.0 + 1, before.1 + 1, before.2 + 1));
+        // A second profile reuses the key it just minted.
+        people_profile_create_with(&fixture, &context, &store).unwrap();
+        assert_eq!(store.minted(), 1);
+        cleanup_fixture(fixture);
+    }
+
+    #[test]
+    fn people_key_is_never_reminted_over_sealed_rows() {
+        let fixture = identity_fixture();
+        assert!(people_vault_has_sealed_rows(
+            &fixture.storage,
+            &fixture.context.vault_id,
+            &fixture.key_ref
+        )
+        .unwrap());
+        // The keyring entry is gone (new machine, lost entry) while the
+        // fixture's profile, its asset and a confirmed link remain sealed.
+        let store = meeting_intelligence_schema::InMemoryPeopleKeyStore::default();
+        let before = people_write_counts(&fixture);
+
+        let error = people_profile_create_with(&fixture, &fixture.context, &store).unwrap_err();
+
+        assert_eq!(error, PEOPLE_KEY_UNAVAILABLE);
+        assert_eq!(store.minted(), 0);
+        assert!(store.get_key(&fixture.key_ref).unwrap().is_none());
+        assert_eq!(people_write_counts(&fixture), before);
+        assert_eq!(
+            ensure_people_metadata_key(
+                &fixture.storage,
+                &fixture.context.vault_id,
+                &fixture.key_ref,
+                &store
+            )
+            .unwrap_err(),
+            PEOPLE_KEY_UNAVAILABLE
+        );
+        cleanup_fixture(fixture);
+    }
+
+    #[test]
+    fn people_key_present_with_sealed_rows_creates_as_before() {
+        let fixture = identity_fixture();
+        let store = meeting_intelligence_schema::InMemoryPeopleKeyStore::with_key(
+            &fixture.key_ref,
+            vec![7; 32],
+        );
+        let before = people_write_counts(&fixture);
+
+        let profile = people_profile_create_with(&fixture, &fixture.context, &store).unwrap();
+
+        assert_eq!(store.minted(), 0);
+        let after = people_write_counts(&fixture);
+        assert_eq!(after, (before.0 + 1, before.1 + 1, before.2 + 1));
+        // The new profile is sealed with the existing key and reads back.
+        let row = find_people_profile(&fixture.storage, &fixture.context, &profile.profile_id)
+            .unwrap()
+            .unwrap();
+        let mut payload =
+            read_people_profile_payload(&fixture.storage, &fixture.context, &row, &store).unwrap();
+        assert_eq!(payload.display_name, "New Person");
+        zeroize::Zeroize::zeroize(&mut payload);
+        cleanup_fixture(fixture);
+    }
+
+    /// A People key store whose keyring read always fails.
+    #[derive(Default)]
+    struct FailingPeopleKeyStore {
+        minted: std::cell::Cell<usize>,
+    }
+
+    impl IdentityKeyBackend for FailingPeopleKeyStore {
+        fn get_key(&self, _key_ref: &str) -> Result<Option<Vec<u8>>, String> {
+            Err("identity keyring unavailable".to_string())
+        }
+    }
+
+    impl PeopleKeyStore for FailingPeopleKeyStore {
+        fn mint_key(&self, _key_ref: &str) -> Result<Vec<u8>, String> {
+            self.minted.set(self.minted.get() + 1);
+            Ok(vec![9; 32])
+        }
+    }
+
+    /// Registers a second, empty vault in the fixture ledger.
+    fn add_people_vault(fixture: &IdentityFixture, vault_id: &str) -> TrustedIdentityContext {
+        let context = test_local_identity_context(vault_id);
+        commit_rows(
+            &fixture.storage,
+            vec![upsert(
+                "identity_vaults",
+                identity_vault_row(vault_id, &context.owner_principal_ref, None, "active"),
+            )],
+        )
+        .unwrap();
+        context
+    }
+
+    /// Creating a profile in `context`'s vault must refuse without minting.
+    fn assert_create_refused_without_key(
+        fixture: &IdentityFixture,
+        context: &TrustedIdentityContext,
+    ) {
+        let key_ref = people_metadata_key_ref(&context.vault_id).unwrap();
+        assert!(
+            people_vault_has_sealed_rows(&fixture.storage, &context.vault_id, &key_ref).unwrap()
+        );
+        let store = meeting_intelligence_schema::InMemoryPeopleKeyStore::default();
+        let before = people_write_counts(fixture);
+        let error = people_profile_create_with(fixture, context, &store).unwrap_err();
+        assert_eq!(error, PEOPLE_KEY_UNAVAILABLE);
+        assert_eq!(store.minted(), 0);
+        assert!(store.get_key(&key_ref).unwrap().is_none());
+        assert_eq!(people_write_counts(fixture), before);
+    }
+
+    #[test]
+    fn people_key_read_error_mints_and_writes_nothing() {
+        let fixture = identity_fixture();
+        // An empty vault: only the failing read stands between it and a mint.
+        let context = add_people_vault(&fixture, "00000000-0000-0000-0000-000000000003");
+        let store = FailingPeopleKeyStore::default();
+        let before = people_write_counts(&fixture);
+
+        let error = create_meeting_people_profile_inner(
+            &fixture.storage,
+            &canonical_data_root(&fixture.storage).unwrap(),
+            &context,
+            &store,
+            &meeting_intelligence_schema::MeetingPeopleProfileCreateRequest {
+                project_id: fixture.scope.project_id.clone(),
+                display_name: "New Person".to_string(),
+            },
+            || Ok(()),
+        )
+        .unwrap_err();
+
+        assert_eq!(error, "identity keyring unavailable");
+        assert_eq!(store.minted.get(), 0);
+        assert_eq!(people_write_counts(&fixture), before);
+        cleanup_fixture(fixture);
+    }
+
+    #[test]
+    fn people_key_refused_when_only_private_assets_reference_it() {
+        let fixture = identity_fixture();
+        let vault_id = "00000000-0000-0000-0000-000000000004";
+        let context = add_people_vault(&fixture, vault_id);
+        let key_ref = people_metadata_key_ref(vault_id).unwrap();
+        assert!(!people_vault_has_sealed_rows(&fixture.storage, vault_id, &key_ref).unwrap());
+        commit_rows(
+            &fixture.storage,
+            vec![upsert(
+                "meeting_private_assets",
+                profile_asset_row(
+                    &Uuid::new_v4().simple().to_string(),
+                    &fixture.scope.project_id,
+                    &context,
+                    "profile:44444444444444444444444444444444",
+                    1,
+                    &key_ref,
+                    "meeting-assets/people/orphan.json",
+                    &"0".repeat(64),
+                    1,
+                    json!({}),
+                    "2026-12-03T00:00:00Z",
+                ),
+            )],
+        )
+        .unwrap();
+
+        assert_create_refused_without_key(&fixture, &context);
+        cleanup_fixture(fixture);
+    }
+
+    #[test]
+    fn people_key_refused_when_only_voice_rows_exist() {
+        let fixture = identity_fixture();
+        let vault_id = "00000000-0000-0000-0000-000000000005";
+        let context = add_people_vault(&fixture, vault_id);
+        commit_rows(
+            &fixture.storage,
+            vec![upsert(
+                "voice_consents",
+                json!({
+                    "id": "voice-consent-row:only",
+                    "consent_id": "voice-consent:only",
+                    "consent_revision": 1,
+                    "vault_id": vault_id,
+                    "project_id": fixture.scope.project_id,
+                    "purpose": "enroll",
+                    "scope_kind": "vault",
+                    "scope_ref": vault_id,
+                    "policy_version": "1",
+                    "state": "granted",
+                    "subject_ref_ciphertext_json": "{}",
+                    "subject_profile_lineage_id": null,
+                    "evidence_ciphertext_ref": null,
+                    "actor_ref_ciphertext_json": "{}",
+                    "granted_at": "2026-12-03T00:00:00Z",
+                    "expires_at": null,
+                    "revoked_at": null,
+                    "restored_suspended": false,
+                    "contract_version": 1,
+                    "created_at": "2026-12-03T00:00:00Z",
+                    "updated_at": "2026-12-03T00:00:00Z",
+                }),
+            )],
+        )
+        .unwrap();
+
+        assert_create_refused_without_key(&fixture, &context);
+        cleanup_fixture(fixture);
+    }
+
+    #[test]
+    fn people_sealed_row_check_knows_the_unknown_table_error() {
+        let fixture = identity_fixture();
+        let error =
+            query(&fixture.storage, "no_such_people_table", &["id"], vec![], 1).unwrap_err();
+        assert!(is_unknown_table_error(&error), "{error}");
+        assert!(!is_unknown_table_error("identity keyring unavailable"));
         cleanup_fixture(fixture);
     }
 }

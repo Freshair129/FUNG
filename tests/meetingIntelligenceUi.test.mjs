@@ -513,6 +513,7 @@ test("People errors map to Thai messages, including a recording without a meetin
   assert.match(peopleErrorMessage("OTHER"), /ไม่สำเร็จ/);
   assert.match(peopleErrorMessage(new Error("genesis: expected frontier conflict")), /โหลดใหม่/);
   assert.match(peopleErrorMessage("PEOPLE_LINK_UNREADABLE"), /ไม่ถูกเปลี่ยน/);
+  assert.match(peopleErrorMessage(new Error("PEOPLE_KEY_UNAVAILABLE")), /เพิ่มบุคคลไม่ได้.*กู้คืนกุญแจเดิม/);
 });
 
 test("people panel keeps roster ticks across People actions and stays disabled when locked", () => {

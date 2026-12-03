@@ -853,10 +853,22 @@ pub(crate) trait IdentityKeyBackend {
     fn get_key(&self, key_ref: &str) -> Result<Option<Vec<u8>>, String>;
 }
 
+/// A People metadata key store that can also create a vault's key.
+///
+/// `mint_key` alone never decides whether minting is safe: a vault's key ref
+/// is fixed, so a key minted while rows sealed under the old key still exist
+/// would leave them unreadable for good. Callers go through
+/// `genesis_adapter::ensure_people_metadata_key`, which refuses that case.
+pub(crate) trait PeopleKeyStore: IdentityKeyBackend {
+    /// Stores a fresh random key under `key_ref` unless one already exists,
+    /// and returns the stored key.
+    fn mint_key(&self, key_ref: &str) -> Result<Vec<u8>, String>;
+}
+
 pub(crate) struct OsPeopleMetadataKeyBackend;
 
-impl OsPeopleMetadataKeyBackend {
-    pub(crate) fn ensure_key(&self, key_ref: &str) -> Result<Vec<u8>, String> {
+impl PeopleKeyStore for OsPeopleMetadataKeyBackend {
+    fn mint_key(&self, key_ref: &str) -> Result<Vec<u8>, String> {
         use std::sync::Mutex;
         static KEY_CREATION: Mutex<()> = Mutex::new(());
 
@@ -870,6 +882,13 @@ impl OsPeopleMetadataKeyBackend {
         let _guard = KEY_CREATION
             .lock()
             .map_err(|_| "identity keyring unavailable".to_string())?;
+        // A second app process on the same keyring must not mint its own key
+        // between this read and the write below.
+        let process_guard = crate::meeting_knowledge::NativeKeyringProcessLock::acquire(&format!(
+            "Global\\FUNG-people-keyring-write-{}",
+            sha256_hex(key_ref.as_bytes())
+        ))
+        .map_err(|_| "identity keyring unavailable".to_string())?;
         match entry.get_secret() {
             Ok(secret) => return Ok(secret),
             Err(keyring::Error::NoEntry) => {}
@@ -888,9 +907,14 @@ impl OsPeopleMetadataKeyBackend {
         if read_back.as_slice() != &key[..] {
             return Err("identity keyring verification failed".to_string());
         }
+        process_guard
+            .release()
+            .map_err(|_| "identity keyring unavailable".to_string())?;
         Ok(read_back.to_vec())
     }
+}
 
+impl OsPeopleMetadataKeyBackend {
     /// Restores a key only after the caller has verified the owner recovery
     /// flow. Existing values are accepted only when they match byte-for-byte.
     pub(crate) fn restore_key(&self, key_ref: &str, recovered: &[u8]) -> Result<(), String> {
@@ -1106,6 +1130,60 @@ impl IdentityKeyBackend for InMemoryIdentityKeyBackend {
     fn get_key(&self, key_ref: &str) -> Result<Option<Vec<u8>>, String> {
         validate_key_ref(key_ref)?;
         Ok(self.keys.get(key_ref).cloned())
+    }
+}
+
+/// In-memory `PeopleKeyStore` for tests: never touches the OS keyring and
+/// counts how many keys it minted.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct InMemoryPeopleKeyStore {
+    keys: std::cell::RefCell<std::collections::BTreeMap<String, Zeroizing<Vec<u8>>>>,
+    minted: std::cell::Cell<usize>,
+}
+
+#[cfg(test)]
+impl InMemoryPeopleKeyStore {
+    pub(crate) fn with_key(key_ref: &str, key: Vec<u8>) -> Self {
+        let store = Self::default();
+        store
+            .keys
+            .borrow_mut()
+            .insert(key_ref.to_string(), Zeroizing::new(key));
+        store
+    }
+
+    pub(crate) fn minted(&self) -> usize {
+        self.minted.get()
+    }
+}
+
+#[cfg(test)]
+impl IdentityKeyBackend for InMemoryPeopleKeyStore {
+    fn get_key(&self, key_ref: &str) -> Result<Option<Vec<u8>>, String> {
+        validate_key_ref(key_ref)?;
+        Ok(self
+            .keys
+            .borrow()
+            .get(key_ref)
+            .map(|key| key.as_slice().to_vec()))
+    }
+}
+
+#[cfg(test)]
+impl PeopleKeyStore for InMemoryPeopleKeyStore {
+    fn mint_key(&self, key_ref: &str) -> Result<Vec<u8>, String> {
+        validate_key_ref(key_ref)?;
+        let mut keys = self.keys.borrow_mut();
+        if let Some(existing) = keys.get(key_ref) {
+            return Ok(existing.as_slice().to_vec());
+        }
+        let mut key = Zeroizing::new(vec![0u8; 32]);
+        OsRng.fill_bytes(&mut key);
+        let minted = key.as_slice().to_vec();
+        keys.insert(key_ref.to_string(), key);
+        self.minted.set(self.minted.get() + 1);
+        Ok(minted)
     }
 }
 

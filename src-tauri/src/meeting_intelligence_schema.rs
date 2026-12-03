@@ -390,7 +390,25 @@ pub(crate) struct MeetingKnowledgeSearchRequest {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MeetingPeopleListRequest {
-    pub scope: MeetingScope,
+    pub scope: MeetingRecordingScope,
+}
+
+/// One recording of one project. People review, speaker→person links and the
+/// attendee roster are recording-wide: the speaker a user sees in the
+/// transcript (`transcript_segments.speaker_id`) spans every capture track,
+/// and recordings imported from files have no per-track meeting scope at all.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct MeetingRecordingScope {
+    pub project_id: String,
+    pub recording_id: String,
+}
+
+impl MeetingRecordingScope {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        valid_id(&self.project_id, "project_id")?;
+        valid_id(&self.recording_id, "recording_id")
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -419,7 +437,7 @@ pub(crate) struct MeetingPeopleProfileArchiveRequest {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MeetingPeopleLinkProposalRequest {
-    pub scope: MeetingScope,
+    pub scope: MeetingRecordingScope,
     pub speaker_id: String,
     pub profile_id: String,
     pub expected_evidence_revision: i64,
@@ -428,7 +446,7 @@ pub(crate) struct MeetingPeopleLinkProposalRequest {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MeetingPeopleLinkMutationRequest {
-    pub scope: MeetingScope,
+    pub scope: MeetingRecordingScope,
     pub link_id: String,
     pub expected_revision: i64,
 }
@@ -459,6 +477,9 @@ pub(crate) struct MeetingPeopleLink {
     pub status: String,
     pub revision: i64,
     pub evidence_revision: i64,
+    /// Stored before links were bound to recording speakers; never names
+    /// anyone and is never decrypted.
+    pub earlier_format: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -468,6 +489,32 @@ pub(crate) struct MeetingPeopleSnapshot {
     pub profiles: Vec<MeetingPeopleProfile>,
     pub speakers: Vec<MeetingPeopleSpeaker>,
     pub links: Vec<MeetingPeopleLink>,
+    /// Link rows left out because they could not be read as a link at all.
+    pub skipped_link_count: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MeetingRosterListRequest {
+    pub scope: MeetingRecordingScope,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MeetingRosterSetRequest {
+    pub scope: MeetingRecordingScope,
+    pub profile_ids: Vec<String>,
+    pub expected_revision: i64,
+}
+
+/// The full attendee list of one recording. `revision` is 0 until a roster has
+/// been saved; every change (including removals) advances it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MeetingRosterSnapshot {
+    pub vault_id: String,
+    pub revision: i64,
+    pub profile_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -1684,6 +1731,354 @@ fn reject_sensitive_json_keys(value: &Value, field: &str) -> Result<(), String> 
         _ => {}
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Voice identity (contract voice-identity-v1, custody section).
+//
+// Voice biometric keys live in their own `voice_biometric` namespace, apart
+// from `people_metadata`: one key per committed template revision and one per
+// dedicated enrollment sample, so shredding a key destroys exactly that data.
+// The envelope is the same IdentityEnvelope v1 / XChaCha20-Poly1305 with an
+// IdentityAadContext as additional data.
+// ---------------------------------------------------------------------------
+
+/// Which voice object a `voice_biometric` key protects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VoiceKeyTarget {
+    /// `t<profile_revision>`: one committed template revision.
+    Template(i64),
+    /// `s<sample-hex>`: one dedicated enrollment sample.
+    Sample,
+}
+
+fn is_opaque_hex(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .chars()
+            .all(|character| character.is_ascii_digit() || ('a'..='f').contains(&character))
+}
+
+/// Accepts only `voice_biometric:<vault-hex>:<lineage-hex>:t<revision>` and
+/// `voice_biometric:<vault-hex>:<lineage-hex>:s<sample-hex>`. The people key
+/// validator stays untouched so neither namespace can stand in for the other.
+pub(crate) fn validate_voice_key_ref(value: &str) -> Result<VoiceKeyTarget, String> {
+    let invalid = || "VOICE_KEY_REF_INVALID".to_string();
+    let suffix = value.strip_prefix("voice_biometric:").ok_or_else(invalid)?;
+    let mut parts = suffix.split(':');
+    let (Some(vault), Some(lineage), Some(object), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(invalid());
+    };
+    if !is_opaque_hex(vault) || !is_opaque_hex(lineage) {
+        return Err(invalid());
+    }
+    if let Some(revision) = object.strip_prefix('t') {
+        if revision.is_empty()
+            || revision.len() > 9
+            || revision.starts_with('0')
+            || !revision.chars().all(|character| character.is_ascii_digit())
+        {
+            return Err(invalid());
+        }
+        let revision = revision.parse::<i64>().map_err(|_| invalid())?;
+        return Ok(VoiceKeyTarget::Template(revision));
+    }
+    if let Some(sample) = object.strip_prefix('s') {
+        if is_opaque_hex(sample) {
+            return Ok(VoiceKeyTarget::Sample);
+        }
+    }
+    Err(invalid())
+}
+
+/// `voice_biometric:<vault-hex>:<lineage-hex>:s<sample-hex>`.
+pub(crate) fn voice_sample_key_ref(
+    vault_id: &str,
+    lineage_id: &str,
+    sample_id: &str,
+) -> Result<String, String> {
+    let vault = Uuid::parse_str(vault_id).map_err(|_| "VOICE_KEY_REF_INVALID".to_string())?;
+    let key_ref = format!(
+        "voice_biometric:{}:{lineage_id}:s{sample_id}",
+        vault.simple()
+    );
+    validate_voice_key_ref(&key_ref)?;
+    Ok(key_ref)
+}
+
+/// `voice_biometric:<vault-hex>:<lineage-hex>:t<profile_revision>`.
+pub(crate) fn voice_template_key_ref(
+    vault_id: &str,
+    lineage_id: &str,
+    profile_revision: i64,
+) -> Result<String, String> {
+    let vault = Uuid::parse_str(vault_id).map_err(|_| "VOICE_KEY_REF_INVALID".to_string())?;
+    let key_ref = format!(
+        "voice_biometric:{}:{lineage_id}:t{profile_revision}",
+        vault.simple()
+    );
+    validate_voice_key_ref(&key_ref)?;
+    Ok(key_ref)
+}
+
+/// Create, load and delete per-object voice keys.
+pub(crate) trait VoiceKeyBackend {
+    /// Creates a fresh random key. An entry that already exists is never
+    /// reused: the call fails with `VOICE_KEY_REF_COLLISION`.
+    fn create_key(&self, key_ref: &str) -> Result<Zeroizing<Vec<u8>>, String>;
+    fn get_key(&self, key_ref: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String>;
+    /// Deletes the entry. A missing entry counts as deleted.
+    fn delete_key(&self, key_ref: &str) -> Result<(), String>;
+}
+
+/// The OS keyring backend: service `FUNG`, account
+/// `voice_biometric::<vault-hex>:<lineage-hex>:<object>`.
+pub(crate) struct OsVoiceBiometricKeyBackend;
+
+impl OsVoiceBiometricKeyBackend {
+    fn entry(key_ref: &str) -> Result<keyring::Entry, String> {
+        validate_voice_key_ref(key_ref)?;
+        let suffix = key_ref
+            .strip_prefix("voice_biometric:")
+            .ok_or_else(|| "VOICE_KEY_REF_INVALID".to_string())?;
+        keyring::Entry::new("FUNG", &format!("voice_biometric::{suffix}"))
+            .map_err(|_| "VOICE_KEYRING_UNAVAILABLE".to_string())
+    }
+}
+
+impl VoiceKeyBackend for OsVoiceBiometricKeyBackend {
+    fn create_key(&self, key_ref: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+        use std::sync::Mutex;
+        static KEY_CREATION: Mutex<()> = Mutex::new(());
+
+        let entry = Self::entry(key_ref)?;
+        let _guard = KEY_CREATION
+            .lock()
+            .map_err(|_| "VOICE_KEYRING_UNAVAILABLE".to_string())?;
+        match entry.get_secret() {
+            Ok(existing) => {
+                drop(Zeroizing::new(existing));
+                return Err("VOICE_KEY_REF_COLLISION".to_string());
+            }
+            Err(keyring::Error::NoEntry) => {}
+            Err(_) => return Err("VOICE_KEYRING_UNAVAILABLE".to_string()),
+        }
+        let mut key = Zeroizing::new(vec![0u8; 32]);
+        OsRng.fill_bytes(&mut key);
+        entry
+            .set_secret(&key)
+            .map_err(|_| "VOICE_KEYRING_UNAVAILABLE".to_string())?;
+        let read_back = Zeroizing::new(
+            entry
+                .get_secret()
+                .map_err(|_| "VOICE_KEYRING_UNAVAILABLE".to_string())?,
+        );
+        if read_back.as_slice() != key.as_slice() {
+            return Err("VOICE_KEYRING_VERIFICATION_FAILED".to_string());
+        }
+        Ok(key)
+    }
+
+    fn get_key(&self, key_ref: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+        match Self::entry(key_ref)?.get_secret() {
+            Ok(secret) => Ok(Some(Zeroizing::new(secret))),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(_) => Err("VOICE_KEYRING_UNAVAILABLE".to_string()),
+        }
+    }
+
+    fn delete_key(&self, key_ref: &str) -> Result<(), String> {
+        match Self::entry(key_ref)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(_) => Err("VOICE_KEY_DESTROY_FAILED".to_string()),
+        }
+    }
+}
+
+/// Test double for [`VoiceKeyBackend`], mirroring `InMemoryIdentityKeyBackend`.
+/// `fail_deletes` simulates a keyring that refuses to delete.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct InMemoryVoiceKeyBackend {
+    keys: std::sync::Mutex<std::collections::BTreeMap<String, Zeroizing<Vec<u8>>>>,
+    pub(crate) fail_deletes: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(test)]
+impl InMemoryVoiceKeyBackend {
+    pub(crate) fn contains(&self, key_ref: &str) -> bool {
+        self.keys.lock().unwrap().contains_key(key_ref)
+    }
+
+    pub(crate) fn insert(&self, key_ref: &str, key: Vec<u8>) {
+        self.keys
+            .lock()
+            .unwrap()
+            .insert(key_ref.to_string(), Zeroizing::new(key));
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.keys.lock().unwrap().len()
+    }
+}
+
+#[cfg(test)]
+impl VoiceKeyBackend for InMemoryVoiceKeyBackend {
+    fn create_key(&self, key_ref: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+        validate_voice_key_ref(key_ref)?;
+        let mut keys = self.keys.lock().unwrap();
+        if keys.contains_key(key_ref) {
+            return Err("VOICE_KEY_REF_COLLISION".to_string());
+        }
+        let mut key = Zeroizing::new(vec![0u8; 32]);
+        OsRng.fill_bytes(&mut key);
+        keys.insert(key_ref.to_string(), key.clone());
+        Ok(key)
+    }
+
+    fn get_key(&self, key_ref: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+        validate_voice_key_ref(key_ref)?;
+        Ok(self.keys.lock().unwrap().get(key_ref).cloned())
+    }
+
+    fn delete_key(&self, key_ref: &str) -> Result<(), String> {
+        validate_voice_key_ref(key_ref)?;
+        if self.fail_deletes.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("VOICE_KEY_DESTROY_FAILED".to_string());
+        }
+        self.keys.lock().unwrap().remove(key_ref);
+        Ok(())
+    }
+}
+
+fn seal_envelope_with_key(
+    plaintext: &[u8],
+    context: &IdentityAadContext,
+    key_ref: &str,
+    key: &[u8],
+) -> Result<IdentityEnvelope, String> {
+    if key.len() != 32 {
+        return Err("identity key has invalid length".to_string());
+    }
+    let cipher = XChaCha20Poly1305::new_from_slice(key)
+        .map_err(|_| "identity cipher initialization failed".to_string())?;
+    let aad =
+        serde_json::to_vec(context).map_err(|_| "identity AAD serialization failed".to_string())?;
+    let mut nonce = [0u8; 24];
+    OsRng.fill_bytes(&mut nonce);
+    let ciphertext = cipher
+        .encrypt(
+            XNonce::from_slice(&nonce),
+            Payload {
+                msg: plaintext,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| "identity encryption failed".to_string())?;
+    Ok(IdentityEnvelope {
+        version: 1,
+        key_ref: key_ref.to_string(),
+        nonce: nonce.to_vec(),
+        aad_sha256: sha256_hex(&aad),
+        ciphertext,
+    })
+}
+
+fn open_envelope_with_key(
+    envelope: &IdentityEnvelope,
+    context: &IdentityAadContext,
+    key: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    if envelope.version != 1 || envelope.nonce.len() != 24 || envelope.ciphertext.len() < 16 {
+        return Err("identity envelope is malformed".to_string());
+    }
+    if key.len() != 32 {
+        return Err("identity key has invalid length".to_string());
+    }
+    let cipher = XChaCha20Poly1305::new_from_slice(key)
+        .map_err(|_| "identity cipher initialization failed".to_string())?;
+    let aad =
+        serde_json::to_vec(context).map_err(|_| "identity AAD serialization failed".to_string())?;
+    if sha256_hex(&aad) != envelope.aad_sha256 {
+        return Err("identity AAD context mismatch".to_string());
+    }
+    cipher
+        .decrypt(
+            XNonce::from_slice(&envelope.nonce),
+            Payload {
+                msg: &envelope.ciphertext,
+                aad: &aad,
+            },
+        )
+        .map(Zeroizing::new)
+        .map_err(|_| "identity authentication failed".to_string())
+}
+
+/// Seals small voice metadata (person, subject, actor and source refs) under
+/// the vault's `people_metadata` key. These are identity metadata, not
+/// biometric data, so they share the vault key with the People directory.
+pub(crate) fn seal_voice_metadata(
+    plaintext: &[u8],
+    context: &IdentityAadContext,
+    key_ref: &str,
+    backend: &dyn IdentityKeyBackend,
+) -> Result<IdentityEnvelope, String> {
+    validate_key_ref(key_ref)?;
+    if !context.model_context.starts_with("voice_metadata::") {
+        return Err("voice metadata AAD context is invalid".to_string());
+    }
+    let key = Zeroizing::new(
+        backend
+            .get_key(key_ref)?
+            .ok_or_else(|| "identity key is unavailable".to_string())?,
+    );
+    seal_envelope_with_key(plaintext, context, key_ref, &key)
+}
+
+pub(crate) fn open_voice_metadata(
+    envelope: &IdentityEnvelope,
+    context: &IdentityAadContext,
+    backend: &dyn IdentityKeyBackend,
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    validate_key_ref(&envelope.key_ref)?;
+    let key = Zeroizing::new(
+        backend
+            .get_key(&envelope.key_ref)?
+            .ok_or_else(|| "identity key is unavailable".to_string())?,
+    );
+    open_envelope_with_key(envelope, context, &key)
+}
+
+/// Seals voice biometric data (sample PCM, template material) under its own
+/// `voice_biometric` key. The AAD context names the scope (`voice_sample` or
+/// `voice_template`) and a `voice_biometric::` model context.
+pub(crate) fn seal_voice_biometric(
+    plaintext: &[u8],
+    context: &IdentityAadContext,
+    key_ref: &str,
+    key: &[u8],
+) -> Result<IdentityEnvelope, String> {
+    validate_voice_key_ref(key_ref)?;
+    if !matches!(context.scope.as_str(), "voice_sample" | "voice_template")
+        || !context.model_context.starts_with("voice_biometric::")
+    {
+        return Err("voice biometric AAD context is invalid".to_string());
+    }
+    seal_envelope_with_key(plaintext, context, key_ref, key)
+}
+
+pub(crate) fn open_voice_biometric(
+    envelope: &IdentityEnvelope,
+    context: &IdentityAadContext,
+    key: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    validate_voice_key_ref(&envelope.key_ref)?;
+    if !matches!(context.scope.as_str(), "voice_sample" | "voice_template") {
+        return Err("voice biometric AAD context is invalid".to_string());
+    }
+    open_envelope_with_key(envelope, context, key)
 }
 
 #[cfg(test)]

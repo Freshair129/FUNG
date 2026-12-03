@@ -236,6 +236,10 @@ pub(crate) struct BackupRunReport {
 pub(crate) struct PrivateMeetingAssetsBackupSummary {
     pub(crate) encrypted_asset_count: usize,
     pub(crate) recovery_package_created: bool,
+    /// Active voice custody rows left out of the archive (contract
+    /// `voice-identity-v1` `backup.default`): voice keys and files are never
+    /// backed up, so a new machine needs fresh enrollment.
+    pub(crate) excluded_voice_assets: usize,
 }
 
 use crate::backup_payload::PrivateMeetingAssetsRestoreSummary;
@@ -418,19 +422,21 @@ pub(crate) fn run_backup_job_with_owner(
             stored_byte_count: inventory.stored_bytes(),
             omitted_file_count: inventory.omitted_count(),
         };
-        let private_assets = crate::genesis_adapter::export_private_meeting_assets_for_backup(
-            storage,
-            owner_session,
-            archive_id,
-            recovery_phrase,
-        )
-        .map_err(BackupJobError::PrivateAssetInventoryFailed)?;
+        let (private_assets, excluded_voice_assets) =
+            crate::genesis_adapter::export_private_meeting_assets_for_backup_counted(
+                storage,
+                owner_session,
+                archive_id,
+                recovery_phrase,
+            )
+            .map_err(BackupJobError::PrivateAssetInventoryFailed)?;
         let private_summary = PrivateMeetingAssetsBackupSummary {
             encrypted_asset_count: private_assets
                 .as_ref()
                 .map(|bundle| bundle.assets.len())
                 .unwrap_or_default(),
             recovery_package_created: private_assets.is_some(),
+            excluded_voice_assets,
         };
         let plaintext = Zeroizing::new(
             backup_payload::pack_with_private_meeting_assets(
@@ -609,20 +615,40 @@ pub(crate) fn run_restore_job_from_envelope_with_owner(
             if restored.sha256 != expected_bundle_digest {
                 return Err(BackupJobError::VerificationFailed);
             }
-            let restored_private_storage = if payload.private_meeting_assets.is_some() {
-                Some(
-                    Storage::open(genesis_block_native::OpenOptions {
-                        path: target_root.display().to_string(),
-                        page_cache_mb: None,
-                        read_only: None,
-                        vector_dim: None,
-                        retention: None,
-                    })
-                    .map_err(|_| BackupJobError::VerificationFailed)?,
-                )
-            } else {
-                None
-            };
+            let restored_storage = Storage::open(genesis_block_native::OpenOptions {
+                path: target_root.display().to_string(),
+                page_cache_mb: None,
+                read_only: None,
+                vector_dim: None,
+                retention: None,
+            })
+            .map_err(|_| BackupJobError::VerificationFailed)?;
+            // Voice custody, profiles, consents and the roster flag follow
+            // the contract's restore rules before anything else reads the
+            // restored ledger. No voice key or file is ever restored.
+            crate::voice_identity::apply_restore_rules(&restored_storage)
+                .map_err(BackupJobError::PrivateAssetVerificationFailed)?;
+            // Reconcile the restored ledger now, not only at its first start.
+            // Keys the live ledger still uses stay protected: the restore
+            // target is not adopted yet, and the keyring is shared. Without
+            // the live ledger, or if its key set cannot be read, nothing is
+            // shredded here and the restored ledger's own startup reconcile
+            // finishes the job.
+            if let Some(Ok(protected)) =
+                current_storage.map(crate::voice_identity::live_voice_key_refs)
+            {
+                if let Err(error) = crate::voice_identity::reconcile_with_protected(
+                    &restored_storage,
+                    &crate::meeting_intelligence_schema::OsVoiceBiometricKeyBackend,
+                    &protected,
+                ) {
+                    eprintln!("[voice] post-restore reconcile failed: {error}");
+                }
+            }
+            let restored_private_storage = payload
+                .private_meeting_assets
+                .is_some()
+                .then_some(restored_storage);
             if let (Some(storage), Some(bundle)) = (
                 restored_private_storage.as_ref(),
                 payload.private_meeting_assets.as_ref(),

@@ -604,7 +604,7 @@ function NotesScreen({ snapshot, setSnapshot, go }: ScreenProps) {
       {editorOpen && (
         <div className="m-sheet-backdrop" role="presentation">
           <section className="m-sheet" role="dialog" aria-modal="true" aria-label="สร้างโน้ต">
-            <header><h2>สร้างโน้ต</h2><button onClick={() => setEditorOpen(false)}><X /></button></header>
+            <header><h2>สร้างโน้ต</h2><button onClick={() => setEditorOpen(false)} aria-label="ปิด"><X /></button></header>
             <input autoFocus value={title} onChange={(event) => setTitle(event.target.value)} placeholder="ชื่อโน้ต" />
             <textarea value={body} onChange={(event) => setBody(event.target.value)} placeholder="เขียนสิ่งที่ต้องจำ…" />
             <button className="m-primary-button" onClick={save} disabled={!title.trim()}>บันทึกบนอุปกรณ์</button>
@@ -613,7 +613,7 @@ function NotesScreen({ snapshot, setSnapshot, go }: ScreenProps) {
       )}
       {selected && (
         <div className="m-detail-layer">
-          <header className="m-titlebar"><button onClick={() => setSelected(null)}><ArrowLeft /></button><span>รายละเอียดโน้ต</span><button><Sparkles size={20} /></button></header>
+          <header className="m-titlebar"><button onClick={() => setSelected(null)} aria-label="ย้อนกลับ"><ArrowLeft /></button><span>รายละเอียดโน้ต</span><button><Sparkles size={20} /></button></header>
           <article className="m-note-detail">
             <time>{new Date(selected.updatedAt).toLocaleString("th-TH")}</time>
             <h1>{selected.title}</h1>

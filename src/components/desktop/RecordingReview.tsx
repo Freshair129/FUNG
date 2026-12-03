@@ -16,6 +16,7 @@ import {
   controlPlayback as bridgeControlPlayback,
   correctTranscriptSegment,
   createJob,
+  listJobs,
   diarizationStatus,
   detailedTranscriptionReadiness,
   getPlayback as bridgeGetPlayback,
@@ -41,7 +42,7 @@ import {
   type TranscriptView,
 } from "../../tauri.ts";
 import type { MeetingSummaries } from "../../lib/meetingSummaries.ts";
-import { routedTranscriptionBlockReason } from "../../lib/jobActions.ts";
+import { queuedJobWaitReason, routedTranscriptionBlockReason } from "../../lib/jobActions.ts";
 import {
   normalizeReviewError,
   isPlaybackSource,
@@ -117,6 +118,8 @@ export type RecordingReviewBridge = {
   correctTranscriptSegment: typeof correctTranscriptSegment;
   renameSpeaker: typeof renameSpeaker;
   createJob: typeof createJob;
+  /** Optional so older test bridges still type-check; used only to explain a queued job. */
+  listJobs?: typeof listJobs;
   diarizationReadiness: typeof diarizationStatus;
   detailedTranscriptionReadiness: typeof detailedTranscriptionReadiness;
   listDetailedTranscriptProposals: typeof listDetailedTranscriptProposals;
@@ -140,6 +143,7 @@ export const defaultRecordingReviewBridge: RecordingReviewBridge = {
   correctTranscriptSegment,
   renameSpeaker,
   createJob,
+  listJobs,
   diarizationReadiness: diarizationStatus,
   detailedTranscriptionReadiness,
   listDetailedTranscriptProposals,
@@ -1075,13 +1079,26 @@ export class RecordingReviewController {
   public async queueExistingJob(
     selection: RecordingKey,
     jobType: string,
+    options?: { useConfirmedNames?: boolean },
   ): Promise<Job> {
     if (!sameKey(selection, this.currentSelection)) {
       throw reviewError("SCOPE_MISMATCH", "งานนี้ไม่ตรงกับการบันทึกที่เลือก");
     }
     return this.startRequest(() =>
-      this.bridge.createJob(jobType, selection.projectId, selection.recordingId),
+      options?.useConfirmedNames === true
+        ? this.bridge.createJob(jobType, selection.projectId, selection.recordingId, { useConfirmedNames: true })
+        : this.bridge.createJob(jobType, selection.projectId, selection.recordingId),
     );
+  }
+
+  /** Why a just-queued job is waiting, or `null`. Never throws: it only adds context. */
+  public async queuedJobWaitReason(job: Job): Promise<string | null> {
+    if (job.status !== "queued" || !this.bridge.listJobs) return null;
+    try {
+      return queuedJobWaitReason(job, await this.bridge.listJobs());
+    } catch {
+      return null;
+    }
   }
 
   public detailedTranscriptionReadiness(): Promise<DetailedTranscriptionReadiness> {
@@ -2485,6 +2502,7 @@ function ReviewActionsPanel({
   actions: RecordingReviewActions;
 }) {
   const [pending, setPending] = useState<string | null>(null);
+  const [confirmedNames, setConfirmedNames] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [detailedReadiness, setDetailedReadiness] =
     useState<DetailedTranscriptionReadiness | null>(null);
@@ -2567,6 +2585,8 @@ function ReviewActionsPanel({
   };
 
   const queue = async (jobType: string, label: string) => {
+    const useConfirmedNames =
+      (jobType === "export.render" || jobType === "summary.generate") && confirmedNames;
     const routedBlockReason = routedTranscriptionBlockReason(
       jobType,
       recordingSource,
@@ -2587,10 +2607,22 @@ function ReviewActionsPanel({
     setPending(jobType);
     setNotice(null);
     try {
-      const job = await actions.queueExistingJob(selection, jobType);
-      setNotice("สร้างคำขอ" + label + "แล้ว สถานะงาน: " + job.status);
+      const job = await actions.queueExistingJob(
+        selection,
+        jobType,
+        useConfirmedNames ? { useConfirmedNames: true } : undefined,
+      );
+      const waitReason = await actions.queuedJobWaitReason?.(job);
+      setNotice(
+        "สร้างคำขอ" + label + "แล้ว สถานะงาน: " + job.status + (waitReason ? " · " + waitReason : ""),
+      );
     } catch (error: unknown) {
-      setNotice(normalizeReviewError(error).message);
+      const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+      setNotice(
+        raw.includes("LOCAL_OWNER_LOCKED")
+          ? "กรุณาปลดล็อก local owner vault ก่อนใช้ชื่อบุคคลที่ยืนยันแล้ว"
+          : normalizeReviewError(error).message,
+      );
     } finally {
       setPending(null);
     }
@@ -2607,6 +2639,15 @@ function ReviewActionsPanel({
         </div>
       </div>
       <div className="recording-review__action-grid">
+        <label className="recording-review__muted">
+          <input
+            type="checkbox"
+            checked={confirmedNames}
+            onChange={(event) => setConfirmedNames(event.target.checked)}
+            disabled={pending !== null}
+          />{" "}
+          ใช้ชื่อบุคคลที่ยืนยันแล้ว
+        </label>
         <button
           type="button"
           className="recording-review__button recording-review__button--primary"
@@ -3331,8 +3372,9 @@ export function RecordingReview({
         controller.correctSegment(key, segmentId, correctedText),
       renameSpeaker: (speakerId, displayName) =>
         controller.renameSpeaker(speakerId, displayName),
-      queueExistingJob: (key, jobType) =>
-        controller.queueExistingJob(key, jobType),
+      queueExistingJob: (key, jobType, options) =>
+        controller.queueExistingJob(key, jobType, options),
+      queuedJobWaitReason: (job) => controller.queuedJobWaitReason(job),
       diarizationReadiness: () => controller.diarizationReadiness(),
       detailedTranscriptionReadiness: () =>
         controller.detailedTranscriptionReadiness(),

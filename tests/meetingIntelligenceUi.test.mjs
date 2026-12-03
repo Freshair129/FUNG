@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import {
+  keepActiveRosterSelection,
+  peopleErrorMessage,
+  rosterErrorMessage,
   applyTranscriptEvent,
   buildHumanCorrectionRequest,
   canUseLocalDrafting,
@@ -387,7 +391,7 @@ test("external meeting dispatch remains unavailable in the UI contract", () => {
   assert.equal(MEETING_INTELLIGENCE_EXTERNAL_DISPATCH_AVAILABLE, false);
 });
 
-test("People review commands preserve native meeting scope and expected revisions", async () => {
+test("People review commands send the recording scope and expected revisions", async () => {
   const calls = [];
   const service = createMeetingIntelligenceService({
     invoke: async (command, args) => {
@@ -396,15 +400,19 @@ test("People review commands preserve native meeting scope and expected revision
     },
     listen: async () => () => undefined,
   });
+  // Links bind to the speakers of one recording, so every People command
+  // carries the same camelCase recording scope the native
+  // `MeetingRecordingScope` (deny_unknown_fields) accepts.
+  const recordingScope = { projectId: "project-a", recordingId: "recording-a" };
   const proposal = {
-    scope: nativeScope,
-    speakerId: "speaker-a",
+    scope: recordingScope,
+    speakerId: "project-a::speaker::s:0",
     profileId: "profile-a",
     expectedEvidenceRevision: 2,
   };
-  const mutation = { scope: nativeScope, linkId: "link-a", expectedRevision: 3 };
+  const mutation = { scope: recordingScope, linkId: "link-a", expectedRevision: 3 };
 
-  await service.people(nativeScope);
+  await service.people(recordingScope);
   await service.createPersonProfile("project-a", "Alice");
   await service.updatePersonProfile("project-a", "profile-a", 4, "Alice A");
   await service.archivePersonProfile("profile-a", 5);
@@ -414,7 +422,7 @@ test("People review commands preserve native meeting scope and expected revision
   await service.unlinkSpeakerIdentity(mutation);
 
   assert.deepEqual(calls, [
-    { command: "meeting_people_list", args: { request: { scope: nativeScope } } },
+    { command: "meeting_people_list", args: { request: { scope: recordingScope } } },
     { command: "meeting_people_profile_create", args: { request: { projectId: "project-a", displayName: "Alice" } } },
     { command: "meeting_people_profile_update", args: { request: { projectId: "project-a", profileId: "profile-a", expectedRevision: 4, displayName: "Alice A" } } },
     { command: "meeting_people_profile_archive", args: { request: { profileId: "profile-a", expectedRevision: 5 } } },
@@ -423,6 +431,9 @@ test("People review commands preserve native meeting scope and expected revision
     { command: "meeting_people_link_reject", args: { request: mutation } },
     { command: "meeting_people_link_unlink", args: { request: mutation } },
   ]);
+  for (const call of calls.filter(({ command }) => command.startsWith("meeting_people_link") || command === "meeting_people_list")) {
+    assert.deepEqual(Object.keys(call.args.request.scope).sort(), ["projectId", "recordingId"]);
+  }
 });
 
 test("meeting subscription forwards account lifecycle changes to clear private panel state", async () => {
@@ -454,4 +465,62 @@ test("meeting subscription forwards account lifecycle changes to clear private p
   assert.equal(listeners.has("auth-session-changed"), true);
   dispose();
   assert.equal(disposedEvents.includes("auth-session-changed"), true);
+});
+
+test("roster service sends the same recording scope as People, full profile list and expectedRevision", async () => {
+  const calls = [];
+  const service = createMeetingIntelligenceService({
+    invoke: async (command, args) => {
+      calls.push({ command, args });
+      return { vaultId: "vault-a", revision: 3, profileIds: ["p1", "p2"] };
+    },
+    listen: async () => () => undefined,
+  });
+  // Native `MeetingRosterListRequest/SetRequest.scope` is `MeetingRecordingScope`
+  // ({ projectId, recordingId }, camelCase, no other keys).
+  const scope = { projectId: "project-a", recordingId: "recording-a" };
+  const loaded = await service.rosterList(scope);
+  assert.deepEqual(loaded, { vaultId: "vault-a", revision: 3, profileIds: ["p1", "p2"] });
+  await service.rosterSet(scope, ["p1", "p2"], loaded.revision);
+  assert.deepEqual(calls, [
+    { command: "meeting_people_roster_list", args: { request: { scope } } },
+    { command: "meeting_people_roster_set", args: { request: { scope, profileIds: ["p1", "p2"], expectedRevision: 3 } } },
+  ]);
+});
+
+test("roster errors map to short Thai messages", () => {
+  assert.match(rosterErrorMessage("PEOPLE_ROSTER_REVISION_CONFLICT"), /โหลดใหม่/);
+  assert.match(rosterErrorMessage(new Error("x LOCAL_OWNER_LOCKED")), /ปลดล็อก/);
+  assert.match(rosterErrorMessage("PEOPLE_PROFILE_NOT_ACTIVE"), /โหลดรายการใหม่/);
+  assert.match(rosterErrorMessage("SOMETHING_ELSE"), /ไม่สำเร็จ/);
+  // A lost compare-and-set on save reads like a stale revision: reload first.
+  assert.match(rosterErrorMessage(new Error("genesis: expected frontier conflict")), /โหลดใหม่/);
+});
+
+test("People refresh keeps unsaved roster ticks and drops only archived profiles", () => {
+  const profiles = [
+    { profileId: "p1", displayName: "A", revision: 1 },
+    { profileId: "p3", displayName: "C", revision: 1 },
+  ];
+  // p3 ticked but unsaved stays; p2 was archived by the People action.
+  assert.deepEqual(keepActiveRosterSelection(["p1", "p2", "p3"], profiles), ["p1", "p3"]);
+  assert.deepEqual(keepActiveRosterSelection([], profiles), []);
+});
+
+test("People errors map to Thai messages, including a recording without a meeting session", () => {
+  assert.match(peopleErrorMessage("PEOPLE_MEETING_SESSION_UNAVAILABLE"), /meeting session/);
+  assert.match(peopleErrorMessage(new Error("x PEOPLE_SPEAKER_LINK_ALREADY_CONFIRMED")), /ถอนการเชื่อม/);
+  assert.match(peopleErrorMessage("OTHER"), /ไม่สำเร็จ/);
+  assert.match(peopleErrorMessage(new Error("genesis: expected frontier conflict")), /โหลดใหม่/);
+  assert.match(peopleErrorMessage("PEOPLE_LINK_UNREADABLE"), /ไม่ถูกเปลี่ยน/);
+});
+
+test("people panel keeps roster ticks across People actions and stays disabled when locked", () => {
+  const panel = readFileSync("src/components/MeetingPeoplePanel.tsx", "utf8");
+  assert.match(panel, /ผู้เข้าประชุมนี้/);
+  assert.match(panel, /<fieldset className="meeting-people__roster" disabled=\{!enabled \|\| busy\}>/);
+  // People actions refresh the People snapshot only; the roster is not reloaded over unsaved ticks.
+  const run = panel.slice(panel.indexOf("const run = useCallback"), panel.indexOf("if (!scope) {"));
+  assert.doesNotMatch(run, /loadRoster\(/);
+  assert.match(run, /keepActiveRosterSelection\(/);
 });

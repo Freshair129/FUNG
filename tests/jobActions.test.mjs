@@ -10,7 +10,7 @@ import {
   resolveJobAction,
 } from "../src/lib/jobActions.ts";
 globalThis.window = {};
-const { beginTranscriptLoad, settleTranscriptLoad } = await import("../src/tauri.ts");
+const { beginTranscriptLoad, settleTranscriptLoad, createJob } = await import("../src/tauri.ts");
 
 /**
  * The whole point of this module is that a button either does something or
@@ -171,6 +171,17 @@ test("the runnable set matches the job kinds the engine registers", () => {
   }
   if (native.includes('kinds.push("transcript.detailed")')) {
     registered.add("transcript.detailed");
+  }
+  // Engine-only kinds are registered in JobKind but never offered to the UI:
+  // voice.identity.enroll takes an `enrollment:<id>` subject instead of a
+  // recording and is queued only by the native enrollment service
+  // (JobKind::STORED, not JobKind::ALL). Adding a kind here is a deliberate
+  // decision, not a way to silence drift.
+  const engineOnly = ["voice.identity.enroll"];
+  for (const kind of engineOnly) {
+    assert.ok(registered.has(kind), `engine-only kind ${kind} is no longer registered`);
+    assert.ok(!RUNNABLE_JOB_TYPES.includes(kind), `${kind} must not be UI-runnable`);
+    registered.delete(kind);
   }
   assert.deepEqual(
     [...registered].sort(),
@@ -414,4 +425,61 @@ test("export queue records source artifacts and transcodes supported imported fo
     /const artifacts = state\.data \?\? \[\][\s\S]*artifacts\.map\(\(artifact\) => \([\s\S]*\{artifact\.kind\.toUpperCase\(\)\}[\s\S]*exportArtifactFilename\(artifact\.filePath\)/,
     "the review surface must display the persisted artifact kinds, including audio exports",
   );
+});
+
+test("create_job carries useConfirmedNames only when it is explicitly requested", async () => {
+  const calls = [];
+  globalThis.window.__TAURI_INTERNALS__ = {
+    invoke: async (command, args) => {
+      calls.push({ command, args });
+      return { id: "job-1", status: "queued" };
+    },
+  };
+  try {
+    await createJob("summary.generate", "p1", "r1", { useConfirmedNames: true });
+    await createJob("export.render", "p1", "r1");
+    await createJob("export.render", "p1", "r1", { useConfirmedNames: false });
+  } finally {
+    delete globalThis.window.__TAURI_INTERNALS__;
+  }
+  assert.deepEqual(calls.map(({ command, args }) => ({ command, args })), [
+    { command: "create_job", args: { jobType: "summary.generate", projectId: "p1", recordingId: "r1", useConfirmedNames: true } },
+    { command: "create_job", args: { jobType: "export.render", projectId: "p1", recordingId: "r1" } },
+    { command: "create_job", args: { jobType: "export.render", projectId: "p1", recordingId: "r1" } },
+  ]);
+});
+
+test("the review surface offers confirmed names only for export and summary", () => {
+  // The checkbox wiring lives inside a React component the node runner cannot
+  // render; the controller and bridge halves are covered behaviourally above
+  // and in callmdRecordingReview.test.mjs.
+  const review = readFileSync("src/components/desktop/RecordingReview.tsx", "utf8");
+  assert.match(review, /ใช้ชื่อบุคคลที่ยืนยันแล้ว/);
+  assert.match(review, /\(jobType === "export\.render" \|\| jobType === "summary\.generate"\) && confirmedNames/);
+});
+
+// @req D-MVP-02
+test("a queued job names the running job it waits for (issue #131)", async () => {
+  const { queuedJobWaitReason, JOB_TYPE_LABELS } = await import("../src/lib/jobActions.ts");
+  const exportJob = { id: "e", type: "export.render", status: "queued" };
+  const summary = { id: "s", type: "summary.generate", status: "running" };
+  assert.equal(
+    queuedJobWaitReason(exportJob, [exportJob, summary]),
+    "ตอนนี้กำลังรอสรุปการประชุมให้เสร็จก่อน · FUNG ทำงานเบื้องหลังทีละงาน",
+  );
+  assert.equal(queuedJobWaitReason(exportJob, [exportJob]), null, "nothing running, nothing to explain");
+  assert.equal(queuedJobWaitReason({ ...exportJob, status: "running" }, [summary]), null);
+  // Rows outside the engine (the import flow's transcript.transcribe) never hold the worker.
+  assert.equal(queuedJobWaitReason(exportJob, [exportJob, { id: "x", type: "transcript.transcribe", status: "running" }]), null);
+  // Labels must match the Rust JobKind labels.
+  const engine = readFileSync(new URL("../src-tauri/src/job_engine.rs", import.meta.url), "utf8");
+  for (const label of Object.values(JOB_TYPE_LABELS)) {
+    assert.ok(engine.includes(`"${label}"`), `job_engine.rs has no label ${label}`);
+  }
+});
+
+test("Review shows the wait reason after queueing a job", () => {
+  const review = readFileSync(new URL("../src/components/desktop/RecordingReview.tsx", import.meta.url), "utf8");
+  assert.match(review, /const waitReason = await actions\.queuedJobWaitReason\?\.\(job\);/);
+  assert.match(review, /queuedJobWaitReason: \(job\) => controller\.queuedJobWaitReason\(job\)/);
 });

@@ -477,6 +477,7 @@ export async function createJob(
   jobType: string,
   projectId?: string,
   recordingId?: string,
+  options?: { useConfirmedNames?: boolean },
 ): Promise<Job> {
   if (!canInvoke()) {
     const now = new Date().toISOString();
@@ -501,6 +502,7 @@ export async function createJob(
     jobType,
     projectId: projectId ?? null,
     recordingId: recordingId ?? null,
+    ...(options?.useConfirmedNames === true ? { useConfirmedNames: true } : {}),
   });
 }
 
@@ -727,8 +729,9 @@ export async function fetchAndTranscribe(url: string, projectId?: string): Promi
 
 /**
  * A file the project has exported. `kind` matches the `export_artifacts`
- * enum: `wav`/`mp3` source-audio exports, `srt`/`vtt` subtitle renders, and
- * `txt` from a meeting summary.
+ * enum: `wav`/`mp3` source-audio exports, `srt`/`vtt` subtitle renders,
+ * `txt`/`json` transcript renders from the same job, and `txt` from a
+ * meeting summary or task export.
  */
 export type ExportArtifact = {
   id: string;
@@ -1206,6 +1209,22 @@ export async function hideWindowToTray(): Promise<void> {
 export async function closeWindow(): Promise<void> {
   if (!canInvoke()) return;
   await getCurrentWindow().close();
+}
+
+/** Sent when closing waits for a running job to finish (#129). */
+export type AppClosePending = { jobLabel: string };
+
+export async function onAppClosePending(
+  handler: (payload: AppClosePending) => void,
+): Promise<() => void> {
+  if (!canInvoke()) return () => undefined;
+  return listen<AppClosePending>("app-close-pending", (event) => handler(event.payload));
+}
+
+/** Stops waiting: asks the running job to stop and closes FUNG. */
+export async function closeAppNow(): Promise<void> {
+  if (!canInvoke()) return;
+  await invoke<void>("desktop_close_now");
 }
 
 export async function openExternalAccountPortal(): Promise<void> {

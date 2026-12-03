@@ -183,7 +183,7 @@ export function TtsProviderPanel({ onClose, embedded }: Props) {
       <h2>
         <Volume2 size={18} />
         ผู้ให้บริการเสียงสังเคราะห์
-        <button className="tts-panel-close" onClick={onClose}><X size={16} /></button>
+        <button className="tts-panel-close" onClick={onClose} aria-label="ปิด"><X size={16} /></button>
       </h2>
 
       {providers.length > 0 && (

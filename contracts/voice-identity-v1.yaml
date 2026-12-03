@@ -1,0 +1,202 @@
+version: "0.2.0b"
+updated_at: "2026-12-01T00:00:00+07:00"
+status: "beta"
+scope: "FUNG Desktop P0 contract for voice enrollment, assisted speaker recognition and biometric custody"
+authority:
+  design: "docs/specs/2026-09-21-speaker-identity-domain-design.md v0.3.0b"
+  approval: "owner-approved 2026-12-01 for P0 only; P2-P5 each need their own gate"
+  owner_decisions: [OD-01 per-meeting roster, OD-02 encrypted enrollment audio retained, OD-03 consented internal Thai corpus, OD-04 VI-01..VI-10 accepted]
+  qualification: "docs/ai-system/2026-12-01-voice-identity-qualification-protocol.md"
+  consent_wording: "NOT APPROVED; owner must approve the enrollment consent text before P3 ships"
+  agent_review: "Independent agent security review 2026-12-01 found 7 blockers and 5 should-fix items; v0.2.0b addresses them. This is an agent review, not human approval."
+feature_flag:
+  name: voice_identity
+  default: off
+  rule: "Off means no enrollment, no matching, no embedding worker spawn; manual People links keep working"
+
+# Facts this contract builds on (verified in source at base 2b612c3).
+existing_foundation:
+  schema_head: 19
+  reused_tables:
+    identity_vaults: "schema_v11; key_store_namespace people_metadata"
+    participant_profiles: "schema_v11; encrypted profile payload under meeting-assets/people/<uuid>.enc"
+    recording_participants: "schema_v11; match_enabled Boolean is the per-recording roster flag (OD-01)"
+    speaker_identity_links: "schema_v11; statuses pending_review, confirmed, rejected, revoked; stale is derived"
+    speaker_turns: "schema_v3; proposed turns with model_run_id and revision"
+    model_runs: "schema_v3; recording_id and provider_id are required"
+    meeting_private_assets: "custody rows for encrypted private files; project_id required"
+  crypto: "XChaCha20-Poly1305, 24-byte OsRng nonce, IdentityEnvelope v1, AAD = IdentityAadContext JSON"
+  keys: "keyring service FUNG; people_metadata:<vault-hex> one key per vault"
+  gaps:
+    - "no voice tables, no voice_biometric key namespace"
+    - "no keyring entry deletion (no crypto shredding) anywhere in the people path"
+    - "JobKind has no enrollment or identification kind; every kind requires a recording; input_refs[1] must be a transcription mode"
+    - "speaker_identity_links review commands accept only match_source manual_review"
+    - "diarize.py emits turns only, no embeddings"
+    - "people_asset_path rejects symlinks but not Windows reparse points"
+    - "backup export and restore reject any private asset purpose outside their allowlist"
+
+schema:
+  namespace: fung_mobile
+  previous_version: 19
+  schema_version: 20
+  rule: "Add-only schema_v20(); v1-v19 frozen; registered through genesis_adapter::install; never alter v11 tables"
+  new_tables:
+    voice_consents:
+      columns: [id, consent_id, consent_revision, vault_id, project_id, purpose, scope_kind, scope_ref, policy_version, state, subject_ref_ciphertext_json, subject_profile_lineage_id?, evidence_ciphertext_ref?, actor_ref_ciphertext_json, granted_at, expires_at?, revoked_at?, restored_suspended, contract_version, created_at, updated_at]
+      fks: {vault_id: identity_vaults, project_id: projects}
+      unique: [consent_id, consent_revision]
+      purpose: [voice.enroll, voice.match, voice.reuse]
+      scope_kind: [project, recording]
+      state: [active, revoked]
+      expiry: "Derived at read time from expires_at; never a stored state"
+      rule: "Immutable grant revisions keyed by (consent_id, consent_revision). Recording permission is not voice consent. subject_profile_lineage_id is an opaque id set once the lineage exists so native can bind consent to a profile without decrypting."
+    voice_enrollment_sessions:
+      columns: [id, vault_id, project_id, lineage_id, person_ref_ciphertext_json, consent_id, state, input_manifest_sha256?, execution_manifest_json?, checkpoint_json?, expires_at, revision, contract_version, created_at, updated_at]
+      fks: {vault_id: identity_vaults, project_id: projects}
+      state: [draft, capturing, quality_check, embedding, ready, committed, cancelled, failed, expired]
+      rule: "lineage_id is allocated at start so sample keys exist before the first template. execution_manifest_json replaces model_runs for enrollment because model_runs.recording_id is required; no fake recording rows. A crash in embedding state resumes from checkpoint or fails and sweeps its assets."
+    voice_identity_samples:
+      columns: [id, vault_id, project_id, enrollment_id, lineage_id, source_kind, source_ref_ciphertext_json, quality_json, compatibility_key, asset_id?, key_ref?, state, revision, contract_version, created_at, updated_at]
+      fks: {vault_id: identity_vaults, project_id: projects, enrollment_id: voice_enrollment_sessions}
+      source_kind: [dedicated_capture, recording_span]
+      state: [active, retired, destroy_pending, destroyed]
+      rule: "dedicated_capture audio is kept encrypted (OD-02) under its own per-sample key as meeting_private_assets purpose voice_enrollment_sample; recording_span stores a reference only and never copies meeting audio"
+    voice_identity_profiles:
+      columns: [id, vault_id, project_id, lineage_id, profile_revision, person_ref_ciphertext_json, enroll_consent_id, state, model_id, model_revision, model_sha256, preprocessing_id, dimension, template_asset_id, key_ref, sample_ids_ciphertext_json, suspended_reason?, contract_version, created_at, updated_at]
+      fks: {vault_id: identity_vaults, project_id: projects}
+      unique: [lineage_id, profile_revision]
+      state: [pending, active, suspended, revoked, destroy_pending, destroyed]
+      suspended_reason: [user_paused, needs_reenrollment, model_incompatible]
+      rule: "project_id is the enrollment project and owns the custody rows. Each committed template revision is immutable with its own key; adding or deleting a sample writes a new profile_revision and moves the previous one to destroy_pending. revoked and destroyed are terminal. Vault lock is a runtime gate, not a stored reason."
+  reused_table_changes:
+    speaker_identity_links:
+      match_source_values: [manual_review, voice_match]
+      ddl: "none"
+      code_changes_required:
+        - "mutate_meeting_people_link (genesis_adapter.rs ~9724) rejects match_source != manual_review; it must accept voice_match for confirm, reject and unlink"
+        - "AAD model_context branches on manual_review (~9086, ~10010); voice_match uses model_context voice_match::<model_run_id>::<evidence_digest>"
+      confirm_semantics: "Confirming a voice_match proposal writes a new revision with match_source voice_match and status confirmed; it is then a user decision. Revoking voice consent never changes confirmed rows' names; it only strips the voice evidence reference."
+      no_overwrite: "speakers.identify never creates a row for a speaker that already has a pending_review, confirmed or rejected row for the same evidence snapshot"
+      plaintext_columns: "match_score and person_ref_key_ref are plaintext in v11. voice_match rows store match_score = null in plaintext; scores live inside the encrypted evidence payload."
+    recording_participants:
+      rule: "match_enabled=true is the per-recording roster flag (OD-01); it is necessary but never sufficient for gallery entry"
+  jobs_type_vocabulary: "job_engine.rs states Genesis checks the jobs.type vocabulary; P3 must locate that check and extend it for voice.identity.enroll and speakers.identify"
+  indexes:
+    - "voice_identity_profiles(vault_id, state)"
+    - "voice_identity_samples(enrollment_id)"
+    - "voice_consents(vault_id, purpose, state)"
+  plaintext_rule: "Plaintext columns hold only opaque ids, states, revisions, model identifiers and timestamps. Names, person ids, consent subjects, sample sources, scores and vectors are ciphertext."
+
+custody:
+  key_namespace:
+    name: voice_biometric
+    template_key_ref: "voice_biometric:<vault-hex>:<lineage-hex>:t<profile_revision>"
+    sample_key_ref: "voice_biometric:<vault-hex>:<lineage-hex>:s<sample-hex>"
+    granularity: "one key per template revision and one per dedicated sample, so deleting a sample or retiring a revision shreds exactly that data; separate from people_metadata:<vault-hex>"
+    storage: "keyring service FUNG, account voice_biometric::<...>; a new validate_voice_key_ref and key backend are required because validate_key_ref and OsPeopleMetadataKeyBackend accept only people_metadata:"
+    shredding: "Retire, revoke and delete set destroy_pending, call keyring delete_credential, delete the .enc file, then set destroyed. A startup reconciler retries every destroy_pending row; until it succeeds the row is never readable. Failures surface as VOICE_KEY_DESTROY_FAILED."
+  envelope:
+    format: "IdentityEnvelope v1"
+    aad: "IdentityAadContext with vault_id, scope voice_template or voice_sample, entity_id = lineage or sample id, revision = profile_revision or sample revision, account_ref as for people, model_context voice_biometric::<model_id>@<model_revision>::<preprocessing_id>"
+    model_change: "A model change makes old templates undecryptable by design; re-embedding reads retained samples (OD-02) and seals a new revision; if samples are gone the profile is suspended(model_incompatible) and needs re-enrollment"
+  asset_purposes:
+    voice_enrollment_sample: "encrypted PCM of a dedicated enrollment clip"
+    voice_template: "encrypted per-sample embeddings, contribution map and aggregate template"
+  paths:
+    root: "<data_root>/meeting-assets/voice/<uuid>.enc"
+    guard: "A new voice path module uses scoped_fs is_reparse and handle-relative open_relative instead of the canonicalize().starts_with pattern of people_asset_path; on non-Windows builds the feature stays off until an equivalent guard exists"
+  write_protocol: "pending custody row -> encrypted temp file -> atomic rename -> activate in one Genesis transaction; startup sweeps orphaned pending rows and temp files"
+  plaintext_lifetime: "Zeroizing buffers in native memory and worker stdin/stdout only; no plaintext temp files, logs, audit payloads, events or MCP results"
+
+jobs:
+  new_kinds:
+    voice.identity.enroll:
+      variant: VoiceIdentityEnroll
+      subject: "enrollment session id"
+      requires_recording: false
+      output: "new voice_identity_profiles revision in pending, activated by native after consent and manifest checks"
+    speakers.identify:
+      variant: SpeakerIdentify
+      subject: "recording id"
+      requires_recording: true
+      output: "speaker_identity_links rows with match_source voice_match in pending_review, or unknown results with a reason"
+  input_refs:
+    rule: "input_refs[1] stays reserved for transcription-mode because job_row_from drops any row whose slot 1 is not a valid transcription mode"
+    voice.identity.enroll: ["enrollment:<session-id>"]
+    speakers.identify: ["<recording-id>"]
+    manifest: "The identify input manifest sha256 is stored in the job's parameters, not in input_refs"
+  code_changes_required:
+    - "JobKind::requires_recording becomes kind-aware (false for VoiceIdentityEnroll)"
+    - "first_input_ref and job_row_from parse enrollment:<id> as an enrollment subject, never as recording_id"
+    - "enqueue paths and the dispatch missing_recording check become kind-aware"
+    - "legacy rows of the five existing kinds parse exactly as today (regression test)"
+  input_manifest: [version, subject_kind, subject_id, diarization_run_id, turn_revisions_sha256, roster_revision, eligible_profile_revisions, consent_revisions, model_sha256, calibration_sha256, threshold_policy_id]
+  idempotency_key: "sha256 of scope + input manifest"
+  mutation_guard: "One per-recording serialized identity mutation guard shared by UI review commands, the identify job commit and revoke; the commit recomputes the manifest under the guard (compare-and-set), not check-then-upsert"
+  stale_rule: "Before start and again under the guard before commit, native recomputes the manifest; any difference returns stale_input and commits nothing"
+  revoke_rule: "Revoke or vault lock cancels in-flight jobs; a finished worker result is re-checked against consent under the guard before publish; retry never resurrects a revoked result"
+  triggering: "User-started only from Review (v1); no automatic chain after diarization"
+
+worker:
+  script: "scripts/speaker_embedding.py (new in P3; does not exist yet)"
+  transport: "stdin carries one JSON header line followed by length-prefixed raw PCM16 16 kHz mono frames per span; stdout returns one JSON response. No audio file path is ever passed."
+  request_fixture: tests/fixtures/voice-identity/embedding-request.json
+  response_fixture: tests/fixtures/voice-identity/embedding-response.json
+  errors: [MODEL_ACCESS, MODEL_INCOMPATIBLE, AUDIO_TOO_SHORT, EMBED_FAILED]
+  isolation: "Spawned with a scrubbed environment (no HF token, no keyring or data-root variables), HF_HUB_OFFLINE=1, cwd in an empty directory, and inside a Windows job object; P3 must show the worker cannot read the keyring or Genesis files, or record why not and get review"
+  rules:
+    - "worker gets no DB handle, no keyring access and no network after the model is cached"
+    - "worker never writes vectors or audio to disk"
+    - "same preprocessing_id for enrollment and matching"
+
+matching:
+  gallery: "A profile enters the gallery for a recording only when all hold, checked natively under the guard: profile state active and model-compatible; recording_participants.match_enabled=true for that person; an active voice.match consent whose subject_profile_lineage_id equals the profile lineage and whose scope covers this recording; and, if the recording is outside the profile's enrollment project, an active voice.reuse consent for the same lineage"
+  decision: "top1 >= absolute threshold AND top1 - top2 >= margin AND consistent across >= 2 clean spans"
+  max_candidates: 3
+  unknown_reasons: [insufficient_speech, overlap, below_threshold, ambiguous, profile_incompatible, no_eligible_profiles, no_calibration]
+  no_calibration_rule: "Without a qualified calibration artifact for the model, speakers.identify returns no_calibration and creates no proposals"
+  ui_rule: "Show 'เสนอชื่อ — รอยืนยัน'; never show a percentage as identity certainty"
+
+lifecycle:
+  pause: "profile -> suspended(user_paused); reversible"
+  revoke: "Revoking the voice.enroll consent or pressing ถอนสิทธิ์จำเสียง revokes every consent of the lineage and the lineage itself: cancel jobs and enrollment sessions, move all template revisions and dedicated samples to destroy_pending and shred them, clear derived caches, and move voice_match links in pending_review to revoked. Confirmed links keep the user's name and drop the voice evidence reference."
+  delete_sample: "sample -> destroy_pending -> destroyed; rebuild the template from remaining samples as a new profile_revision (old revision shredded), or suspend(needs_reenrollment) if too few remain"
+  unlink_in_meeting: "existing speaker_identity_links unlink; person and profile remain"
+  delete_person: "revoke every profile lineage of the person first, then existing people deletion"
+  delete_recording: "recording_span samples from it are retired first; then the template is rebuilt from remaining samples or the profile is suspended(needs_reenrollment); a missing source never triggers a guessed rebuild"
+  manual_names: "Revoking voice consent never removes names the user confirmed by hand"
+  flag_off: "Revoke, delete, shredding and the destroy_pending reconciler always run, even with the feature flag off"
+
+backup:
+  default: "voice_biometric keys and voice_enrollment_sample / voice_template assets are excluded"
+  code_changes_required:
+    - "export_private_meeting_assets_for_backup filters out voice purposes before the vault/owner_scope check and before the rows.is_empty() early return; they are counted as excluded_voice_assets instead of raising PRIVATE_BACKUP_ASSET_PURPOSE_UNSUPPORTED"
+    - "restore validation paths (validate_restored_private_meeting_assets and the key recovery check) skip voice purposes the same way"
+  genesis_rows: "voice table rows travel in the full Genesis bundle as ciphertext and opaque ids"
+  restore:
+    - "custody rows for voice purposes are tombstoned as destroyed because their files and keys are never restored"
+    - "every voice_identity_profiles row becomes suspended(needs_reenrollment) unless it is revoked or destroyed; restore never moves a profile out of revoked"
+    - "every voice_consents row is set restored_suspended=true and does not count as active; re-enrollment requires a fresh voice.enroll consent"
+    - "every recording_participants.match_enabled is reset to false"
+    - "no voice key is ever restored; restoring onto the same host with old voice keyring entries present must not reuse them (the reconciler shreds them)"
+  ux_text: "สำรองข้อมูลประชุมและรายชื่อบุคคล แต่ไม่รวมกุญแจและไฟล์สำหรับจำเสียง; เครื่องใหม่ต้องลงทะเบียนเสียงใหม่"
+
+commands:
+  v1: [voice_identity_status, voice_identity_enrollment_start, voice_identity_enrollment_add_sample, voice_identity_enrollment_commit, voice_identity_enrollment_cancel, voice_identity_suspend, voice_identity_revoke, voice_identity_delete_preview, voice_identity_delete_commit, recording_participants_set, speaker_identity_match_start, speaker_identity_candidates_query]
+  reused: [meeting_people_link_confirm, meeting_people_link_reject, meeting_people_link_unlink]
+  rule: "All take a NativeOwnerUnlockSession; actor and vault come from the session, never from the payload; DTOs carry no vectors, keys or file paths"
+  events: [voice-enrollment-progress, speaker-identity-updated, voice-identity-revoked]
+  not_exposed: "No MCP, local API or LAN command returns templates, samples or scores in v1"
+
+legacy_compatibility:
+  - "voice_profiles (TTS / Agent Voice) is untouched and never used for recognition"
+  - "speakers.display_name is never renamed to confirm a person"
+  - "Existing manual_review links, People profiles and backups keep their meaning"
+  - "Feature flag off restores today's behaviour exactly, except that revoke, delete and shredding still run"
+
+required_tests:
+  p0: [contract_markers]
+  p3: [schema_v20_install_idempotent, legacy_job_rows_parse_unchanged, enroll_job_without_recording, consent_required_before_enroll, consent_bound_to_lineage, enrollment_cancel_cleanup, enrollment_crash_in_embedding_state, sample_quality_rejects_overlap, template_immutable_revision, sample_delete_shreds_its_key, key_shredded_on_revoke, destroy_pending_reconciled_at_startup, reparse_point_rejected, worker_has_no_db_or_key_access, backup_excludes_voice_assets, restore_tolerates_dangling_voice_custody, restore_forces_reenrollment, restore_never_unrevokes, restore_suspends_consents_and_roster, same_host_restore_does_not_reuse_voice_keys]
+  p4: [gallery_limited_to_roster, gallery_requires_consent_for_same_lineage, cross_project_requires_reuse_consent, no_calibration_no_proposals, stale_input_on_changed_turns, revoke_during_job_publishes_nothing, late_worker_result_cannot_override_review, identify_never_overwrites_existing_decision, voice_match_confirm_reject_unlink, proposal_never_auto_confirms, export_uses_confirmed_names_only]
+  limit: "P0 tests check contract markers only; they prove nothing about runtime behaviour"

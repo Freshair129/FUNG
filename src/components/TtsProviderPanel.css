@@ -273,3 +273,7 @@
 .theme-dark .indicator.warn  { background: var(--fung-state-pending-fg); }
 .theme-dark .indicator.error { background: var(--fung-action-danger-bg); }
 .theme-dark .indicator.off   { background: var(--fung-state-inactive-fg); }
+
+@media (prefers-reduced-motion: reduce) {
+  .spin { animation-duration: 3s; }
+}

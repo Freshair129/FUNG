@@ -98,6 +98,7 @@ mod speaker_merge;
 mod transcript_export;
 mod tts_config;
 mod tts_executor;
+mod voice_identity;
 mod zoom_sync;
 
 /// Source-tree fallback used by `tauri dev`. Packaged builds must resolve all
@@ -1009,6 +1010,186 @@ fn desktop_window_hide_to_tray(app: tauri::AppHandle) -> Result<(), String> {
 
 struct DesktopTrayAvailability(std::sync::atomic::AtomicBool);
 
+/// Event the main window receives when a close waits for a running job.
+const APP_CLOSE_PENDING_EVENT: &str = "app-close-pending";
+
+/// How long "close now" waits for the job worker before exiting without it.
+const FORCED_EXIT_JOB_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How often the close waiter checks whether the running job has finished.
+const CLOSE_WAITER_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// What a close request on the main window should do (#129).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MainCloseDecision {
+    /// Close as before: nothing is running, or the user chose "close now".
+    Close,
+    /// Keep the window, tell the user what is finishing, and close by itself
+    /// once the running job ends.
+    WaitForRunningJob,
+}
+
+fn main_close_decision(force_exit: bool, job_running: bool) -> MainCloseDecision {
+    if force_exit || !job_running {
+        MainCloseDecision::Close
+    } else {
+        MainCloseDecision::WaitForRunningJob
+    }
+}
+
+/// How long shutdown may wait for the job worker. `None` waits for the job
+/// to finish, which is what an ordinary close does once it reaches shutdown.
+fn exit_job_wait(force_exit: bool) -> Option<std::time::Duration> {
+    force_exit.then_some(FORCED_EXIT_JOB_WAIT)
+}
+
+fn forced_exit_job_wait(app: &tauri::AppHandle) -> Option<std::time::Duration> {
+    exit_job_wait(
+        app.try_state::<DesktopExitState>()
+            .is_some_and(|exit| exit.force_exit.load(Ordering::Acquire)),
+    )
+}
+
+#[derive(Default)]
+struct DesktopExitState {
+    /// The user chose "close now": skip the wait and bound the worker join.
+    force_exit: AtomicBool,
+    /// One waiter thread per process closes the window when the job ends.
+    waiter_started: AtomicBool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppClosePending {
+    job_label: String,
+}
+
+/// Handles a close request on the main window. A running job holds the
+/// close: shutdown would otherwise join the worker with the window already
+/// gone, leaving an invisible process alive for as long as the job runs.
+fn handle_main_close_requested(app: &tauri::AppHandle, api: &tauri::CloseRequestApi) {
+    use tauri::Emitter;
+    let (Some(state), Some(exit)) = (
+        app.try_state::<AppState>(),
+        app.try_state::<DesktopExitState>(),
+    ) else {
+        return;
+    };
+    let force_exit = exit.force_exit.load(Ordering::Acquire);
+    // Stopping new work and reading the running job happen under one lock:
+    // an idle worker cannot pick up a queued job after this check, so an
+    // ordinary close never ends up joining a job that started late. Queued
+    // work stays queued in the ledger and is adopted on the next launch.
+    let running = if force_exit {
+        None
+    } else {
+        state.jobs.stop_accepting_work()
+    };
+    if main_close_decision(force_exit, running.is_some()) == MainCloseDecision::Close {
+        return;
+    }
+    api.prevent_close();
+    let job_label = running
+        .as_deref()
+        .map(|job_id| state.jobs.job_label(job_id))
+        .unwrap_or("งานเบื้องหลัง")
+        .to_string();
+    let _ = app.emit(APP_CLOSE_PENDING_EVENT, AppClosePending { job_label });
+    if exit.waiter_started.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let app = app.clone();
+    let engine = state.jobs.clone();
+    std::thread::Builder::new()
+        .name("fung-close-waiter".into())
+        .spawn(move || {
+            while !engine.worker_finished() {
+                std::thread::sleep(CLOSE_WAITER_POLL);
+            }
+            // "Close now" already took the window down its own way.
+            if app
+                .try_state::<DesktopExitState>()
+                .is_some_and(|exit| exit.force_exit.load(Ordering::Acquire))
+            {
+                return;
+            }
+            // Closing again now finds no running job, so it takes the
+            // ordinary path: Destroyed, then `shutdown_native_state`.
+            match app.get_webview_window("main") {
+                Some(window) => {
+                    if let Err(error) = window.close() {
+                        eprintln!("[exit] could not close after the job finished: {error}");
+                        app.exit(0);
+                    }
+                }
+                None => app.exit(0),
+            }
+        })
+        .map(|_| ())
+        .unwrap_or_else(|error| eprintln!("[exit] could not start the close waiter: {error}"));
+}
+
+/// "ปิดทันที": closes without waiting for the running job. Shutdown then
+/// gives the worker [`FORCED_EXIT_JOB_WAIT`] at most.
+///
+/// The job is deliberately not cancelled. Handlers have no cancellation
+/// point, so a cancel would not shorten the exit; it would only turn a job
+/// that fails inside the bounded wait into `cancelled`, which is never
+/// retried. Left alone, an interrupted job is handled by
+/// `JobEngine::adopt_pending` on the next launch.
+#[tauri::command]
+fn desktop_close_now(app: tauri::AppHandle) -> Result<(), String> {
+    let exit = app.try_state::<DesktopExitState>();
+    if let Some(exit) = exit.as_ref() {
+        exit.force_exit.store(true, Ordering::Release);
+    }
+    match app.get_webview_window("main") {
+        Some(window) => window.close().map_err(|error| {
+            // The close did not happen: go back to waiting, so the close
+            // waiter still closes FUNG when the job ends.
+            if let Some(exit) = exit.as_ref() {
+                exit.force_exit.store(false, Ordering::Release);
+            }
+            format!("Could not close FUNG: {error}")
+        }),
+        None => {
+            app.exit(0);
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod close_decision_tests {
+    use super::*;
+
+    #[test]
+    fn an_idle_engine_closes_exactly_as_before() {
+        assert_eq!(main_close_decision(false, false), MainCloseDecision::Close);
+        assert_eq!(
+            exit_job_wait(false),
+            None,
+            "an ordinary close joins without a bound"
+        );
+    }
+
+    #[test]
+    fn a_running_job_holds_the_close() {
+        assert_eq!(
+            main_close_decision(false, true),
+            MainCloseDecision::WaitForRunningJob
+        );
+    }
+
+    #[test]
+    fn close_now_never_waits_and_bounds_the_worker_join() {
+        assert_eq!(main_close_decision(true, true), MainCloseDecision::Close);
+        assert_eq!(main_close_decision(true, false), MainCloseDecision::Close);
+        assert_eq!(exit_job_wait(true), Some(FORCED_EXIT_JOB_WAIT));
+        assert_eq!(FORCED_EXIT_JOB_WAIT, std::time::Duration::from_secs(10));
+    }
+}
+
 /// Opens this project's Google authorize URL for the mobile login flow. The
 /// webview supplies only the PKCE code challenge; every other part of the
 /// URL is fixed natively.
@@ -1115,6 +1296,11 @@ pub(crate) struct AppState {
     /// Trackers turned on one at a time (FR-122): `FUNG_TASK_DISPATCH_TRELLO=1`,
     /// `FUNG_TASK_DISPATCH_NOTION=1`. Each also needs `FUNG_TASK_DISPATCH=1`.
     pub(crate) task_trackers: Vec<&'static str>,
+    /// The `voice_identity` feature flag (contract `voice-identity-v1`),
+    /// off by default: `FUNG_VOICE_IDENTITY=1` turns it on, and only on
+    /// Windows, where the voice path guard exists. Off refuses every voice
+    /// command except status, revoke and delete.
+    pub(crate) voice_identity_enabled: bool,
     pub(crate) product_mcp: Mutex<product_mcp::Runtime>,
     pub(crate) product_mcp_workspace_id: String,
     pub(crate) product_mcp_operations: Arc<Mutex<()>>,
@@ -1788,6 +1974,7 @@ fn app_state(app: &tauri::App) -> AppResult<AppState> {
         ),
         task_dispatch_enabled: matches!(env::var("FUNG_TASK_DISPATCH").as_deref(), Ok("1")),
         task_trackers: enabled_task_trackers(),
+        voice_identity_enabled: voice_identity::feature_enabled_from_env(),
         product_mcp: Mutex::new(product_mcp::Runtime::default()),
         product_mcp_workspace_id,
         product_mcp_operations: Arc::new(Mutex::new(())),
@@ -2688,10 +2875,32 @@ fn create_job(
     job_type: String,
     project_id: Option<String>,
     recording_id: Option<String>,
+    use_confirmed_names: Option<bool>,
     state: State<'_, AppState>,
 ) -> AppResult<Job> {
     let (kind, transcription_mode) =
         job_engine::parse_job_request(&job_type).map_err(AppError::InvalidInput)?;
+    // Person names are opt-in per user action and need the owner unlocked at
+    // this moment; automatic jobs never pass this flag.
+    let use_confirmed_names = use_confirmed_names.unwrap_or(false);
+    if use_confirmed_names {
+        if !matches!(
+            kind,
+            job_engine::JobKind::ExportRender | job_engine::JobKind::SummaryGenerate
+        ) {
+            return Err(AppError::InvalidInput(
+                "useConfirmedNames applies only to export.render and summary.generate".to_string(),
+            ));
+        }
+        let unlocked = state
+            .meeting_owner_session
+            .lock()
+            .expect("meeting owner session mutex poisoned")
+            .is_some();
+        if !unlocked {
+            return Err(AppError::Genesis("LOCAL_OWNER_LOCKED".to_string()));
+        }
+    }
     let project_id =
         project_id.ok_or_else(|| AppError::InvalidInput("job needs a project".to_string()))?;
     let recording_id = recording_id.filter(|value| !value.trim().is_empty());
@@ -2713,11 +2922,12 @@ fn create_job(
     }
     let id = state
         .jobs
-        .enqueue_with_transcription_mode(
+        .enqueue_with_options(
             kind,
             &project_id,
             recording_id.as_deref(),
             transcription_mode,
+            use_confirmed_names,
         )
         .map_err(AppError::Genesis)?;
     job_by_id(&state.genesis, &id)
@@ -2734,6 +2944,18 @@ fn runnable_job_types() -> Vec<&'static str> {
         .collect::<Vec<_>>();
     kinds.push("transcript.detailed");
     kinds
+}
+
+#[cfg(test)]
+mod voice_job_kind_tests {
+    /// voice.identity.enroll is engine-only: `runnable_job_types` never lists
+    /// it and `create_job`'s parser refuses it, so the UI can never queue an
+    /// enrollment job with a recording subject.
+    #[test]
+    fn voice_enrollment_is_not_a_ui_runnable_job() {
+        assert!(!super::runnable_job_types().contains(&"voice.identity.enroll"));
+        assert!(super::job_engine::parse_job_request("voice.identity.enroll").is_err());
+    }
 }
 
 /// Asks the engine to stop a job. The outcome distinguishes "it will not
@@ -3616,6 +3838,194 @@ fn meeting_people_list(
 }
 
 #[tauri::command]
+fn meeting_people_roster_list(
+    request: meeting_intelligence_schema::MeetingRosterListRequest,
+    state: State<'_, AppState>,
+) -> AppResult<meeting_intelligence_schema::MeetingRosterSnapshot> {
+    let owner = state
+        .meeting_owner_session
+        .lock()
+        .expect("meeting owner session mutex poisoned");
+    let session = owner
+        .as_ref()
+        .ok_or_else(|| AppError::Genesis("LOCAL_OWNER_LOCKED".to_string()))?;
+    genesis_adapter::list_recording_participants(&state.genesis, session, &request.scope)
+        .map_err(AppError::Genesis)
+}
+
+#[tauri::command]
+fn meeting_people_roster_set(
+    request: meeting_intelligence_schema::MeetingRosterSetRequest,
+    state: State<'_, AppState>,
+) -> AppResult<meeting_intelligence_schema::MeetingRosterSnapshot> {
+    let owner = state
+        .meeting_owner_session
+        .lock()
+        .expect("meeting owner session mutex poisoned");
+    let session = owner
+        .as_ref()
+        .ok_or_else(|| AppError::Genesis("LOCAL_OWNER_LOCKED".to_string()))?;
+    genesis_adapter::set_recording_participants(&state.genesis, session, &request)
+        .map_err(AppError::Genesis)
+}
+
+/// Runs a voice identity operation for the unlocked owner. Actor and vault
+/// come from the session; a locked owner returns `LOCAL_OWNER_LOCKED`.
+fn with_voice_owner<T>(
+    state: &AppState,
+    operation: impl FnOnce(&genesis_adapter::TrustedIdentityContext) -> Result<T, String>,
+) -> AppResult<T> {
+    let owner = state
+        .meeting_owner_session
+        .lock()
+        .expect("meeting owner session mutex poisoned");
+    let session = owner
+        .as_ref()
+        .ok_or_else(|| AppError::Genesis("LOCAL_OWNER_LOCKED".to_string()))?;
+    genesis_adapter::with_native_owner_context(&state.genesis, session, operation)
+        .map_err(AppError::Genesis)
+}
+
+/// Cancels the enrollment jobs of closed sessions, then reports a pending
+/// shred as `VOICE_KEY_DESTROY_FAILED` (the state change is already durable).
+fn finish_voice_lifecycle(
+    state: &AppState,
+    outcome: voice_identity::VoiceLifecycleOutcome,
+) -> AppResult<voice_identity::VoiceLifecycleOutcome> {
+    for enrollment_id in &outcome.enrollment_ids {
+        state.jobs.cancel_voice_enrollment(enrollment_id);
+    }
+    outcome.into_result().map_err(AppError::Genesis)
+}
+
+#[tauri::command]
+fn voice_identity_status(
+    state: State<'_, AppState>,
+) -> AppResult<voice_identity::VoiceIdentityStatus> {
+    let enabled = state.voice_identity_enabled;
+    with_voice_owner(&state, |trusted| {
+        voice_identity::status_inner(&state.genesis, trusted, enabled, chrono::Utc::now())
+    })
+}
+
+#[tauri::command]
+fn voice_identity_enrollment_start(
+    request: voice_identity::VoiceEnrollmentStartRequest,
+    state: State<'_, AppState>,
+) -> AppResult<voice_identity::VoiceEnrollmentView> {
+    voice_identity::require_enabled(state.voice_identity_enabled).map_err(AppError::Genesis)?;
+    with_voice_owner(&state, |trusted| {
+        voice_identity::start_enrollment_inner(
+            &state.genesis,
+            trusted,
+            &meeting_intelligence_schema::OsPeopleMetadataKeyBackend,
+            &meeting_intelligence_schema::OsVoiceBiometricKeyBackend,
+            &request,
+            chrono::Utc::now(),
+        )
+    })
+}
+
+#[tauri::command]
+fn voice_identity_enrollment_add_sample(
+    request: voice_identity::VoiceEnrollmentAddSampleRequest,
+    state: State<'_, AppState>,
+) -> AppResult<voice_identity::VoiceSampleOutcome> {
+    voice_identity::require_enabled(state.voice_identity_enabled).map_err(AppError::Genesis)?;
+    let pcm = request.decode_pcm().map_err(AppError::Genesis)?;
+    with_voice_owner(&state, |trusted| {
+        voice_identity::add_sample_inner(
+            &state.genesis,
+            trusted,
+            &meeting_intelligence_schema::OsPeopleMetadataKeyBackend,
+            &meeting_intelligence_schema::OsVoiceBiometricKeyBackend,
+            &request.enrollment_id,
+            &pcm,
+            chrono::Utc::now(),
+        )
+    })
+}
+
+/// Allowed with the feature flag off: cancelling destroys data.
+#[tauri::command]
+fn voice_identity_enrollment_cancel(
+    request: voice_identity::VoiceEnrollmentRef,
+    state: State<'_, AppState>,
+) -> AppResult<voice_identity::VoiceLifecycleOutcome> {
+    let outcome = with_voice_owner(&state, |trusted| {
+        voice_identity::close_enrollment_inner(
+            &state.genesis,
+            trusted,
+            &meeting_intelligence_schema::OsVoiceBiometricKeyBackend,
+            &request.enrollment_id,
+            "cancelled",
+            chrono::Utc::now(),
+        )
+    })?;
+    finish_voice_lifecycle(&state, outcome)
+}
+
+#[tauri::command]
+fn voice_identity_suspend(
+    request: voice_identity::VoiceLineageRef,
+    state: State<'_, AppState>,
+) -> AppResult<voice_identity::VoiceLifecycleOutcome> {
+    voice_identity::require_enabled(state.voice_identity_enabled).map_err(AppError::Genesis)?;
+    with_voice_owner(&state, |trusted| {
+        voice_identity::suspend_inner(&state.genesis, trusted, &request, chrono::Utc::now())
+    })
+}
+
+/// Allowed with the feature flag off (contract `lifecycle.flag_off`).
+#[tauri::command]
+fn voice_identity_revoke(
+    request: voice_identity::VoiceRevokeRequest,
+    state: State<'_, AppState>,
+) -> AppResult<voice_identity::VoiceLifecycleOutcome> {
+    let outcome = with_voice_owner(&state, |trusted| {
+        voice_identity::revoke_inner(
+            &state.genesis,
+            trusted,
+            &meeting_intelligence_schema::OsPeopleMetadataKeyBackend,
+            &meeting_intelligence_schema::OsVoiceBiometricKeyBackend,
+            &request,
+            chrono::Utc::now(),
+        )
+    })?;
+    finish_voice_lifecycle(&state, outcome)
+}
+
+/// Allowed with the feature flag off (contract `lifecycle.flag_off`).
+#[tauri::command]
+fn voice_identity_delete_preview(
+    request: voice_identity::VoiceDeleteTarget,
+    state: State<'_, AppState>,
+) -> AppResult<voice_identity::VoiceDeletePreview> {
+    with_voice_owner(&state, |trusted| {
+        voice_identity::delete_preview_inner(&state.genesis, trusted, &request)
+    })
+}
+
+/// Allowed with the feature flag off (contract `lifecycle.flag_off`).
+#[tauri::command]
+fn voice_identity_delete_commit(
+    request: voice_identity::VoiceDeleteCommitRequest,
+    state: State<'_, AppState>,
+) -> AppResult<voice_identity::VoiceLifecycleOutcome> {
+    let outcome = with_voice_owner(&state, |trusted| {
+        voice_identity::delete_commit_inner(
+            &state.genesis,
+            trusted,
+            &meeting_intelligence_schema::OsPeopleMetadataKeyBackend,
+            &meeting_intelligence_schema::OsVoiceBiometricKeyBackend,
+            &request,
+            chrono::Utc::now(),
+        )
+    })?;
+    finish_voice_lifecycle(&state, outcome)
+}
+
+#[tauri::command]
 fn meeting_people_profile_create(
     request: meeting_intelligence_schema::MeetingPeopleProfileCreateRequest,
     state: State<'_, AppState>,
@@ -3651,7 +4061,7 @@ fn meeting_people_profile_update(
 fn meeting_people_profile_archive(
     request: meeting_intelligence_schema::MeetingPeopleProfileArchiveRequest,
     state: State<'_, AppState>,
-) -> AppResult<()> {
+) -> AppResult<voice_identity::PersonArchiveVoiceResult> {
     let owner = state
         .meeting_owner_session
         .lock()
@@ -3659,8 +4069,55 @@ fn meeting_people_profile_archive(
     let session = owner
         .as_ref()
         .ok_or_else(|| AppError::Genesis("LOCAL_OWNER_LOCKED".to_string()))?;
-    genesis_adapter::archive_meeting_people_profile(&state.genesis, session, &request)
-        .map_err(AppError::Genesis)
+    // Contract delete_person: every voice lineage of the person is revoked
+    // (and shredded) before the profile is archived, flag on or off. A shred
+    // that cannot finish now stays destroy_pending for the reconciler.
+    let voice = genesis_adapter::with_native_owner_context(&state.genesis, session, |trusted| {
+        // Validate the archive request first so a stale or unknown profile
+        // never triggers a voice revoke.
+        let profile =
+            genesis_adapter::find_people_profile(&state.genesis, trusted, &request.profile_id)?
+                .ok_or_else(|| "PEOPLE_PROFILE_NOT_FOUND".to_string())?;
+        if genesis_adapter::string(&profile, "participant_profiles.status")? != "active"
+            || genesis_adapter::integer(&profile, "participant_profiles.revision")?
+                != request.expected_revision
+        {
+            return Err("PEOPLE_PROFILE_REVISION_CONFLICT".to_string());
+        }
+        voice_identity::revoke_person_voice(
+            &state.genesis,
+            trusted,
+            &meeting_intelligence_schema::OsPeopleMetadataKeyBackend,
+            &meeting_intelligence_schema::OsVoiceBiometricKeyBackend,
+            &request.profile_id,
+            chrono::Utc::now(),
+        )
+    })
+    .map_err(AppError::Genesis)?;
+    // Jobs are cancelled and a pending shred is reported (the revoke itself
+    // is committed; the reconciler retries the shred) before archiving.
+    let result = voice_identity::PersonArchiveVoiceResult::from(&voice);
+    if result.undecryptable_consents_revoked > 0 {
+        // Counts only; never ids or subjects.
+        eprintln!(
+            "[voice] archive revoked {} consent(s) or lineage(s) with no readable consent",
+            result.undecryptable_consents_revoked
+        );
+    }
+    finish_voice_lifecycle(&state, voice)?;
+    // The voice revoke above is already committed. If the archive itself
+    // fails now (for example a concurrent edit moved the ledger frontier),
+    // the person keeps an active profile with no voice data: the safe
+    // direction, since nothing biometric survives and retrying the archive
+    // finishes the job (the revoke step is then a no-op).
+    genesis_adapter::archive_meeting_people_profile(&state.genesis, session, &request).map_err(
+        |error| {
+            AppError::Genesis(format!(
+                "{error} (VOICE_ALREADY_REVOKED: the person's voice data was already revoked; retry to finish the archive)"
+            ))
+        },
+    )?;
+    Ok(result)
 }
 
 #[tauri::command]
@@ -7699,7 +8156,7 @@ fn checkpoint_genesis_once(
         .map_err(|error| error.to_string())
 }
 
-fn shutdown_native_state(state: &AppState) {
+fn shutdown_native_state(state: &AppState, job_wait: Option<std::time::Duration>) {
     // Both ExitRequested and main-window Destroyed may arrive for one close.
     // Quiesce writers and checkpoint Genesis only once.
     if state.shutdown_started.swap(true, Ordering::AcqRel) {
@@ -7719,9 +8176,28 @@ fn shutdown_native_state(state: &AppState) {
         .lock()
         .expect("review registry mutex poisoned")
         .clear();
-    state.jobs.shutdown_and_wait();
+    // An ordinary close waits for the job (it only reaches here once no job
+    // is running, see `handle_main_close_requested`). "Close now" bounds the
+    // wait instead.
+    let jobs_quiescent = state.jobs.shutdown_and_wait_within(job_wait);
     if !routed_quiescent {
         eprintln!("[storage] orderly checkpoint deferred: routed capture termination unproven");
+        return;
+    }
+    if !jobs_quiescent {
+        // The worker is still inside a handler that has no cancellation
+        // point. Skipping the checkpoint is safe for the same reason as the
+        // routed branch above: every commit is already durable in the Genesis
+        // journal, and the next open replays it, so the checkpoint only folds
+        // that journal early. Taking it now would instead contend for the
+        // commit lock with a live writer and snapshot a half-finished job.
+        // The job row stays `running`; on the next launch recovery leaves
+        // engine jobs alone and `JobEngine::adopt_pending` re-queues it as a
+        // new attempt, or marks it failed when no attempts are left.
+        eprintln!(
+            "[storage] orderly checkpoint deferred: job worker still busy after {:?}",
+            job_wait.unwrap_or_default()
+        );
         return;
     }
     match checkpoint_genesis_once(&state.genesis, &state.genesis_checkpoint_started) {
@@ -7763,10 +8239,25 @@ pub fn run() {
                 // still needs access to their existing projects.
                 Err(error) => eprintln!("[recovery] startup scan failed: {error}"),
             }
+            // Voice shredding and the destroy_pending reconciler run whether
+            // or not the voice_identity flag is on (lifecycle.flag_off).
+            match voice_identity::reconcile_at_startup(
+                &state.genesis,
+                &meeting_intelligence_schema::OsVoiceBiometricKeyBackend,
+            ) {
+                // The report holds counts and error codes only, never ids,
+                // keys or paths.
+                Ok(report) if report != voice_identity::ReconcileReport::default() => {
+                    eprintln!("[voice] startup reconcile: {report:?}");
+                }
+                Ok(_) => {}
+                Err(error) => eprintln!("[voice] startup reconcile failed: {error}"),
+            }
             app.manage(state);
             app.manage(DesktopTrayAvailability(std::sync::atomic::AtomicBool::new(
                 false,
             )));
+            app.manage(DesktopExitState::default());
 
             #[cfg(desktop)]
             if let Some(icon) = app.default_window_icon().cloned() {
@@ -7838,6 +8329,7 @@ pub fn run() {
             app_health,
             desktop_window_set_glass,
             desktop_window_hide_to_tray,
+            desktop_close_now,
             create_project,
             list_projects,
             list_meeting_action_items,
@@ -7885,6 +8377,16 @@ pub fn run() {
             meeting_knowledge_metric_save,
             meeting_knowledge_metric_compute,
             meeting_people_list,
+            meeting_people_roster_list,
+            meeting_people_roster_set,
+            voice_identity_status,
+            voice_identity_enrollment_start,
+            voice_identity_enrollment_add_sample,
+            voice_identity_enrollment_cancel,
+            voice_identity_suspend,
+            voice_identity_revoke,
+            voice_identity_delete_preview,
+            voice_identity_delete_commit,
             meeting_people_profile_create,
             meeting_people_profile_update,
             meeting_people_profile_archive,
@@ -8067,16 +8569,21 @@ pub fn run() {
                     eprintln!("{error_code}");
                 }
                 if let Some(state) = app.try_state::<AppState>() {
-                    shutdown_native_state(&state);
+                    shutdown_native_state(&state, forced_exit_job_wait(app));
                 }
             }
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::CloseRequested { api, .. },
+                ..
+            } if label == "main" => handle_main_close_requested(app, &api),
             tauri::RunEvent::WindowEvent {
                 label,
                 event: tauri::WindowEvent::Destroyed,
                 ..
             } if label == "main" => {
                 if let Some(state) = app.try_state::<AppState>() {
-                    shutdown_native_state(&state);
+                    shutdown_native_state(&state, forced_exit_job_wait(app));
                 }
             }
             _ => {}

@@ -345,3 +345,8 @@
     border-radius: 18px;
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .device-pairing-fungwire-switch,
+  .device-pairing-fungwire-switch i { transition: none; }
+}

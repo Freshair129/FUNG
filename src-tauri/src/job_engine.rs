@@ -127,7 +127,21 @@ pub(crate) enum JobKind {
     /// retry overwrites its own previous output instead of leaving a second
     /// copy the ledger would then list twice.
     ExportRender,
+    /// Turns a voice enrollment session into a template revision (contract
+    /// `voice-identity-v1`, `jobs.new_kinds`). It has no recording: its only
+    /// input ref is `enrollment:<session-id>`. P3a registers the kind without
+    /// a worker, so every run fails permanently with `MODEL_NOT_SELECTED`.
+    /// It is never offered through `create_job`.
+    VoiceIdentityEnroll,
 }
+
+/// The `input_refs_json[0]` prefix of an enrollment subject. `input_refs[1]`
+/// stays reserved for the transcription mode, so the subject lives in slot 0.
+pub(crate) const ENROLLMENT_INPUT_PREFIX: &str = "enrollment:";
+
+/// The failure every `voice.identity.enroll` run reports until P3b brings the
+/// embedding worker and a selected model.
+pub(crate) const MODEL_NOT_SELECTED: &str = "MODEL_NOT_SELECTED";
 
 /// The transcript treatment carried independently from the durable job kind.
 /// `transcript.detailed` is an input mode of the existing transcription job,
@@ -165,9 +179,11 @@ pub(crate) fn parse_job_request(raw: &str) -> Result<(JobKind, TranscriptionMode
 }
 
 impl JobKind {
-    /// Every kind, so callers that need the whole set — `parse`, the
-    /// `runnable_job_types` command the UI checks itself against — derive it
-    /// from one list instead of each keeping their own copy to drift.
+    /// Every kind a user action may request, so callers that need the whole
+    /// set — `parse`, the `runnable_job_types` command the UI checks itself
+    /// against — derive it from one list instead of each keeping their own
+    /// copy to drift. Internal kinds such as [`JobKind::VoiceIdentityEnroll`]
+    /// are listed in [`JobKind::STORED`] only.
     pub(crate) const ALL: [JobKind; 5] = [
         JobKind::SummaryGenerate,
         JobKind::TranscriptRetry,
@@ -185,31 +201,52 @@ impl JobKind {
             JobKind::GraphBuild => "graph.build",
             JobKind::SpeakerDiarize => "speakers.diarize",
             JobKind::ExportRender => "export.render",
+            JobKind::VoiceIdentityEnroll => "voice.identity.enroll",
         }
     }
 
+    /// Every kind the engine reads back from the ledger: [`JobKind::ALL`]
+    /// plus the internal kinds that only native services enqueue.
+    pub(crate) const STORED: [JobKind; 6] = [
+        JobKind::SummaryGenerate,
+        JobKind::TranscriptRetry,
+        JobKind::GraphBuild,
+        JobKind::SpeakerDiarize,
+        JobKind::ExportRender,
+        JobKind::VoiceIdentityEnroll,
+    ];
+
+    /// Parses a kind a user action may request (`create_job`).
     pub(crate) fn parse(raw: &str) -> Option<Self> {
         let raw = raw.trim();
         JobKind::ALL.into_iter().find(|kind| kind.as_str() == raw)
     }
 
+    /// Parses a stored `jobs.type`, including internal kinds.
+    pub(crate) fn parse_stored(raw: &str) -> Option<Self> {
+        let raw = raw.trim();
+        JobKind::STORED
+            .into_iter()
+            .find(|kind| kind.as_str() == raw)
+    }
+
     /// Thai label for job-event messages, matching the rest of the UI.
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             JobKind::SummaryGenerate => "สรุปการประชุม",
             JobKind::TranscriptRetry => "ถอดเสียงส่วนที่ขาด",
             JobKind::GraphBuild => "สร้างกราฟความรู้",
             JobKind::SpeakerDiarize => "แยกเสียงผู้พูด",
             JobKind::ExportRender => "ส่งออกซับไตเติลและไฟล์เสียง",
+            JobKind::VoiceIdentityEnroll => "ลงทะเบียนเสียง",
         }
     }
 
-    /// Every kind runs against one recording; the id travels in
-    /// `input_refs_json[0]`. Kept as a method rather than assumed so that a
-    /// future project-scoped kind fails loudly here instead of silently
-    /// reading the wrong ref.
+    /// Every recording kind runs against one recording; the id travels in
+    /// `input_refs_json[0]`. `voice.identity.enroll` instead carries
+    /// `enrollment:<session-id>` there and never a recording.
     fn requires_recording(self) -> bool {
-        true
+        !matches!(self, JobKind::VoiceIdentityEnroll)
     }
 }
 
@@ -454,6 +491,10 @@ struct EngineState {
     schedule: Schedule,
     /// Jobs the user asked to stop. Entries are removed as they are applied.
     cancelling: HashSet<String>,
+    /// Jobs the user started with "use confirmed person names". Memory only:
+    /// a restart drops it and the job falls back to anonymous speaker labels,
+    /// which is the safe direction.
+    confirmed_names: HashSet<String>,
     running: Option<String>,
     shutdown: bool,
 }
@@ -481,6 +522,9 @@ pub(crate) struct JobRow {
     pub(crate) status: String,
     pub(crate) attempt_no: i64,
     pub(crate) recording_id: Option<String>,
+    /// The enrollment session of a `voice.identity.enroll` job, parsed from
+    /// `enrollment:<id>`. Never read as a recording id.
+    pub(crate) enrollment_id: Option<String>,
     /// When the job was first queued. Carried through every rewrite because
     /// a retry is the same job, not a new one: `list_jobs` orders by this,
     /// so restamping it on attempt two would jump a week-old failure to the
@@ -490,7 +534,22 @@ pub(crate) struct JobRow {
 
 /// Reads the first element of a `input_refs_json` value, which may arrive as
 /// a JSON array or as a string holding one.
+///
+/// An `enrollment:<id>` subject is not a recording, so it is never returned
+/// here; see [`enrollment_input_ref`].
 pub(crate) fn first_input_ref(value: Option<&serde_json::Value>) -> Option<String> {
+    raw_first_input_ref(value).filter(|first| !first.starts_with(ENROLLMENT_INPUT_PREFIX))
+}
+
+/// The enrollment session id of an `enrollment:<id>` first input ref.
+pub(crate) fn enrollment_input_ref(value: Option<&serde_json::Value>) -> Option<String> {
+    raw_first_input_ref(value)?
+        .strip_prefix(ENROLLMENT_INPUT_PREFIX)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
+fn raw_first_input_ref(value: Option<&serde_json::Value>) -> Option<String> {
     let value = value?;
     if let Some(array) = value.as_array() {
         return array
@@ -502,6 +561,23 @@ pub(crate) fn first_input_ref(value: Option<&serde_json::Value>) -> Option<Strin
     serde_json::from_str::<Vec<String>>(raw)
         .ok()
         .and_then(|refs| refs.into_iter().next())
+}
+
+/// The `input_refs_json` a job row is written with. Slot 0 is the subject
+/// (recording id or `enrollment:<id>`); slot 1 stays the transcription mode.
+fn job_input_refs(
+    recording_id: Option<&str>,
+    enrollment_id: Option<&str>,
+    transcription_mode: TranscriptionMode,
+) -> Vec<String> {
+    let mut refs: Vec<String> = recording_id.map(str::to_owned).into_iter().collect();
+    if let Some(enrollment_id) = enrollment_id {
+        refs.push(format!("{ENROLLMENT_INPUT_PREFIX}{enrollment_id}"));
+    }
+    if let Some(mode_ref) = transcription_mode.input_ref() {
+        refs.push(mode_ref.to_string());
+    }
+    refs
 }
 
 impl JobEngine {
@@ -583,6 +659,15 @@ impl JobEngine {
         Ok(adopted)
     }
 
+    pub(crate) fn wants_confirmed_names(&self, job_id: &str) -> bool {
+        self.inner
+            .state
+            .lock()
+            .expect("job engine state poisoned")
+            .confirmed_names
+            .contains(job_id)
+    }
+
     /// Queues a job, or returns the id of the equivalent one already
     /// pending.
     ///
@@ -612,54 +697,124 @@ impl JobEngine {
         recording_id: Option<&str>,
         transcription_mode: TranscriptionMode,
     ) -> Result<String, String> {
+        self.enqueue_with_options(kind, project_id, recording_id, transcription_mode, false)
+    }
+
+    /// [`Self::enqueue_with_transcription_mode`] for a user action that may
+    /// ask for confirmed person names.
+    ///
+    /// Deduplication only reuses a pending job whose naming choice is the
+    /// same, so an anonymous request never turns into a named output or the
+    /// reverse. A named request never attaches to a job that is already
+    /// running: that run may have resolved its labels already, so a new job
+    /// is queued behind it instead. The flag is set before the job is
+    /// scheduled, so the worker cannot start it without the flag, and it is
+    /// dropped once the job reaches a terminal state.
+    pub(crate) fn enqueue_with_options(
+        &self,
+        kind: JobKind,
+        project_id: &str,
+        recording_id: Option<&str>,
+        transcription_mode: TranscriptionMode,
+        use_confirmed_names: bool,
+    ) -> Result<String, String> {
         if transcription_mode == TranscriptionMode::Detailed && kind != JobKind::TranscriptRetry {
             return Err("detailed transcription mode requires transcript.retry".to_string());
+        }
+        if kind == JobKind::VoiceIdentityEnroll {
+            return Err(
+                "voice.identity.enroll is queued only by the enrollment service".to_string(),
+            );
         }
         if kind.requires_recording() && recording_id.is_none() {
             return Err(format!("{} needs a recording", kind.as_str()));
         }
-        if let Some(existing) =
-            self.find_pending(kind, project_id, recording_id, transcription_mode)?
+        if use_confirmed_names && !matches!(kind, JobKind::ExportRender | JobKind::SummaryGenerate)
         {
-            return Ok(existing);
+            return Err(
+                "useConfirmedNames applies only to export.render and summary.generate".to_string(),
+            );
+        }
+        let candidates = self.find_pending(kind, project_id, recording_id, transcription_mode)?;
+        {
+            let state = self.inner.state.lock().expect("job engine state poisoned");
+            let reusable = candidates.iter().find(|(id, status)| {
+                state.confirmed_names.contains(id) == use_confirmed_names
+                    && !(use_confirmed_names && status == "running")
+            });
+            if let Some((existing, _)) = reusable {
+                return Ok(existing.clone());
+            }
         }
 
         let id = Uuid::new_v4().to_string();
         let timestamp = now();
-        let mut refs: Vec<String> = recording_id.map(str::to_owned).into_iter().collect();
-        if let Some(mode_ref) = transcription_mode.input_ref() {
-            refs.push(mode_ref.to_string());
-        }
-        genesis_adapter::commit_rows(
-            &self.inner.storage,
-            vec![
-                genesis_adapter::upsert(
-                    "jobs",
-                    serde_json::json!({
-                        "id": id, "project_id": project_id, "type": kind.as_str(),
-                        "status": "queued", "progress": 0,
-                        "input_refs_json": refs, "output_refs_json": [],
-                        "provider_id": null, "error_code": null, "error_message": null,
-                        "attempt_no": 1, "started_at": null, "finished_at": null,
-                        "created_at": timestamp, "updated_at": timestamp,
-                    }),
-                ),
-                genesis_adapter::upsert(
-                    "job_events",
-                    serde_json::json!({
-                        "id": Uuid::new_v4().to_string(), "job_id": id, "status": "queued",
-                        "message": format!("{} เข้าคิวแล้ว", kind.label()),
-                        "created_at": timestamp,
-                    }),
-                ),
-            ],
-        )?;
+        let refs = job_input_refs(recording_id, None, transcription_mode);
+        let commit = || {
+            genesis_adapter::commit_rows(
+                &self.inner.storage,
+                vec![
+                    genesis_adapter::upsert(
+                        "jobs",
+                        serde_json::json!({
+                            "id": id, "project_id": project_id, "type": kind.as_str(),
+                            "status": "queued", "progress": 0,
+                            "input_refs_json": refs, "output_refs_json": [],
+                            "provider_id": null, "error_code": null, "error_message": null,
+                            "attempt_no": 1, "started_at": null, "finished_at": null,
+                            "created_at": timestamp, "updated_at": timestamp,
+                        }),
+                    ),
+                    genesis_adapter::upsert(
+                        "job_events",
+                        serde_json::json!({
+                            "id": Uuid::new_v4().to_string(), "job_id": id, "status": "queued",
+                            "message": format!("{} เข้าคิวแล้ว", kind.label()),
+                            "created_at": timestamp,
+                        }),
+                    ),
+                ],
+            )
+        };
+        self.commit_new_job(&id, use_confirmed_names, commit)?;
+        Ok(id)
+    }
 
+    /// Commits a new job row and schedules it. A naming request is reserved
+    /// under the state lock *before* the row becomes visible, so a concurrent
+    /// anonymous enqueue that finds the row through [`Self::find_pending`]
+    /// already sees it as named and does not reuse it. The reservation is
+    /// released if the commit fails.
+    fn commit_new_job(
+        &self,
+        id: &str,
+        use_confirmed_names: bool,
+        commit: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        if use_confirmed_names {
+            self.inner
+                .state
+                .lock()
+                .expect("job engine state poisoned")
+                .confirmed_names
+                .insert(id.to_owned());
+        }
+        if let Err(error) = commit() {
+            if use_confirmed_names {
+                self.inner
+                    .state
+                    .lock()
+                    .expect("job engine state poisoned")
+                    .confirmed_names
+                    .remove(id);
+            }
+            return Err(error);
+        }
         let mut state = self.inner.state.lock().expect("job engine state poisoned");
-        state.schedule.insert(id.clone(), Instant::now());
+        state.schedule.insert(id.to_owned(), Instant::now());
         drop(state);
         self.inner.wake.notify_all();
-        Ok(id)
+        Ok(())
     }
 
     /// Enqueues one job under a caller-persisted ID. Product MCP writes this
@@ -678,6 +833,11 @@ impl JobEngine {
         }
         if transcription_mode == TranscriptionMode::Detailed && kind != JobKind::TranscriptRetry {
             return Err("detailed transcription mode requires transcript.retry".to_string());
+        }
+        if kind == JobKind::VoiceIdentityEnroll {
+            return Err(
+                "voice.identity.enroll is queued only by the enrollment service".to_string(),
+            );
         }
         if kind.requires_recording() && recording_id.is_none() {
             return Err(format!("{} needs a recording", kind.as_str()));
@@ -700,10 +860,7 @@ impl JobEngine {
         }
 
         let timestamp = now();
-        let mut refs: Vec<String> = recording_id.map(str::to_owned).into_iter().collect();
-        if let Some(mode_ref) = transcription_mode.input_ref() {
-            refs.push(mode_ref.to_string());
-        }
+        let refs = job_input_refs(recording_id, None, transcription_mode);
         genesis_adapter::commit_rows(
             &self.inner.storage,
             vec![
@@ -736,11 +893,97 @@ impl JobEngine {
         Ok(id.to_owned())
     }
 
+    /// Queues `voice.identity.enroll` for one enrollment session, or returns
+    /// the pending job for the same session. The job carries no recording;
+    /// its only input ref is `enrollment:<session-id>`. P3b's enrollment
+    /// commit is its first production caller.
+    #[allow(dead_code)]
+    pub(crate) fn enqueue_voice_enrollment(
+        &self,
+        project_id: &str,
+        enrollment_id: &str,
+    ) -> Result<String, String> {
+        if enrollment_id.is_empty()
+            || enrollment_id.len() > 128
+            || enrollment_id.chars().any(char::is_control)
+        {
+            return Err("enrollment id is invalid".to_string());
+        }
+        if let Some((id, _)) = self
+            .pending_voice_enrollment_jobs(enrollment_id)?
+            .into_iter()
+            .next()
+        {
+            return Ok(id);
+        }
+        let kind = JobKind::VoiceIdentityEnroll;
+        let id = Uuid::new_v4().to_string();
+        let timestamp = now();
+        let refs = job_input_refs(None, Some(enrollment_id), TranscriptionMode::General);
+        let commit = || {
+            genesis_adapter::commit_rows(
+                &self.inner.storage,
+                vec![
+                    genesis_adapter::upsert(
+                        "jobs",
+                        serde_json::json!({
+                            "id": id, "project_id": project_id, "type": kind.as_str(),
+                            "status": "queued", "progress": 0,
+                            "input_refs_json": refs, "output_refs_json": [],
+                            "provider_id": null, "error_code": null, "error_message": null,
+                            "attempt_no": 1, "started_at": null, "finished_at": null,
+                            "created_at": timestamp, "updated_at": timestamp,
+                        }),
+                    ),
+                    genesis_adapter::upsert(
+                        "job_events",
+                        serde_json::json!({
+                            "id": Uuid::new_v4().to_string(), "job_id": id, "status": "queued",
+                            "message": format!("{} เข้าคิวแล้ว", kind.label()),
+                            "created_at": timestamp,
+                        }),
+                    ),
+                ],
+            )
+        };
+        self.commit_new_job(&id, false, commit)?;
+        Ok(id)
+    }
+
+    /// Cancels every pending `voice.identity.enroll` job of one enrollment
+    /// session (voice revoke and enrollment cancel). A job already inside a
+    /// handler is marked for cancellation like any other.
+    pub(crate) fn cancel_voice_enrollment(&self, enrollment_id: &str) -> Vec<CancelOutcome> {
+        self.pending_voice_enrollment_jobs(enrollment_id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, _)| self.cancel(&id))
+            .collect()
+    }
+
+    fn pending_voice_enrollment_jobs(
+        &self,
+        enrollment_id: &str,
+    ) -> Result<Vec<(String, String)>, String> {
+        let mut matches = Vec::new();
+        for status in PENDING_STATUSES {
+            for job in self.pending_rows(status)? {
+                if job.kind == JobKind::VoiceIdentityEnroll
+                    && job.enrollment_id.as_deref() == Some(enrollment_id)
+                {
+                    matches.push((job.id, job.status));
+                }
+            }
+        }
+        Ok(matches)
+    }
+
     /// Asks for a job to stop. See [`CancelOutcome`] for what that means in
     /// each case — a running handler is not interrupted.
     pub(crate) fn cancel(&self, job_id: &str) -> CancelOutcome {
         let mut state = self.inner.state.lock().expect("job engine state poisoned");
         if state.schedule.remove(job_id) {
+            state.confirmed_names.remove(job_id);
             drop(state);
             let _ = crate::set_job_status(
                 &self.inner.storage,
@@ -778,8 +1021,15 @@ impl JobEngine {
     }
 
     /// Stops new work and waits for the current handler to finish before its
-    /// Genesis storage can be checkpointed by application shutdown.
-    pub(crate) fn shutdown_and_wait(&self) {
+    /// Genesis storage can be checkpointed by application shutdown. `None`
+    /// waits for as long as the handler runs; `Some(limit)` gives up after
+    /// `limit`.
+    ///
+    /// Returns `true` when the worker has exited (or never started), and
+    /// `false` when it was still inside a handler at the deadline. A handler
+    /// has no cancellation point, so a `false` worker keeps running until the
+    /// process exits; the caller must treat its storage as still in use.
+    pub(crate) fn shutdown_and_wait_within(&self, limit: Option<Duration>) -> bool {
         self.shutdown();
         let worker = self
             .inner
@@ -787,11 +1037,81 @@ impl JobEngine {
             .lock()
             .expect("job worker handle mutex poisoned")
             .take();
-        if let Some(worker) = worker {
-            if worker.join().is_err() {
-                eprintln!("job engine worker panicked during shutdown");
+        let Some(worker) = worker else {
+            return true;
+        };
+        let outcome = match limit {
+            Some(limit) => join_within(worker, limit),
+            None => {
+                if worker.join().is_ok() {
+                    JoinOutcome::Joined
+                } else {
+                    JoinOutcome::Panicked
+                }
             }
+        };
+        match outcome {
+            JoinOutcome::Joined => true,
+            JoinOutcome::Panicked => {
+                eprintln!("job engine worker panicked during shutdown");
+                true
+            }
+            JoinOutcome::TimedOut => false,
         }
+    }
+
+    /// Stops the worker from taking new work and reports the job it is
+    /// running, if any. Both happen under one lock, so no job can start
+    /// between the check and the stop: a `None` here means the worker is idle
+    /// and will exit without running anything else. Queued work stays queued
+    /// in the ledger, exactly as with [`JobEngine::shutdown`].
+    ///
+    /// A worker thread that has already exited runs nothing, whatever its
+    /// last state says, so it never holds a close open.
+    pub(crate) fn stop_accepting_work(&self) -> Option<String> {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.shutdown = true;
+        let running = state.running.clone();
+        drop(state);
+        self.inner.wake.notify_all();
+        if self.worker_finished() {
+            return None;
+        }
+        running
+    }
+
+    /// The id of the job inside a handler right now.
+    #[cfg(test)]
+    pub(crate) fn running_job_id(&self) -> Option<String> {
+        self.inner
+            .state
+            .lock()
+            .expect("job engine state poisoned")
+            .running
+            .clone()
+    }
+
+    /// Thai label of a job's kind, for user-facing messages. Falls back to a
+    /// generic label when the row cannot be read.
+    pub(crate) fn job_label(&self, job_id: &str) -> &'static str {
+        match self.load(job_id) {
+            Ok(Some(job)) => job.kind.label(),
+            _ => "งานเบื้องหลัง",
+        }
+    }
+
+    /// Whether the worker thread has exited (or was never started).
+    pub(crate) fn worker_finished(&self) -> bool {
+        self.inner
+            .worker
+            .lock()
+            .expect("job worker handle mutex poisoned")
+            .as_ref()
+            .is_none_or(JoinHandle::is_finished)
     }
 
     fn find_pending(
@@ -800,7 +1120,8 @@ impl JobEngine {
         project_id: &str,
         recording_id: Option<&str>,
         transcription_mode: TranscriptionMode,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Vec<(String, String)>, String> {
+        let mut matches = Vec::new();
         for status in PENDING_STATUSES {
             for job in self.pending_rows(status)? {
                 if job.kind == kind
@@ -808,11 +1129,11 @@ impl JobEngine {
                     && job.recording_id.as_deref() == recording_id
                     && job.transcription_mode == transcription_mode
                 {
-                    return Ok(Some(job.id));
+                    matches.push((job.id, job.status));
                 }
             }
         }
-        Ok(None)
+        Ok(matches)
     }
 
     /// Rows in one non-terminal status whose type the engine can run.
@@ -875,10 +1196,11 @@ impl JobEngine {
         message: Option<&str>,
     ) -> Result<(), String> {
         let timestamp = now();
-        let mut refs: Vec<String> = job.recording_id.clone().into_iter().collect();
-        if let Some(mode_ref) = job.transcription_mode.input_ref() {
-            refs.push(mode_ref.to_string());
-        }
+        let refs = job_input_refs(
+            job.recording_id.as_deref(),
+            job.enrollment_id.as_deref(),
+            job.transcription_mode,
+        );
         genesis_adapter::commit_rows(
             &self.inner.storage,
             vec![
@@ -908,7 +1230,7 @@ impl JobEngine {
 
 fn job_row_from(row: &serde_json::Value) -> Option<JobRow> {
     let id = row.get("jobs.id")?.as_str()?.to_string();
-    let kind = JobKind::parse(row.get("jobs.type")?.as_str()?)?;
+    let kind = JobKind::parse_stored(row.get("jobs.type")?.as_str()?)?;
     let input_refs = row.get("jobs.input_refs_json").and_then(|value| {
         value.as_array().cloned().or_else(|| {
             value
@@ -922,6 +1244,12 @@ fn job_row_from(row: &serde_json::Value) -> Option<JobRow> {
         .and_then(serde_json::Value::as_str);
     let transcription_mode = TranscriptionMode::parse(mode_ref)?;
     if transcription_mode == TranscriptionMode::Detailed && kind != JobKind::TranscriptRetry {
+        return None;
+    }
+    let enrollment_id = enrollment_input_ref(row.get("jobs.input_refs_json"));
+    // An enrollment job needs its enrollment subject; no other kind may carry
+    // one, so an `enrollment:` ref can never be read as a recording.
+    if (kind == JobKind::VoiceIdentityEnroll) != enrollment_id.is_some() {
         return None;
     }
     Some(JobRow {
@@ -939,12 +1267,48 @@ fn job_row_from(row: &serde_json::Value) -> Option<JobRow> {
             .and_then(serde_json::Value::as_i64)
             .unwrap_or(1),
         recording_id: first_input_ref(row.get("jobs.input_refs_json")),
+        enrollment_id,
         created_at: row
             .get("jobs.created_at")
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default()
             .to_string(),
     })
+}
+
+/// How a bounded join ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JoinOutcome {
+    Joined,
+    Panicked,
+    /// The thread was still running at the deadline. Its handle is dropped,
+    /// which detaches it; it ends with the process.
+    TimedOut,
+}
+
+/// How often a bounded join checks the thread.
+const JOIN_POLL: Duration = Duration::from_millis(25);
+
+/// Joins `handle` if it finishes within `limit`.
+///
+/// `JoinHandle` has no timed join, so this polls `is_finished` and joins only
+/// once the join cannot block.
+pub(crate) fn join_within(handle: JoinHandle<()>, limit: Duration) -> JoinOutcome {
+    let deadline = Instant::now() + limit;
+    loop {
+        if handle.is_finished() {
+            return if handle.join().is_ok() {
+                JoinOutcome::Joined
+            } else {
+                JoinOutcome::Panicked
+            };
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return JoinOutcome::TimedOut;
+        }
+        std::thread::sleep(JOIN_POLL.min(deadline - now));
+    }
 }
 
 fn worker_loop(engine: JobEngine, app: tauri::AppHandle) {
@@ -972,15 +1336,42 @@ fn worker_loop(engine: JobEngine, app: tauri::AppHandle) {
             }
         };
 
-        run_one(&engine, &app, &job_id);
+        let finished = RunningJobGuard {
+            engine: &engine,
+            job_id,
+        };
+        run_one(&engine, &app, &finished.job_id);
+        drop(finished);
+    }
+}
 
-        let mut state = engine
+/// Clears the worker's "running" mark when a job ends, including when its
+/// handler panics. Without this a panic would leave a stale running id, and
+/// every later close request would wait for a job that no longer exists.
+struct RunningJobGuard<'a> {
+    engine: &'a JobEngine,
+    job_id: String,
+}
+
+impl Drop for RunningJobGuard<'_> {
+    fn drop(&mut self) {
+        // A panic may have poisoned the lock; the state itself is still the
+        // best record of what is queued, so recover it rather than abort.
+        let mut state = self
+            .engine
             .inner
             .state
             .lock()
-            .expect("job engine state poisoned");
-        state.running = None;
-        state.cancelling.remove(&job_id);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.running.as_deref() == Some(self.job_id.as_str()) {
+            state.running = None;
+        }
+        state.cancelling.remove(&self.job_id);
+        // A job that is not rescheduled has reached a terminal state (or was
+        // dropped); its naming request ends with it.
+        if !state.schedule.contains(&self.job_id) {
+            state.confirmed_names.remove(&self.job_id);
+        }
     }
 }
 
@@ -1114,6 +1505,76 @@ fn run_one(engine: &JobEngine, app: &tauri::AppHandle, job_id: &str) {
     }
 }
 
+/// Speaker labels to apply for one run, or empty for the original labels.
+///
+/// Names are used only when the user started this job with "use confirmed
+/// names" **and** the owner session is still unlocked now. Any resolver
+/// failure falls back to the original labels instead of failing the job.
+pub(crate) fn confirmed_name_overrides<S>(
+    flagged: bool,
+    session: Option<&S>,
+    resolve: impl FnOnce(
+        &S,
+    ) -> Result<
+        std::collections::HashMap<String, genesis_adapter::ResolvedName>,
+        String,
+    >,
+) -> std::collections::HashMap<String, String> {
+    let (true, Some(session)) = (flagged, session) else {
+        return std::collections::HashMap::new();
+    };
+    resolve(session)
+        .map(|names| {
+            names
+                .into_iter()
+                .filter(|(_, name)| name.source == genesis_adapter::RESOLVED_NAME_SOURCE)
+                .map(|(speaker_id, name)| (speaker_id, name.label))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn confirmed_names_for_job(
+    app: &tauri::AppHandle,
+    storage: &Arc<genesis_block_native::Storage>,
+    job: &JobRow,
+    recording_id: &str,
+) -> Option<std::collections::HashMap<String, String>> {
+    let state = app.try_state::<crate::AppState>()?;
+    let flagged = state.jobs.wants_confirmed_names(&job.id);
+    if !flagged {
+        return None;
+    }
+    // Clone out of the mutex so the lock is not held across the resolver.
+    let session = state
+        .meeting_owner_session
+        .lock()
+        .ok()
+        .and_then(|owner| owner.clone());
+    let names = confirmed_name_overrides(flagged, session.as_ref(), |session| {
+        genesis_adapter::resolve_confirmed_speaker_names(
+            storage,
+            session,
+            &job.project_id,
+            recording_id,
+        )
+    });
+    (!names.is_empty()).then_some(names)
+}
+
+/// Runs the kinds that have no recording. P3a has no embedding worker or
+/// selected model, so an enrollment job fails permanently and cleanly with
+/// `MODEL_NOT_SELECTED` instead of reaching the recording handlers.
+fn dispatch_without_recording(job: &JobRow) -> Option<Result<(), JobFailure>> {
+    match job.kind {
+        JobKind::VoiceIdentityEnroll => Some(Err(JobFailure::permanent(
+            MODEL_NOT_SELECTED,
+            "ยังไม่ได้เลือกโมเดลจำเสียง จึงยังลงทะเบียนเสียงไม่ได้",
+        ))),
+        _ => None,
+    }
+}
+
 /// Maps a job to the operation that performs it.
 ///
 /// Everything below is a call into code that already existed and already
@@ -1124,6 +1585,9 @@ fn dispatch(
     storage: &Arc<genesis_block_native::Storage>,
     job: &JobRow,
 ) -> Result<(), JobFailure> {
+    if let Some(outcome) = dispatch_without_recording(job) {
+        return outcome;
+    }
     let Some(recording_id) = job.recording_id.as_deref() else {
         return Err(JobFailure::permanent(
             "missing_recording",
@@ -1133,34 +1597,66 @@ fn dispatch(
 
     match job.kind {
         JobKind::SummaryGenerate => {
-            crate::meeting_intel::summarize_and_export(storage, &job.project_id, recording_id)
-                .map(|export_path| {
-                    // The live panel listens on `live-summary`, and that
-                    // contract predates the engine. Keeping it means ending a
-                    // meeting still lights up the same UI, whether the
-                    // summary ran on the first attempt or the third.
-                    let _ = app.emit(
-                        "live-summary",
-                        serde_json::json!({
-                            "recordingId": recording_id,
-                            "state": "ready",
-                            "detail": serde_json::Value::Null,
-                            "exportPath": export_path,
-                        }),
-                    );
+            let names = confirmed_names_for_job(app, storage, job, recording_id);
+            if names.is_some() {
+                // A named summary is a file the user asked for from the
+                // review surface; it is reported on the job, not pushed into
+                // the live summary panel, which shows the anonymous rows.
+                return crate::meeting_intel::summarize_and_export_named(
+                    storage,
+                    &job.project_id,
+                    recording_id,
+                    names.as_ref(),
+                )
+                .and_then(|export_path| {
+                    genesis_adapter::commit_rows(
+                        storage,
+                        vec![genesis_adapter::upsert(
+                            "job_events",
+                            serde_json::json!({
+                                "id": Uuid::new_v4().to_string(), "job_id": job.id,
+                                "status": "running",
+                                "message": format!("เขียนสรุปแบบใช้ชื่อบุคคล: {export_path}"),
+                                "created_at": now(),
+                            }),
+                        )],
+                    )
                 })
-                .map_err(|error| {
-                    let _ = app.emit(
-                        "live-summary",
-                        serde_json::json!({
-                            "recordingId": recording_id,
-                            "state": "failed",
-                            "detail": error.clone(),
-                            "exportPath": serde_json::Value::Null,
-                        }),
-                    );
-                    classify(&error)
-                })
+                .map_err(|error| classify(&error));
+            }
+            crate::meeting_intel::summarize_and_export_named(
+                storage,
+                &job.project_id,
+                recording_id,
+                None,
+            )
+            .map(|export_path| {
+                // The live panel listens on `live-summary`, and that
+                // contract predates the engine. Keeping it means ending a
+                // meeting still lights up the same UI, whether the
+                // summary ran on the first attempt or the third.
+                let _ = app.emit(
+                    "live-summary",
+                    serde_json::json!({
+                        "recordingId": recording_id,
+                        "state": "ready",
+                        "detail": serde_json::Value::Null,
+                        "exportPath": export_path,
+                    }),
+                );
+            })
+            .map_err(|error| {
+                let _ = app.emit(
+                    "live-summary",
+                    serde_json::json!({
+                        "recordingId": recording_id,
+                        "state": "failed",
+                        "detail": error.clone(),
+                        "exportPath": serde_json::Value::Null,
+                    }),
+                );
+                classify(&error)
+            })
         }
         JobKind::GraphBuild => {
             let label = crate::graph_build::meeting_label(storage, &job.project_id, recording_id);
@@ -1235,46 +1731,54 @@ fn dispatch(
                 )]).map_err(|reason| JobFailure::permanent("export_event_failed", reason))?;
                 return Ok(());
             }
-            crate::transcript_export::render_subtitles(storage, &job.project_id, recording_id)
-                .and_then(|export| {
-                    let runtime = app.state::<crate::AppState>().whisper_runtime_clone();
-                    let audio = crate::audio_export::render_source_audio_channels(
-                        storage,
-                        &runtime,
-                        &job.project_id,
-                        recording_id,
-                    )?;
-                    let audio_detail = audio
-                        .iter()
-                        .map(|audio| format!(" และ {} {}", audio.kind, audio.file_path))
-                        .collect::<String>();
-                    // `write_attempt` rewrites `output_refs_json` to `[]` on
-                    // every status change, so the paths are recorded where
-                    // they survive: `export_artifacts` (written by the
-                    // renderer) and this event, which is the job's own trail.
-                    genesis_adapter::commit_rows(
-                        storage,
-                        vec![genesis_adapter::upsert(
-                            "job_events",
-                            serde_json::json!({
-                                "id": Uuid::new_v4().to_string(), "job_id": job.id,
-                                "status": "running",
-                                "message": format!(
-                                    "เขียนซับไตเติล {} ท่อน: {} และ {}{}",
-                                    export.cue_count,
-                                    export.srt_path,
-                                    export.vtt_path,
-                                    audio_detail,
-                                ),
-                                "created_at": now(),
-                            }),
-                        )],
-                    )
-                })
-                // Source/codec/custody/publication failures are reported, not
-                // silently skipped or auto-retried. After repairing the stated
-                // cause, the user may explicitly retry this durable export.
-                .map_err(|error| JobFailure::permanent("export_failed", error))
+            let names = confirmed_names_for_job(app, storage, job, recording_id);
+            crate::transcript_export::render_subtitles_named(
+                storage,
+                &job.project_id,
+                recording_id,
+                names.as_ref(),
+            )
+            .and_then(|export| {
+                let runtime = app.state::<crate::AppState>().whisper_runtime_clone();
+                let audio = crate::audio_export::render_source_audio_channels(
+                    storage,
+                    &runtime,
+                    &job.project_id,
+                    recording_id,
+                )?;
+                let audio_detail = audio
+                    .iter()
+                    .map(|audio| format!(" และ {} {}", audio.kind, audio.file_path))
+                    .collect::<String>();
+                // `write_attempt` rewrites `output_refs_json` to `[]` on
+                // every status change, so the paths are recorded where
+                // they survive: `export_artifacts` (written by the
+                // renderer) and this event, which is the job's own trail.
+                genesis_adapter::commit_rows(
+                    storage,
+                    vec![genesis_adapter::upsert(
+                        "job_events",
+                        serde_json::json!({
+                            "id": Uuid::new_v4().to_string(), "job_id": job.id,
+                            "status": "running",
+                            "message": format!(
+                                "เขียนซับไตเติล {} ท่อน: {} และ {} · ข้อความถอดเสียง {} และ {}{}",
+                                export.cue_count,
+                                export.srt_path,
+                                export.vtt_path,
+                                export.txt_path,
+                                export.json_path,
+                                audio_detail,
+                            ),
+                            "created_at": now(),
+                        }),
+                    )],
+                )
+            })
+            // Source/codec/custody/publication failures are reported, not
+            // silently skipped or auto-retried. After repairing the stated
+            // cause, the user may explicitly retry this durable export.
+            .map_err(|error| JobFailure::permanent("export_failed", error))
         }
         JobKind::TranscriptRetry => {
             let runtime = app.state::<crate::AppState>().whisper_runtime_clone();
@@ -1368,6 +1872,12 @@ fn dispatch(
             }
             Ok(())
         }
+        // Handled by `dispatch_without_recording`; kept explicit so a new
+        // recording-free kind cannot fall through to a recording handler.
+        JobKind::VoiceIdentityEnroll => Err(JobFailure::permanent(
+            MODEL_NOT_SELECTED,
+            "voice.identity.enroll has no worker in this build",
+        )),
     }
 }
 
@@ -1412,6 +1922,180 @@ mod tests {
             );
             assert_eq!(failure.code, "routed_transcription_unavailable");
         }
+    }
+
+    fn resolved(label: &str) -> genesis_adapter::ResolvedName {
+        genesis_adapter::ResolvedName {
+            label: label.to_string(),
+            source: genesis_adapter::RESOLVED_NAME_SOURCE.to_string(),
+            link_revision: 2,
+        }
+    }
+
+    type ResolvedMap = std::collections::HashMap<String, genesis_adapter::ResolvedName>;
+
+    fn resolver_returning(
+        calls: &std::cell::Cell<u32>,
+    ) -> impl FnOnce(&&str) -> Result<ResolvedMap, String> + '_ {
+        move |_| {
+            calls.set(calls.get() + 1);
+            Ok(ResolvedMap::from([("s:0".to_string(), resolved("Alice"))]))
+        }
+    }
+
+    #[test]
+    fn flagged_job_with_an_unlocked_session_uses_the_person_name() {
+        let calls = std::cell::Cell::new(0);
+        let session = "unlocked";
+        let names = confirmed_name_overrides(true, Some(&session), resolver_returning(&calls));
+        assert_eq!(names.get("s:0").map(String::as_str), Some("Alice"));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn flagged_job_with_a_locked_session_keeps_the_original_names() {
+        let calls = std::cell::Cell::new(0);
+        let names = confirmed_name_overrides::<&str>(true, None, resolver_returning(&calls));
+        assert!(names.is_empty());
+        assert_eq!(calls.get(), 0, "the resolver must not run while locked");
+    }
+
+    #[test]
+    fn unflagged_job_keeps_the_original_names_even_when_unlocked() {
+        let calls = std::cell::Cell::new(0);
+        let session = "unlocked";
+        let names = confirmed_name_overrides(false, Some(&session), resolver_returning(&calls));
+        assert!(names.is_empty());
+        assert_eq!(calls.get(), 0);
+    }
+
+    #[test]
+    fn a_failing_resolver_falls_back_to_the_original_names() {
+        let session = "unlocked";
+        let names = confirmed_name_overrides(true, Some(&session), |_: &&str| {
+            Err("LOCAL_OWNER_LOCKED".to_string())
+        });
+        assert!(names.is_empty());
+    }
+
+    #[test]
+    fn the_confirmed_names_flag_is_per_job_and_not_persisted() {
+        let path = std::env::temp_dir().join(format!("fung-job-names-{}", Uuid::new_v4()));
+        let storage = Arc::new(
+            genesis_block_native::Storage::open(genesis_block_native::OpenOptions {
+                path: path.display().to_string(),
+                page_cache_mb: Some(16),
+                read_only: Some(false),
+                vector_dim: Some(4),
+                retention: None,
+            })
+            .unwrap(),
+        );
+        genesis_adapter::install(&storage).unwrap();
+        genesis_adapter::commit_rows(
+            &storage,
+            genesis_adapter::ensure_project_mutations("p1", "/tmp/p1", "2026-12-01T00:00:00Z"),
+        )
+        .unwrap();
+        let engine = JobEngine::new(Arc::clone(&storage));
+        let enqueue = |named: bool| {
+            engine
+                .enqueue_with_options(
+                    JobKind::SummaryGenerate,
+                    "p1",
+                    Some("r1"),
+                    TranscriptionMode::General,
+                    named,
+                )
+                .unwrap()
+        };
+
+        // Named and anonymous requests never share a job.
+        let anonymous = enqueue(false);
+        let named = enqueue(true);
+        assert_ne!(anonymous, named);
+        assert!(!engine.wants_confirmed_names(&anonymous));
+        assert!(engine.wants_confirmed_names(&named));
+        // Each still deduplicates onto its own kind.
+        assert_eq!(enqueue(false), anonymous);
+        assert_eq!(enqueue(true), named);
+
+        // A named request does not attach to a job that is already running;
+        // an anonymous one still does.
+        crate::set_job_status(&storage, &named, "running", Some(0), None).unwrap();
+        crate::set_job_status(&storage, &anonymous, "running", Some(0), None).unwrap();
+        let queued_behind = enqueue(true);
+        assert_ne!(queued_behind, named);
+        assert!(engine.wants_confirmed_names(&queued_behind));
+        assert_eq!(enqueue(false), anonymous);
+
+        // Only the two kinds that render speaker names accept the flag.
+        assert!(engine
+            .enqueue_with_options(
+                JobKind::GraphBuild,
+                "p1",
+                Some("r1"),
+                TranscriptionMode::General,
+                true,
+            )
+            .is_err());
+
+        // Cancelling a queued job drops its flag with it.
+        assert_eq!(engine.cancel(&queued_behind), CancelOutcome::Cancelled);
+        assert!(!engine.wants_confirmed_names(&queued_behind));
+
+        // The naming flag is reserved before the row is visible: an anonymous
+        // enqueue that runs while a named job's row is being committed (the
+        // auto summary at meeting end, say) does not adopt that job.
+        let racing = Uuid::new_v4().to_string();
+        let mut raced = None;
+        engine
+            .commit_new_job(&racing, true, || {
+                genesis_adapter::commit_rows(
+                    &storage,
+                    vec![genesis_adapter::upsert(
+                        "jobs",
+                        serde_json::json!({
+                            "id": racing, "project_id": "p1", "type": "summary.generate",
+                            "status": "queued", "progress": 0,
+                            "input_refs_json": ["r2"], "output_refs_json": [],
+                            "provider_id": null, "error_code": null, "error_message": null,
+                            "attempt_no": 1, "started_at": null, "finished_at": null,
+                            "created_at": "2026-12-01T00:00:00Z",
+                            "updated_at": "2026-12-01T00:00:00Z",
+                        }),
+                    )],
+                )?;
+                raced = Some(engine.enqueue_with_options(
+                    JobKind::SummaryGenerate,
+                    "p1",
+                    Some("r2"),
+                    TranscriptionMode::General,
+                    false,
+                )?);
+                Ok(())
+            })
+            .unwrap();
+        let raced = raced.unwrap();
+        assert_ne!(raced, racing);
+        assert!(engine.wants_confirmed_names(&racing));
+        assert!(!engine.wants_confirmed_names(&raced));
+
+        // A failed commit releases the reservation and schedules nothing.
+        let depth = engine.queue_depth();
+        assert!(engine
+            .commit_new_job("job-never-written", true, || Err("boom".to_string()))
+            .is_err());
+        assert!(!engine.wants_confirmed_names("job-never-written"));
+        assert_eq!(engine.queue_depth(), depth);
+
+        // A restart builds a fresh engine over the same storage: the flag is gone.
+        let restarted = JobEngine::new(Arc::clone(&storage));
+        assert!(!restarted.wants_confirmed_names(&named));
+        drop(engine);
+        drop(restarted);
+        drop(storage);
+        let _ = std::fs::remove_dir_all(path);
     }
 
     #[test]
@@ -1697,5 +2381,342 @@ mod tests {
         assert_eq!(job.attempt_no, 2);
         assert_eq!(job.recording_id.as_deref(), Some("rec-1"));
         assert_eq!(job.created_at, "2026-01-01T00:00:00Z");
+    }
+
+    fn stored_row(kind: &str, refs: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "jobs.id": "job-1",
+            "jobs.project_id": "p1",
+            "jobs.type": kind,
+            "jobs.status": "queued",
+            "jobs.attempt_no": 1,
+            "jobs.input_refs_json": refs,
+            "jobs.created_at": "2026-01-01T00:00:00Z",
+        })
+    }
+
+    /// Rows of the five pre-P3 kinds, written the way existing ledgers hold
+    /// them (array or JSON-string refs, with and without the mode slot),
+    /// parse exactly as before: same kind, recording, mode, and no
+    /// enrollment subject.
+    #[test]
+    fn legacy_job_rows_parse_unchanged() {
+        let cases = [
+            (
+                "summary.generate",
+                serde_json::json!(["rec-1"]),
+                JobKind::SummaryGenerate,
+                TranscriptionMode::General,
+            ),
+            (
+                "transcript.retry",
+                serde_json::json!(["rec-1"]),
+                JobKind::TranscriptRetry,
+                TranscriptionMode::General,
+            ),
+            (
+                "transcript.retry",
+                serde_json::json!(["rec-1", "transcription-mode:detailed"]),
+                JobKind::TranscriptRetry,
+                TranscriptionMode::Detailed,
+            ),
+            (
+                "graph.build",
+                serde_json::json!("[\"rec-1\"]"),
+                JobKind::GraphBuild,
+                TranscriptionMode::General,
+            ),
+            (
+                "speakers.diarize",
+                serde_json::json!(["rec-1"]),
+                JobKind::SpeakerDiarize,
+                TranscriptionMode::General,
+            ),
+            (
+                "export.render",
+                serde_json::json!(["rec-1"]),
+                JobKind::ExportRender,
+                TranscriptionMode::General,
+            ),
+        ];
+        for (kind, refs, expected_kind, expected_mode) in cases {
+            let row = job_row_from(&stored_row(kind, refs.clone())).unwrap();
+            assert_eq!(row.kind, expected_kind);
+            assert_eq!(row.kind.as_str(), kind);
+            assert_eq!(row.transcription_mode, expected_mode);
+            assert_eq!(row.recording_id.as_deref(), Some("rec-1"));
+            assert_eq!(row.enrollment_id, None);
+            assert_eq!(first_input_ref(Some(&refs)).as_deref(), Some("rec-1"));
+            assert!(row.kind.requires_recording());
+        }
+        // Slot 1 is still reserved for the transcription mode.
+        assert!(job_row_from(&stored_row(
+            "summary.generate",
+            serde_json::json!(["rec-1", "transcription-mode:detailed"])
+        ))
+        .is_none());
+        // The user-facing set is unchanged; the internal kind is not offered.
+        assert_eq!(
+            JobKind::ALL.map(JobKind::as_str),
+            [
+                "summary.generate",
+                "transcript.retry",
+                "graph.build",
+                "speakers.diarize",
+                "export.render"
+            ]
+        );
+        assert_eq!(JobKind::parse("voice.identity.enroll"), None);
+        assert!(parse_job_request("voice.identity.enroll").is_err());
+        // A legacy kind can never carry an enrollment subject.
+        assert!(job_row_from(&stored_row(
+            "summary.generate",
+            serde_json::json!(["enrollment:abc"])
+        ))
+        .is_none());
+    }
+
+    #[test]
+    fn enroll_job_without_recording() {
+        let path = std::env::temp_dir().join(format!("fung-job-voice-{}", Uuid::new_v4()));
+        let storage = Arc::new(
+            genesis_block_native::Storage::open(genesis_block_native::OpenOptions {
+                path: path.display().to_string(),
+                page_cache_mb: Some(16),
+                read_only: Some(false),
+                vector_dim: Some(4),
+                retention: None,
+            })
+            .unwrap(),
+        );
+        genesis_adapter::install(&storage).unwrap();
+        genesis_adapter::commit_rows(
+            &storage,
+            genesis_adapter::ensure_project_mutations("p1", "/tmp/p1", "2026-12-03T00:00:00Z"),
+        )
+        .unwrap();
+        let engine = JobEngine::new(Arc::clone(&storage));
+        assert!(!JobKind::VoiceIdentityEnroll.requires_recording());
+        // The generic paths refuse the internal kind.
+        assert!(engine
+            .enqueue(JobKind::VoiceIdentityEnroll, "p1", None)
+            .is_err());
+        let id = engine.enqueue_voice_enrollment("p1", "session-1").unwrap();
+        assert_eq!(
+            engine.enqueue_voice_enrollment("p1", "session-1").unwrap(),
+            id
+        );
+        let job = engine.load(&id).unwrap().unwrap();
+        assert_eq!(job.kind, JobKind::VoiceIdentityEnroll);
+        assert_eq!(job.recording_id, None);
+        assert_eq!(job.enrollment_id.as_deref(), Some("session-1"));
+        let stored = genesis_adapter::query(
+            &storage,
+            "jobs",
+            &["type", "input_refs_json"],
+            vec![genesis_adapter::eq("jobs", "id", serde_json::json!(&id))],
+            1,
+        )
+        .unwrap();
+        assert_eq!(stored[0]["jobs.type"], "voice.identity.enroll");
+        assert_eq!(
+            stored[0]["jobs.input_refs_json"],
+            serde_json::json!(["enrollment:session-1"])
+        );
+        // first_input_ref never hands the enrollment subject out as a recording.
+        assert_eq!(
+            first_input_ref(Some(&stored[0]["jobs.input_refs_json"])),
+            None
+        );
+        // A retry rewrite keeps the enrollment subject in slot 0.
+        engine.write_attempt(&job, "queued", 2, None).unwrap();
+        let retried = engine.load(&id).unwrap().unwrap();
+        assert_eq!(retried.enrollment_id.as_deref(), Some("session-1"));
+        assert_eq!(retried.attempt_no, 2);
+        // Without a worker the job fails cleanly, before any recording handler.
+        let failure = dispatch_without_recording(&job).unwrap().unwrap_err();
+        assert_eq!(failure.code, MODEL_NOT_SELECTED);
+        assert!(!failure.retryable);
+        assert_eq!(
+            next_step(Err(failure.clone()), 1, false),
+            NextStep::Fail(failure)
+        );
+        // Startup recovery leaves it to the engine.
+        assert!(JobKind::parse_stored("voice.identity.enroll").is_some());
+        // Revoke and cancel reach it through the enrollment id.
+        assert_eq!(
+            engine.cancel_voice_enrollment("session-1"),
+            vec![CancelOutcome::Cancelled]
+        );
+        drop(engine);
+        drop(storage);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn a_bounded_join_returns_promptly_for_a_finished_thread() {
+        let handle = std::thread::spawn(|| {});
+        let started = Instant::now();
+        assert_eq!(
+            join_within(handle, Duration::from_secs(5)),
+            JoinOutcome::Joined
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_bounded_join_gives_up_on_a_busy_thread_at_the_deadline() {
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let handle = std::thread::spawn(move || {
+            let _ = wait.recv();
+        });
+        let started = Instant::now();
+        assert_eq!(
+            join_within(handle, Duration::from_millis(80)),
+            JoinOutcome::TimedOut
+        );
+        let waited = started.elapsed();
+        assert!(
+            waited >= Duration::from_millis(80),
+            "returned early: {waited:?}"
+        );
+        assert!(
+            waited < Duration::from_secs(5),
+            "overran the bound: {waited:?}"
+        );
+        let _ = release.send(());
+    }
+
+    #[test]
+    fn a_bounded_join_reports_a_panicked_thread() {
+        let handle = std::thread::spawn(|| panic!("handler panicked"));
+        assert_eq!(
+            join_within(handle, Duration::from_secs(5)),
+            JoinOutcome::Panicked
+        );
+    }
+
+    fn engine_without_worker() -> (std::path::PathBuf, JobEngine) {
+        let path = std::env::temp_dir().join(format!("fung-job-exit-{}", Uuid::new_v4()));
+        let storage = Arc::new(
+            genesis_block_native::Storage::open(genesis_block_native::OpenOptions {
+                path: path.display().to_string(),
+                page_cache_mb: Some(16),
+                read_only: Some(false),
+                vector_dim: Some(4),
+                retention: None,
+            })
+            .unwrap(),
+        );
+        genesis_adapter::install(&storage).unwrap();
+        (path, JobEngine::new(storage))
+    }
+
+    #[test]
+    fn stopping_work_reports_the_running_job_and_blocks_new_work() {
+        let (path, engine) = engine_without_worker();
+        assert_eq!(
+            engine.stop_accepting_work(),
+            None,
+            "an idle engine has nothing to wait for"
+        );
+        assert!(engine.inner.state.lock().unwrap().shutdown);
+
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        *engine.inner.worker.lock().unwrap() = Some(std::thread::spawn(move || {
+            let _ = wait.recv();
+        }));
+        engine.inner.state.lock().unwrap().running = Some("job-1".into());
+        assert_eq!(engine.running_job_id().as_deref(), Some("job-1"));
+        assert_eq!(engine.stop_accepting_work().as_deref(), Some("job-1"));
+        assert_eq!(
+            engine.job_label("job-1"),
+            "งานเบื้องหลัง",
+            "an unreadable row keeps a label"
+        );
+        let _ = release.send(());
+        drop(engine);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    /// The close waiter closes again once the worker exits. That second
+    /// close must not be held, even if the handler panicked mid-job.
+    #[test]
+    fn a_close_after_the_worker_finished_is_not_held_even_after_a_panic() {
+        let (path, engine) = engine_without_worker();
+        let worker_engine = engine.clone();
+        *engine.inner.worker.lock().unwrap() = Some(std::thread::spawn(move || {
+            worker_engine.inner.state.lock().unwrap().running = Some("job-1".into());
+            let _guard = RunningJobGuard {
+                engine: &worker_engine,
+                job_id: "job-1".into(),
+            };
+            panic!("handler panicked");
+        }));
+        while !engine.worker_finished() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            engine.running_job_id(),
+            None,
+            "the guard clears the mark on panic"
+        );
+        assert_eq!(engine.stop_accepting_work(), None);
+
+        // Even a stale mark (no guard ran) cannot hold a close once the
+        // worker thread is gone.
+        engine.inner.state.lock().unwrap().running = Some("stale".into());
+        assert_eq!(
+            crate::main_close_decision(false, engine.stop_accepting_work().is_some()),
+            crate::MainCloseDecision::Close
+        );
+        drop(engine);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn the_running_guard_clears_the_mark_when_a_job_returns() {
+        let (path, engine) = engine_without_worker();
+        {
+            let mut state = engine.inner.state.lock().unwrap();
+            state.running = Some("job-1".into());
+            state.cancelling.insert("job-1".into());
+        }
+        drop(RunningJobGuard {
+            engine: &engine,
+            job_id: "job-1".into(),
+        });
+        {
+            let state = engine.inner.state.lock().unwrap();
+            assert_eq!(state.running, None);
+            assert!(!state.cancelling.contains("job-1"));
+        }
+        drop(engine);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn a_bounded_shutdown_returns_false_while_the_worker_is_busy() {
+        let (path, engine) = engine_without_worker();
+        assert!(
+            engine.worker_finished(),
+            "no worker means nothing to wait for"
+        );
+        assert!(engine.shutdown_and_wait_within(Some(Duration::from_millis(10))));
+
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        *engine.inner.worker.lock().unwrap() = Some(std::thread::spawn(move || {
+            let _ = wait.recv();
+        }));
+        assert!(!engine.worker_finished());
+        let started = Instant::now();
+        assert!(!engine.shutdown_and_wait_within(Some(Duration::from_millis(80))));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let _ = release.send(());
+
+        *engine.inner.worker.lock().unwrap() = Some(std::thread::spawn(|| {}));
+        assert!(engine.shutdown_and_wait_within(Some(Duration::from_secs(5))));
+        drop(engine);
+        let _ = std::fs::remove_dir_all(path);
     }
 }

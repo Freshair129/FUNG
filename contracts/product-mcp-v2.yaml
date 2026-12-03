@@ -1,6 +1,7 @@
 schema_version: "2.0"
-document_version: "0.1.4b"
+document_version: "0.1.5b"
 status: "accepted"
+status_note: "Independent review accepted v0.1.4b. The v0.1.5b fung.job.list pagination clarification passed an agent re-review on 2026-12-03; it is not owner acceptance."
 scope: "FUNG Desktop product MCP server; inbound local client calls"
 source_of_truth: "GenesisBlockDB through existing FUNG application services"
 protocol:
@@ -289,6 +290,13 @@ tool_families:
         required_scopes: ["workspace.read"]
         project_scope_required: true
         visibility: "only jobs bound to projects in the calling grant; projectless jobs are omitted"
+        pagination:
+          order: "ascending job_id (opaque UUIDv4 primary key); not creation or update time"
+          end_of_list: "next_cursor == null is the only end-of-list signal"
+          short_pages: "a page may hold fewer than page_size items, including zero, while next_cursor is non-null; clients must continue with next_cursor and must not treat a short or empty page as the end"
+          per_call_scan_bound: "each call examines a bounded number of stored jobs, including jobs the grant cannot see, so filtering by grant or project_id can produce short or empty pages"
+          cursor: "opaque; valid only for the same grant and the same project_id (or its absence); does not survive an app restart; an invalid, altered, foreign, or expired cursor returns validation.failed and the client restarts from cursor null"
+          concurrent_changes: "keyed on the last job_id examined, so inserts and deletes do not shift or repeat earlier results; a job created during a walk is returned only if its job_id sorts after the cursor"
         inputSchema:
           type: object
           properties:
@@ -443,3 +451,10 @@ references:
   normative_transport: "https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http"
   normative_authorization: "https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization"
   normative_tools: "https://modelcontextprotocol.io/specification/2026-07-28/server/tools"
+changelog:
+  - version: "0.1.5b"
+    date: "2026-12-03"
+    change: "Clarified fung.job.list pagination: job_id order, next_cursor == null as the only end signal, short or empty pages with a non-null cursor, cursor binding and restart lifetime. No schema change. Passed an agent re-review on 2026-12-03; not owner acceptance."
+  - version: "0.1.4b"
+    date: "2026-10-20"
+    change: "MCP-01 contract accepted by independent review."

@@ -32,6 +32,13 @@ const DRY_RUN_PATH: &str = "/api/import/meeting-actions/dry-run";
 const COMMIT_PATH: &str = "/api/import/meeting-actions/commit";
 pub(crate) const KEYRING_SERVICE: &str = "FUNG";
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// Zuri gives a commit transaction up to 120 s; waiting less would cut off
+/// a commit that is still being saved.
+pub(crate) const COMMIT_TIMEOUT: Duration = Duration::from_secs(130);
+/// Zuri API access keys start with this prefix.
+const ZURI_KEY_PREFIX: &str = "apik_";
+/// A commit whose outcome is not known: it may have been saved in Zuri.
+pub(crate) const STATUS_UNKNOWN: &str = "unknown";
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const MAX_RESPONSE_BYTES: usize = 1_000_000;
 const MAX_ACTIONS: usize = 200;
@@ -227,6 +234,16 @@ pub(crate) fn validate_token(token: &str) -> Result<String, String> {
     Ok(token.to_owned())
 }
 
+/// A Zuri API access key (`apik_` + random). Anything else, such as a
+/// session cookie, is refused when saved rather than at send time.
+fn validate_zuri_key(token: &str) -> Result<String, String> {
+    let token = validate_token(token)?;
+    if !token.starts_with(ZURI_KEY_PREFIX) || token.len() < ZURI_KEY_PREFIX.len() + 16 {
+        return Err("zuri_key_invalid".into());
+    }
+    Ok(token)
+}
+
 pub(crate) fn text(row: &Value, key: &str) -> Option<String> {
     row.get(key).and_then(Value::as_str).map(str::to_owned)
 }
@@ -324,7 +341,7 @@ pub(crate) fn save_destination(
     if label.chars().count() > 80 {
         return Err("label_invalid".into());
     }
-    let token = input.token.as_deref().map(validate_token).transpose()?;
+    let token = input.token.as_deref().map(validate_zuri_key).transpose()?;
 
     let id = destination_id(project_id);
     let account = credential_account(&id);
@@ -784,12 +801,17 @@ impl ZuriTransport for HttpsTransport {
         if !url.starts_with("https://") {
             return Err("base_url_not_https".into());
         }
+        let timeout = if url.ends_with(COMMIT_PATH) {
+            COMMIT_TIMEOUT
+        } else {
+            REQUEST_TIMEOUT
+        };
         let client = reqwest::blocking::Client::builder()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(REQUEST_TIMEOUT)
+            .timeout(timeout)
             .build()
             .map_err(|_| "zuri_client".to_string())?;
         let response = client
@@ -798,10 +820,13 @@ impl ZuriTransport for HttpsTransport {
             .json(body)
             .send()
             .map_err(|error| {
-                if error.is_timeout() {
+                if error.is_connect() {
+                    // Never reached Zuri: nothing can have been saved.
+                    "zuri_unreachable".to_string()
+                } else if error.is_timeout() {
                     "zuri_timeout".to_string()
                 } else {
-                    "zuri_unreachable".to_string()
+                    "zuri_no_reply".to_string()
                 }
             })?;
         let status = response.status().as_u16();
@@ -811,9 +836,7 @@ impl ZuriTransport for HttpsTransport {
         {
             return Err("zuri_response_too_large".into());
         }
-        let bytes = response
-            .bytes()
-            .map_err(|_| "zuri_unreachable".to_string())?;
+        let bytes = response.bytes().map_err(|_| "zuri_no_reply".to_string())?;
         if bytes.len() > MAX_RESPONSE_BYTES {
             return Err("zuri_response_too_large".into());
         }
@@ -1089,8 +1112,48 @@ pub(crate) fn dry_run(
     Ok(outcome)
 }
 
+/// Transport errors that mean the commit never reached Zuri.
+fn commit_not_sent(code: &str) -> bool {
+    matches!(
+        code,
+        "zuri_unreachable" | "zuri_client" | "base_url_not_https"
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_commit_end(
+    storage: &Storage,
+    project_id: &str,
+    recording_id: &str,
+    preview: &DispatchPreview,
+    status: &str,
+    http_status: Option<u16>,
+    code: &str,
+    at: &str,
+) -> Result<(), String> {
+    let mut mutations = dispatch_mutations(
+        storage,
+        project_id,
+        recording_id,
+        preview,
+        status,
+        None,
+        Some(code),
+        at,
+    )?;
+    mutations.push(audit(
+        project_id,
+        &format!("task_dispatch.{status}"),
+        json!({"recordingId": recording_id, "previewHash": preview.preview_hash, "status": http_status, "code": code}),
+        at,
+    ));
+    ga::commit_rows(storage, mutations)
+}
+
 /// Sends the same intake to `commit`. Refused unless this exact preview
-/// passed `dry-run` first.
+/// passed `dry-run` first. A commit whose outcome is unknown (timeout, no
+/// reply, a 5xx) is recorded as `unknown`: the tasks are previewed again,
+/// and the next commit reuses the same idempotency key.
 pub(crate) fn commit(
     storage: &Storage,
     credentials: &dyn CredentialStore,
@@ -1118,30 +1181,47 @@ pub(crate) fn commit(
     if !checked {
         return Err("dry_run_required".into());
     }
-    let reply = transport.post(
+    let reply = match transport.post(
         &endpoint(&preview.destination.base_url, COMMIT_PATH),
         &token,
         &json!({"intake": preview.intake}),
-    )?;
+    ) {
+        Ok(reply) => reply,
+        // Refused before anything left: the rows stay checked.
+        Err(code) if commit_not_sent(&code) => return Err(code),
+        // The commit went out and no reply was read: Zuri may have saved it.
+        Err(code) => {
+            record_commit_end(
+                storage,
+                project_id,
+                recording_id,
+                &preview,
+                STATUS_UNKNOWN,
+                None,
+                &code,
+                at,
+            )?;
+            return Err(code);
+        }
+    };
     if !(200..300).contains(&reply.status) {
         let code = error_code_for(&reply);
-        let mut mutations = dispatch_mutations(
+        // A server error after the commit arrived may still have saved it.
+        let status = if reply.status >= 500 {
+            STATUS_UNKNOWN
+        } else {
+            STATUS_FAILED
+        };
+        record_commit_end(
             storage,
             project_id,
             recording_id,
             &preview,
-            STATUS_FAILED,
-            None,
-            Some(&code),
+            status,
+            Some(reply.status),
+            &code,
             at,
         )?;
-        mutations.push(audit(
-            project_id,
-            "task_dispatch.failed",
-            json!({"recordingId": recording_id, "previewHash": preview.preview_hash, "status": reply.status, "code": code}),
-            at,
-        ));
-        ga::commit_rows(storage, mutations)?;
         return Err(code);
     }
     let committed = reply
@@ -1171,7 +1251,11 @@ pub(crate) fn commit(
     let (status, error_code) = if committed {
         (STATUS_SENT, None)
     } else if errors.iter().any(|error| error.contains("Idempotency key")) {
-        (STATUS_FAILED, Some("zuri_idempotency_conflict"))
+        // Zuri keeps a receipt only for a commit it saved, so this key was
+        // committed before. Zuri also stamps each plan with the time, so a
+        // plain resend of the same tasks lands here: check Zuri, do not
+        // count it as failed.
+        (STATUS_UNKNOWN, Some("zuri_idempotency_conflict"))
     } else {
         (STATUS_FAILED, Some("zuri_rejected"))
     };
@@ -1187,7 +1271,7 @@ pub(crate) fn commit(
     )?;
     mutations.push(audit(
         project_id,
-        if committed { "task_dispatch.sent" } else { "task_dispatch.failed" },
+        &format!("task_dispatch.{status}"),
         json!({"recordingId": recording_id, "previewHash": preview.preview_hash, "replay": replay, "taskCount": outcome.task_count, "code": error_code}),
         at,
     ));
@@ -1358,7 +1442,7 @@ mod tests {
             &storage,
             &credentials,
             "p1",
-            input(Some("apik_secret")),
+            input(Some("apik_secret0123456789")),
             "t1",
         )
         .unwrap();
@@ -1367,12 +1451,12 @@ mod tests {
         assert!(saved.source_user_id.starts_with("fung-"));
         let rows =
             ga::query_all(&storage, "task_destinations", DESTINATION_COLUMNS, vec![]).unwrap();
-        assert!(!rows[0].to_string().contains("apik_secret"));
+        assert!(!rows[0].to_string().contains("apik_secret0123456789"));
         let audits =
             ga::query_all(&storage, "audit_events", &["id", "payload_json"], vec![]).unwrap();
         assert!(audits
             .iter()
-            .all(|row| !row.to_string().contains("apik_secret")));
+            .all(|row| !row.to_string().contains("apik_secret0123456789")));
 
         // Saving again without a token keeps the key and the source user id.
         let again = save_destination(&storage, &credentials, "p1", input(None), "t2").unwrap();
@@ -1401,7 +1485,14 @@ mod tests {
         let (path, storage) = open_storage();
         let task = seed(&storage);
         let credentials = MemoryCredentials::default();
-        save_destination(&storage, &credentials, "p1", input(Some("apik_x")), "t").unwrap();
+        save_destination(
+            &storage,
+            &credentials,
+            "p1",
+            input(Some("apik_0123456789abcdefXY")),
+            "t",
+        )
+        .unwrap();
         let preview = build_preview(&storage, &credentials, "p1", "r1").unwrap();
         let intake = &preview.intake;
 
@@ -1487,7 +1578,14 @@ mod tests {
         let (path, storage) = open_storage();
         seed(&storage);
         let credentials = MemoryCredentials::default();
-        save_destination(&storage, &credentials, "p1", input(Some("apik_x")), "t").unwrap();
+        save_destination(
+            &storage,
+            &credentials,
+            "p1",
+            input(Some("apik_0123456789abcdefXY")),
+            "t",
+        )
+        .unwrap();
         let preview = build_preview(&storage, &credentials, "p1", "r1").unwrap();
         let zuri = FakeZuri::new(vec![
             ok(
@@ -1546,7 +1644,7 @@ mod tests {
             requests[1].0,
             "https://zuri.example.com/api/import/meeting-actions/commit"
         );
-        assert_eq!(requests[0].1, "apik_x");
+        assert_eq!(requests[0].1, "apik_0123456789abcdefXY");
         assert_eq!(
             requests[0].2, requests[1].2,
             "commit must send the bytes that passed dry-run"
@@ -1570,7 +1668,14 @@ mod tests {
         let (path, storage) = open_storage();
         let task = seed(&storage);
         let credentials = MemoryCredentials::default();
-        save_destination(&storage, &credentials, "p1", input(Some("apik_x")), "t").unwrap();
+        save_destination(
+            &storage,
+            &credentials,
+            "p1",
+            input(Some("apik_0123456789abcdefXY")),
+            "t",
+        )
+        .unwrap();
         let preview = build_preview(&storage, &credentials, "p1", "r1").unwrap();
 
         // Editing the task changes the bytes, so the old preview is refused.
@@ -1608,6 +1713,7 @@ mod tests {
         let zuri = FakeZuri::new(vec![
             ok(json!({"valid": true})),
             Err("zuri_timeout".into()),
+            ok(json!({"valid": true})),
             ok(json!({"committed": true, "replay": true, "executionRunId": "run-1"})),
         ]);
         dry_run(
@@ -1633,6 +1739,45 @@ mod tests {
             .unwrap_err(),
             "zuri_timeout"
         );
+        // The commit may have been saved: recorded as unknown, not failed,
+        // and it must be checked with Zuri again before the next commit.
+        let status = dispatch_status(&storage, "p1", "r1").unwrap();
+        assert!(
+            status
+                .iter()
+                .all(|s| s.status == STATUS_UNKNOWN
+                    && s.error_code.as_deref() == Some("zuri_timeout"))
+        );
+        assert_eq!(
+            build_preview(&storage, &credentials, "p1", "r1")
+                .unwrap()
+                .preview_hash,
+            fresh.preview_hash,
+            "unknown tasks are previewed again with the same key"
+        );
+        assert_eq!(
+            commit(
+                &storage,
+                &credentials,
+                &zuri,
+                "p1",
+                "r1",
+                &fresh.preview_hash,
+                "t3"
+            )
+            .unwrap_err(),
+            "dry_run_required"
+        );
+        dry_run(
+            &storage,
+            &credentials,
+            &zuri,
+            "p1",
+            "r1",
+            &fresh.preview_hash,
+            "t3",
+        )
+        .unwrap();
         let replayed = commit(
             &storage,
             &credentials,
@@ -1704,7 +1849,14 @@ mod tests {
         let (path, storage) = open_storage();
         seed(&storage);
         let credentials = MemoryCredentials::default();
-        save_destination(&storage, &credentials, "p1", input(Some("apik_x")), "t").unwrap();
+        save_destination(
+            &storage,
+            &credentials,
+            "p1",
+            input(Some("apik_0123456789abcdefXY")),
+            "t",
+        )
+        .unwrap();
         let preview = build_preview(&storage, &credentials, "p1", "r1").unwrap();
         let zuri = FakeZuri::new(vec![
             ok(json!({"valid": true})),
@@ -1741,6 +1893,128 @@ mod tests {
         assert_eq!(
             status[0].error_code.as_deref(),
             Some("zuri_identity_not_linked")
+        );
+        drop(storage);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn a_commit_that_may_have_been_saved_is_unknown_not_failed() {
+        let (path, storage) = open_storage();
+        seed(&storage);
+        let credentials = MemoryCredentials::default();
+        save_destination(
+            &storage,
+            &credentials,
+            "p1",
+            input(Some("apik_0123456789abcdefXY")),
+            "t",
+        )
+        .unwrap();
+        let preview = build_preview(&storage, &credentials, "p1", "r1").unwrap();
+        let conflict = json!({"committed": false, "errors": ["Idempotency key \"fung-1\" was already used with a different payload"]});
+        let cases: Vec<(Result<HttpReply, String>, &str)> = vec![
+            (
+                Ok(HttpReply {
+                    status: 503,
+                    body: json!({"error": "SESSION_UNAVAILABLE"}),
+                }),
+                "zuri_server",
+            ),
+            (Err("zuri_no_reply".into()), "zuri_no_reply"),
+            (ok(conflict), "zuri_idempotency_conflict"),
+        ];
+        for (index, (reply, code)) in cases.into_iter().enumerate() {
+            let zuri = FakeZuri::new(vec![ok(json!({"valid": true})), reply]);
+            let at = format!("t{index}");
+            dry_run(
+                &storage,
+                &credentials,
+                &zuri,
+                "p1",
+                "r1",
+                &preview.preview_hash,
+                &at,
+            )
+            .unwrap();
+            let _ = commit(
+                &storage,
+                &credentials,
+                &zuri,
+                "p1",
+                "r1",
+                &preview.preview_hash,
+                &at,
+            );
+            let status = dispatch_status(&storage, "p1", "r1").unwrap();
+            assert_eq!(
+                (status[0].status.as_str(), status[0].error_code.as_deref()),
+                (STATUS_UNKNOWN, Some(code)),
+                "{code}"
+            );
+        }
+
+        // Never reached Zuri: the rows stay checked and a commit can follow.
+        let zuri = FakeZuri::new(vec![
+            ok(json!({"valid": true})),
+            Err("zuri_unreachable".into()),
+        ]);
+        dry_run(
+            &storage,
+            &credentials,
+            &zuri,
+            "p1",
+            "r1",
+            &preview.preview_hash,
+            "t9",
+        )
+        .unwrap();
+        assert_eq!(
+            commit(
+                &storage,
+                &credentials,
+                &zuri,
+                "p1",
+                "r1",
+                &preview.preview_hash,
+                "t9"
+            )
+            .unwrap_err(),
+            "zuri_unreachable"
+        );
+        assert_eq!(
+            dispatch_status(&storage, "p1", "r1").unwrap()[0].status,
+            STATUS_CHECKED
+        );
+        drop(storage);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn only_zuri_api_keys_are_saved() {
+        let (path, storage) = open_storage();
+        seed(&storage);
+        let credentials = MemoryCredentials::default();
+        for bad in [
+            "session=abc123",
+            "apik_short",
+            "Bearer apik_0123456789abcdefXY",
+        ] {
+            assert!(
+                save_destination(&storage, &credentials, "p1", input(Some(bad)), "t").is_err(),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            save_destination(
+                &storage,
+                &credentials,
+                "p1",
+                input(Some("session=abc123")),
+                "t"
+            )
+            .unwrap_err(),
+            "zuri_key_invalid"
         );
         drop(storage);
         let _ = std::fs::remove_dir_all(path);

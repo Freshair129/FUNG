@@ -80,9 +80,14 @@ test("form payload keeps stored credentials when left empty", () => {
 });
 
 test("labels, rows and notices read in Thai", () => {
-  const options = { containerName: "ทีม", lists: [{ id: "l1", name: "To do" }], titleProperty: null, dateProperties: [] };
+  const options = { containerName: "ทีม", lists: [{ id: "l1", name: "To do" }], dataSources: [] };
   assert.equal(trackerLabel("trello", options, "l1"), "Trello · ทีม / To do");
   assert.equal(trackerLabel("notion", null, ""), "Notion");
+  const source = (id, name) => ({ id, name, titleProperty: "Name", dateProperties: [] });
+  const one = { containerName: "งาน", lists: [], dataSources: [source("d1", "Tasks")] };
+  assert.equal(trackerLabel("notion", one, "d1"), "Notion · งาน");
+  const two = { ...one, dataSources: [source("d1", "Tasks"), source("d2", "Bugs")] };
+  assert.equal(trackerLabel("notion", two, "d2"), "Notion · งาน / Bugs");
   const rows = trackerPreviewRows({ items: [{ taskId: "t", taskRevision: 1, reference: "fung-1", title: "A", assignee: null, dueDate: "2026-12-05", priority: "high", body: {} }] });
   assert.deepEqual(rows, [{ title: "A", assignee: "—", due: "2026-12-05", priority: "สูง", reference: "fung-1" }]);
   assert.equal(

@@ -1722,12 +1722,164 @@ fn schema_v11() -> RelationalSchemaPackage {
 }
 
 pub(crate) fn schema() -> RelationalSchemaPackage {
-    schema_v19()
+    schema_v20()
+}
+
+/// Voice identity P3 (contract `voice-identity-v1`, `schema`). Add-only: four
+/// new tables and three indexes; no v1-v19 table changes. Plaintext columns
+/// hold only opaque ids, states, revisions, model identifiers and timestamps;
+/// every person, subject, actor and source reference is an IdentityEnvelope.
+pub(crate) fn schema_v20() -> RelationalSchemaPackage {
+    use RelationalColumnType::{Boolean, Integer, Json, Text};
+    let mut package = schema_v19();
+    package.schema_version = 20;
+    package.previous_version = Some(19);
+    package.package_id = "5d0c6f2e-6a51-4c1b-9f0e-7b3f1c2d9a20".into();
+    package.tables.push(table(
+        "voice_consents",
+        vec![
+            required("id", Text),
+            required("consent_id", Text),
+            required("consent_revision", Integer),
+            required("vault_id", Text),
+            required("project_id", Text),
+            required("purpose", Text),
+            required("scope_kind", Text),
+            required("scope_ref", Text),
+            required("policy_version", Text),
+            required("state", Text),
+            required("subject_ref_ciphertext_json", Text),
+            nullable("subject_profile_lineage_id", Text),
+            nullable("evidence_ciphertext_ref", Text),
+            required("actor_ref_ciphertext_json", Text),
+            required("granted_at", Text),
+            nullable("expires_at", Text),
+            nullable("revoked_at", Text),
+            required("restored_suspended", Boolean),
+            required("contract_version", Integer),
+            required("created_at", Text),
+            required("updated_at", Text),
+        ],
+        vec![
+            fk("vault_id", "identity_vaults"),
+            fk("project_id", "projects"),
+        ],
+        vec![
+            RelationalIndex {
+                name: "idx_voice_consents_revision".into(),
+                columns: vec!["consent_id".into(), "consent_revision".into()],
+                unique: true,
+            },
+            RelationalIndex {
+                name: "idx_voice_consents_vault_purpose_state".into(),
+                columns: vec!["vault_id".into(), "purpose".into(), "state".into()],
+                unique: false,
+            },
+        ],
+    ));
+    package.tables.push(table(
+        "voice_enrollment_sessions",
+        vec![
+            required("id", Text),
+            required("vault_id", Text),
+            required("project_id", Text),
+            required("lineage_id", Text),
+            required("person_ref_ciphertext_json", Text),
+            required("consent_id", Text),
+            required("state", Text),
+            nullable("input_manifest_sha256", Text),
+            nullable("execution_manifest_json", Json),
+            nullable("checkpoint_json", Json),
+            required("expires_at", Text),
+            required("revision", Integer),
+            required("contract_version", Integer),
+            required("created_at", Text),
+            required("updated_at", Text),
+        ],
+        vec![
+            fk("vault_id", "identity_vaults"),
+            fk("project_id", "projects"),
+        ],
+        vec![],
+    ));
+    package.tables.push(table(
+        "voice_identity_samples",
+        vec![
+            required("id", Text),
+            required("vault_id", Text),
+            required("project_id", Text),
+            required("enrollment_id", Text),
+            required("lineage_id", Text),
+            required("source_kind", Text),
+            required("source_ref_ciphertext_json", Text),
+            required("quality_json", Json),
+            required("compatibility_key", Text),
+            nullable("asset_id", Text),
+            nullable("key_ref", Text),
+            required("state", Text),
+            required("revision", Integer),
+            required("contract_version", Integer),
+            required("created_at", Text),
+            required("updated_at", Text),
+        ],
+        vec![
+            fk("vault_id", "identity_vaults"),
+            fk("project_id", "projects"),
+            fk("enrollment_id", "voice_enrollment_sessions"),
+        ],
+        vec![RelationalIndex {
+            name: "idx_voice_identity_samples_enrollment".into(),
+            columns: vec!["enrollment_id".into()],
+            unique: false,
+        }],
+    ));
+    package.tables.push(table(
+        "voice_identity_profiles",
+        vec![
+            required("id", Text),
+            required("vault_id", Text),
+            required("project_id", Text),
+            required("lineage_id", Text),
+            required("profile_revision", Integer),
+            required("person_ref_ciphertext_json", Text),
+            required("enroll_consent_id", Text),
+            required("state", Text),
+            required("model_id", Text),
+            required("model_revision", Text),
+            required("model_sha256", Text),
+            required("preprocessing_id", Text),
+            required("dimension", Integer),
+            required("template_asset_id", Text),
+            required("key_ref", Text),
+            required("sample_ids_ciphertext_json", Text),
+            nullable("suspended_reason", Text),
+            required("contract_version", Integer),
+            required("created_at", Text),
+            required("updated_at", Text),
+        ],
+        vec![
+            fk("vault_id", "identity_vaults"),
+            fk("project_id", "projects"),
+        ],
+        vec![
+            RelationalIndex {
+                name: "idx_voice_identity_profiles_revision".into(),
+                columns: vec!["lineage_id".into(), "profile_revision".into()],
+                unique: true,
+            },
+            RelationalIndex {
+                name: "idx_voice_identity_profiles_vault_state".into(),
+                columns: vec!["vault_id".into(), "state".into()],
+                unique: false,
+            },
+        ],
+    ));
+    package
 }
 
 /// Task destinations and send records (FR-121, FR-123). One destination per
 /// project; its token lives in the OS keyring, never in these rows.
-fn schema_v19() -> RelationalSchemaPackage {
+pub(crate) fn schema_v19() -> RelationalSchemaPackage {
     use RelationalColumnType::{Integer, Text};
     let mut package = schema_v18();
     package.schema_version = 19;
@@ -2244,6 +2396,7 @@ pub(crate) fn install(storage: &Storage) -> Result<(), String> {
         schema_v16(),
         schema_v17(),
         schema_v18(),
+        schema_v19(),
         schema(),
     ];
     let last_index = packages.len() - 1;
@@ -2684,7 +2837,7 @@ pub(crate) fn commit_rows_with_attempt(
         .map_err(|error| error.to_string())
 }
 
-fn commit_rows_at_frontier(
+pub(crate) fn commit_rows_at_frontier(
     storage: &Storage,
     expected_frontier: u64,
     mutations: Vec<RelationalRowMutation>,
@@ -3426,7 +3579,7 @@ static LOCAL_OWNER_AUTHORITIES: OnceLock<
     Mutex<HashMap<LocalOwnerAuthorityKey, Weak<LocalOwnerVaultAuthority>>>,
 > = OnceLock::new();
 
-fn canonical_data_root(storage: &Storage) -> Result<PathBuf, String> {
+pub(crate) fn canonical_data_root(storage: &Storage) -> Result<PathBuf, String> {
     std::fs::canonicalize(&storage.path)
         .map_err(|_| "native local-owner data root is unavailable".to_string())
 }
@@ -3652,7 +3805,7 @@ impl NativeOwnerUnlockSession {
     }
 }
 
-fn native_owner_backup_binding(
+pub(crate) fn native_owner_backup_binding(
     owner_principal_ref: &str,
     account_ref: Option<&str>,
 ) -> Result<String, String> {
@@ -3996,7 +4149,7 @@ fn commit_native_owner_mutations(
     }
 }
 
-fn local_owner_collection_scope(vault_id: &str) -> String {
+pub(crate) fn local_owner_collection_scope(vault_id: &str) -> String {
     format!("local-owner:{vault_id}")
 }
 
@@ -4640,12 +4793,42 @@ fn load_private_asset_key(
     Err("PRIVATE_BACKUP_KEY_REF_INVALID".to_string())
 }
 
+/// Custody purposes that hold voice biometric data. Backups never carry them
+/// (contract `backup.default`): their rows travel in the Genesis bundle as
+/// ciphertext and opaque ids, but files and keys are left behind.
+pub(crate) const VOICE_ASSET_PURPOSES: [&str; 2] = ["voice_enrollment_sample", "voice_template"];
+
+pub(crate) fn is_voice_asset_purpose(purpose: Option<&str>) -> bool {
+    purpose.is_some_and(|purpose| VOICE_ASSET_PURPOSES.contains(&purpose))
+}
+
 pub(crate) fn export_private_meeting_assets_for_backup(
     storage: &Storage,
     session: Option<&NativeOwnerUnlockSession>,
     archive_id: &str,
     recovery_phrase: &str,
 ) -> Result<Option<crate::backup_payload::PrivateMeetingAssetsBundle>, String> {
+    export_private_meeting_assets_for_backup_counted(storage, session, archive_id, recovery_phrase)
+        .map(|(bundle, _)| bundle)
+}
+
+/// [`export_private_meeting_assets_for_backup`] plus the number of active
+/// voice custody rows that were left out (`excluded_voice_assets`). Voice
+/// rows are removed before the owner/vault check and before the empty-set
+/// early return, so they never cause `PRIVATE_BACKUP_ASSET_PURPOSE_UNSUPPORTED`
+/// and never force an owner unlock on their own.
+pub(crate) fn export_private_meeting_assets_for_backup_counted(
+    storage: &Storage,
+    session: Option<&NativeOwnerUnlockSession>,
+    archive_id: &str,
+    recovery_phrase: &str,
+) -> Result<
+    (
+        Option<crate::backup_payload::PrivateMeetingAssetsBundle>,
+        usize,
+    ),
+    String,
+> {
     let rows = query_all(
         storage,
         "meeting_private_assets",
@@ -4673,8 +4856,15 @@ pub(crate) fn export_private_meeting_assets_for_backup(
                 == Some("active")
         })
         .collect::<Vec<_>>();
+    let (voice_rows, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| {
+        is_voice_asset_purpose(
+            row.get("meeting_private_assets.purpose")
+                .and_then(Value::as_str),
+        )
+    });
+    let excluded_voice_assets = voice_rows.len();
     if rows.is_empty() {
-        return Ok(None);
+        return Ok((None, excluded_voice_assets));
     }
     let session = session.ok_or_else(|| "LOCAL_OWNER_LOCKED_FOR_PRIVATE_BACKUP".to_string())?;
     let (vault_id, owner_binding) = session.backup_identity()?;
@@ -4846,14 +5036,17 @@ pub(crate) fn export_private_meeting_assets_for_backup(
     let recovery_package = packages
         .next()
         .ok_or_else(|| "PRIVATE_BACKUP_KEY_UNAVAILABLE".to_string())?;
-    Ok(Some(crate::backup_payload::PrivateMeetingAssetsBundle {
-        contract_version: 1,
-        vault_id,
-        account_binding: owner_binding,
-        assets,
-        recovery_package,
-        additional_recovery_packages: packages.collect(),
-    }))
+    Ok((
+        Some(crate::backup_payload::PrivateMeetingAssetsBundle {
+            contract_version: 1,
+            vault_id,
+            account_binding: owner_binding,
+            assets,
+            recovery_package,
+            additional_recovery_packages: packages.collect(),
+        }),
+        excluded_voice_assets,
+    ))
 }
 
 pub(crate) fn validate_restored_private_meeting_assets(
@@ -4905,6 +5098,7 @@ pub(crate) fn validate_restored_private_meeting_assets(
             "owner_scope",
             "purpose",
             "entity_id",
+            "entity_revision",
             "custody_ref",
             "key_ref",
             "ciphertext_sha256",
@@ -4919,7 +5113,17 @@ pub(crate) fn validate_restored_private_meeting_assets(
             ),
             eq("meeting_private_assets", "state", json!("active")),
         ],
-    )?;
+    )?
+    .into_iter()
+    // Voice custody is never part of a backup bundle; skip it the same way
+    // the export does so a restored ledger with voice rows still validates.
+    .filter(|row| {
+        !is_voice_asset_purpose(
+            row.get("meeting_private_assets.purpose")
+                .and_then(Value::as_str),
+        )
+    })
+    .collect::<Vec<_>>();
     if rows.len() != bundle.assets.len() {
         return Err("PRIVATE_BACKUP_ASSET_SET_MISMATCH".to_string());
     }
@@ -8603,7 +8807,7 @@ fn test_local_identity_context(vault_id: &str) -> TrustedIdentityContext {
     }
 }
 
-fn optional_row_value<'a>(row: &'a Value, key: &str) -> Option<&'a Value> {
+pub(crate) fn optional_row_value<'a>(row: &'a Value, key: &str) -> Option<&'a Value> {
     row.get(key).filter(|value| !value.is_null())
 }
 
@@ -8619,7 +8823,7 @@ fn identity_scope_key(scope: &MeetingScope) -> String {
     )
 }
 
-fn people_metadata_key_ref(vault_id: &str) -> Result<String, String> {
+pub(crate) fn people_metadata_key_ref(vault_id: &str) -> Result<String, String> {
     let vault =
         Uuid::parse_str(vault_id).map_err(|_| "PEOPLE_VAULT_REFERENCE_INVALID".to_string())?;
     Ok(format!("people_metadata:{}", vault.simple()))
@@ -8874,7 +9078,7 @@ fn native_people_profile(
     Ok(profile)
 }
 
-fn find_people_profile(
+pub(crate) fn find_people_profile(
     storage: &Storage,
     trusted: &TrustedIdentityContext,
     profile_id: &str,
@@ -10202,7 +10406,7 @@ pub(crate) fn mutate_meeting_people_link(
 }
 
 const ROSTER_MAX_PROFILES: usize = 256;
-const ROSTER_COLUMNS: &[&str] = &[
+pub(crate) const ROSTER_COLUMNS: &[&str] = &[
     "id",
     "vault_id",
     "project_id",
@@ -10515,6 +10719,24 @@ fn set_recording_participants_inner(
     })
 }
 
+/// Runs a voice identity operation with the owner's trusted context, under
+/// the same owner fence and revalidation the People commands use. Actor and
+/// vault always come from the session, never from a request payload.
+pub(crate) fn with_native_owner_context<T>(
+    storage: &Storage,
+    session: &NativeOwnerUnlockSession,
+    operation: impl FnOnce(&TrustedIdentityContext) -> Result<T, String>,
+) -> Result<T, String> {
+    let trusted = capture_native_identity_context(storage, session)?.context;
+    let _owner_fence = session.begin_operation_fence()?;
+    revalidate_native_local_owner_session_under_fence(
+        storage,
+        session,
+        &NativeLifecycleWitnessSource,
+    )?;
+    operation(&trusted)
+}
+
 pub(crate) fn list_recording_participants(
     storage: &Storage,
     session: &NativeOwnerUnlockSession,
@@ -10554,7 +10776,7 @@ pub(crate) fn set_recording_participants(
     set_recording_participants_inner(storage, &trusted, &OsPeopleMetadataKeyBackend, request)
 }
 
-fn resolve_confirmed_speaker_names_inner(
+pub(crate) fn resolve_confirmed_speaker_names_inner(
     storage: &Storage,
     trusted: &TrustedIdentityContext,
     backend: &dyn IdentityKeyBackend,
@@ -13248,7 +13470,7 @@ pub(crate) fn finish_capture(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::meeting_intelligence_schema::{
         open_person_identity, seal_person_identity, validate_private_identity_reference,
@@ -13267,7 +13489,36 @@ mod tests {
     };
     use std::time::Duration;
 
-    fn open() -> (std::path::PathBuf, Storage) {
+    /// A fresh ledger registered only up to `version` (an older bundle).
+    pub(crate) fn open_at_schema(version: u32) -> (std::path::PathBuf, Storage) {
+        let path = std::env::temp_dir().join(format!("fung-genesis-old-{}", Uuid::new_v4()));
+        let storage = Storage::open(OpenOptions {
+            path: path.display().to_string(),
+            page_cache_mb: Some(16),
+            read_only: Some(false),
+            vector_dim: Some(4),
+            retention: None,
+        })
+        .unwrap();
+        let chain = [
+            schema_v1(),
+            schema_v2(),
+            schema_v3(),
+            schema_v4(),
+            schema_v5(),
+            schema_v6(),
+            schema_v7(),
+            schema_v8(),
+            schema_v9(),
+            schema_v10(),
+        ];
+        for package in chain.into_iter().take(version as usize) {
+            storage.register_relational_schema(package).unwrap();
+        }
+        (path, storage)
+    }
+
+    pub(crate) fn open() -> (std::path::PathBuf, Storage) {
         let path = std::env::temp_dir().join(format!("fung-genesis-test-{}", Uuid::new_v4()));
         let storage = Storage::open(OpenOptions {
             path: path.display().to_string(),
@@ -13572,22 +13823,22 @@ mod tests {
         }
     }
 
-    struct IdentityFixture {
-        path: PathBuf,
-        storage: Storage,
+    pub(crate) struct IdentityFixture {
+        pub(crate) path: PathBuf,
+        pub(crate) storage: Storage,
         audio_root: tempfile::TempDir,
         audio_path: PathBuf,
-        scope: MeetingScope,
-        context: TrustedIdentityContext,
-        backend: InMemoryIdentityKeyBackend,
-        link_id: String,
-        profile_id: String,
-        profile_asset_id: String,
+        pub(crate) scope: MeetingScope,
+        pub(crate) context: TrustedIdentityContext,
+        pub(crate) backend: InMemoryIdentityKeyBackend,
+        pub(crate) link_id: String,
+        pub(crate) profile_id: String,
+        pub(crate) profile_asset_id: String,
         profile_reference: PrivateIdentityReference,
         evidence_ref: String,
         evidence_sha256: String,
-        key_ref: String,
-        reference: PrivateIdentityReference,
+        pub(crate) key_ref: String,
+        pub(crate) reference: PrivateIdentityReference,
         owner_source: TestOwnerIdentitySource,
         lifecycle_source: TestLifecycleWitnessSource,
     }
@@ -13656,7 +13907,7 @@ mod tests {
         identity_unlock_with_lifecycle_source(fixture, &fixture.lifecycle_source)
     }
 
-    fn identity_link_row(
+    pub(crate) fn identity_link_row(
         scope: &MeetingScope,
         context: &TrustedIdentityContext,
         link_id: &str,
@@ -13895,7 +14146,7 @@ mod tests {
         })
     }
 
-    fn identity_fixture() -> IdentityFixture {
+    pub(crate) fn identity_fixture() -> IdentityFixture {
         let (path, storage) = open();
         let audio_root = tempfile::tempdir().unwrap();
         let (scope, audio_path) = seed_meeting(&storage, audio_root.path());
@@ -15915,6 +16166,7 @@ mod tests {
             schema_v16(),
             schema_v17(),
             schema_v18(),
+            schema_v19(),
             schema(),
         ];
         for (index, package) in chain.iter().enumerate() {
@@ -16259,7 +16511,7 @@ mod tests {
         .unwrap();
         install(&storage).unwrap();
         install(&storage).unwrap();
-        assert_eq!(schema().schema_version, 19);
+        assert_eq!(schema().schema_version, 20);
         assert_eq!(
             query(
                 &storage,
@@ -16387,7 +16639,7 @@ mod tests {
         assert_eq!(schema_v12().schema_version, 12);
         assert_eq!(schema_v13().schema_version, 13);
         assert_eq!(schema_v14().schema_version, 14);
-        assert_eq!(schema().schema_version, 19);
+        assert_eq!(schema().schema_version, 20);
         let old_runs = schema_v12()
             .tables
             .into_iter()
@@ -17859,7 +18111,12 @@ mod tests {
         }
     }
 
-    fn fixture_profile(fixture: &IdentityFixture, hex: &str, name: &str, status: &str) -> String {
+    pub(crate) fn fixture_profile(
+        fixture: &IdentityFixture,
+        hex: &str,
+        name: &str,
+        status: &str,
+    ) -> String {
         let profile_id = format!("profile:{hex}");
         let payload = meeting_intelligence_schema::PersonProfilePayload {
             profile_id: profile_id.clone(),
@@ -18189,7 +18446,7 @@ mod tests {
         .unwrap();
     }
 
-    fn roster_set(
+    pub(crate) fn roster_set(
         fixture: &IdentityFixture,
         scope: &MeetingScope,
         profile_ids: &[&str],
@@ -18252,7 +18509,7 @@ mod tests {
         })
     }
 
-    fn cleanup_fixture(fixture: IdentityFixture) {
+    pub(crate) fn cleanup_fixture(fixture: IdentityFixture) {
         let path = fixture.path.clone();
         drop(fixture);
         let _ = std::fs::remove_dir_all(path);

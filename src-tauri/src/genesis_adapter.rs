@@ -12916,6 +12916,68 @@ pub(crate) fn query_page(
     query_at(storage, table, columns, filters, limit, offset)
 }
 
+/// Read up to `limit` rows of `table` whose `id` primary key sorts strictly
+/// after `after_id`, in primary-key order.
+///
+/// This is a keyed seek, not an offset page: SQLite positions on the
+/// primary-key index at `after_id` and steps at most `limit` rows, so the cost
+/// does not grow with how deep the caller already is. `RelationalFilter` is
+/// equality-only and `RelationalQuery` can only page by `OFFSET`, so the seek
+/// goes through Genesis's read-only SQL surface (`Storage::query_sql`), which
+/// the engine documents as the sanctioned path for `>` and `ORDER BY`. Row
+/// keys use the same `"{table}.{column}"` names as [`query_page`].
+///
+/// No other predicate is pushed into SQL on purpose: a residual filter on a
+/// non-indexed column would let SQLite walk an unbounded number of
+/// non-matching rows to fill `limit`. Callers filter the returned rows.
+pub(crate) fn query_page_after_id(
+    storage: &Storage,
+    table: &str,
+    columns: &[&str],
+    after_id: Option<&str>,
+    limit: u32,
+) -> Result<Vec<Value>, String> {
+    let sql = keyed_page_sql(table, columns, after_id.is_some())?;
+    let mut params = Vec::with_capacity(2);
+    if let Some(after_id) = after_id {
+        params.push(json!(after_id));
+    }
+    params.push(json!(limit));
+    storage
+        .query_sql(&sql, params)
+        .map_err(|error| error.to_string())
+}
+
+/// SQL text for [`query_page_after_id`]. Identifiers are validated because
+/// they are interpolated; values are always bound parameters.
+pub(crate) fn keyed_page_sql(
+    table: &str,
+    columns: &[&str],
+    has_after_id: bool,
+) -> Result<String, String> {
+    let identifier = |value: &str| {
+        !value.is_empty()
+            && value
+                .chars()
+                .all(|ch| ch == '_' || ch.is_ascii_lowercase() || ch.is_ascii_digit())
+    };
+    if !identifier(table) || columns.is_empty() || !columns.iter().all(|c| identifier(c)) {
+        return Err("keyed page query has an invalid identifier".to_string());
+    }
+    // Genesis stores relational table `t` of namespace `n` as `app_n__t`.
+    let physical = format!("app_{NAMESPACE}__{table}");
+    let selected = columns
+        .iter()
+        .map(|column| format!("\"{column}\" AS \"{table}.{column}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Ok(if has_after_id {
+        format!("SELECT {selected} FROM \"{physical}\" WHERE \"id\" > ?1 ORDER BY \"id\" LIMIT ?2")
+    } else {
+        format!("SELECT {selected} FROM \"{physical}\" ORDER BY \"id\" LIMIT ?1")
+    })
+}
+
 /// One page of [`query_all`]: `limit` rows starting `offset` rows in, ordered
 /// by the base table's primary key on the engine side.
 fn query_at(

@@ -8,7 +8,6 @@ use crate::{
     genesis_adapter::{self},
     job_engine::{self, JobEngine, JobKind, TranscriptionMode},
 };
-use genesis_block_native::RelationalFilter;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -689,7 +688,7 @@ fn tool_definition(name: &str) -> Value {
         "fung.health" => ("Return local FUNG and Genesis availability without exposing paths or project content.", json!({"type":"object","properties":{},"additionalProperties":false}), json!({"type":"object","required":["status","app","version","protocol_revision","storage_available"],"properties":{"status":{"type":"string","enum":["ready","degraded"]},"app":{"type":"string"},"version":{"type":"string"},"protocol_revision":{"type":"string"},"storage_available":{"type":"boolean"}},"additionalProperties":false}), read_only_annotations()),
         "fung.capabilities.get" => ("Return protocol features, limits, and tools available to this grant.", json!({"type":"object","properties":{},"additionalProperties":false}), json!({"type":"object","required":["protocol_revision","features","limits","tool_names"],"properties":{"protocol_revision":{"type":"string"},"features":{"type":"array","items":{"type":"string"}},"limits":{"type":"object","required":["default_page_size","max_page_size","max_request_bytes"],"properties":{"default_page_size":{"type":"integer","minimum":1},"max_page_size":{"type":"integer","minimum":1},"max_request_bytes":{"type":"integer","minimum":1}},"additionalProperties":false},"tool_names":{"type":"array","items":{"type":"string"}}},"additionalProperties":false}), read_only_annotations()),
         "fung.permissions.get" => ("Return only this local grant's scopes and workspace/project binding.", json!({"type":"object","properties":{},"additionalProperties":false}), json!({"type":"object","required":["grant_id","active","workspace_id","scopes","project_scope","all_projects"],"properties":{"grant_id":{"type":"string"},"active":{"type":"boolean"},"workspace_id":{"type":"string"},"scopes":{"type":"array","items":{"type":"string"}},"project_scope":{"type":"array","items":{"type":"string"}},"all_projects":{"type":"boolean"},"expires_at":{"type":["string","null"],"format":"date-time"}},"additionalProperties":false}), read_only_annotations()),
-        "fung.job.list" => ("List durable jobs visible to this grant, optionally limited to one authorized project.", json!({"type":"object","properties":{"project_id":{"type":"string","minLength":1},"page_size":{"type":"integer","minimum":1,"maximum":100,"default":20},"cursor":{"type":["string","null"]}},"additionalProperties":false}), json!({"type":"object","required":["items","next_cursor"],"properties":{"items":{"type":"array","items":{"type":"object","required":["job_id","project_id","kind","state","created_at","updated_at"],"properties":{"job_id":{"type":"string"},"project_id":{"type":"string"},"kind":{"type":"string"},"state":{"type":"string"},"created_at":{"type":"string","format":"date-time"},"updated_at":{"type":"string","format":"date-time"}},"additionalProperties":false}},"next_cursor":{"type":["string","null"]}},"additionalProperties":false}), read_only_annotations()),
+        "fung.job.list" => ("List durable jobs visible to this grant, optionally limited to one authorized project. Jobs are ordered by job_id, not creation time. A page may hold fewer than page_size items, including none, while next_cursor is non-null; the list ends only when next_cursor is null. Cursors are opaque and valid only for the same grant and project_id until the app restarts.", json!({"type":"object","properties":{"project_id":{"type":"string","minLength":1},"page_size":{"type":"integer","minimum":1,"maximum":100,"default":20},"cursor":{"type":["string","null"]}},"additionalProperties":false}), json!({"type":"object","required":["items","next_cursor"],"properties":{"items":{"type":"array","items":{"type":"object","required":["job_id","project_id","kind","state","created_at","updated_at"],"properties":{"job_id":{"type":"string"},"project_id":{"type":"string"},"kind":{"type":"string"},"state":{"type":"string"},"created_at":{"type":"string","format":"date-time"},"updated_at":{"type":"string","format":"date-time"}},"additionalProperties":false}},"next_cursor":{"type":["string","null"]}},"additionalProperties":false}), read_only_annotations()),
         "fung.job.get" => ("Read the current authorized durable-job status and related object IDs.", json!({"type":"object","required":["job_id"],"properties":{"job_id":{"type":"string","minLength":1}},"additionalProperties":false}), json!({"type":"object","required":["job_id","kind","state","created_at","updated_at","related_object_ids"],"properties":{"job_id":{"type":"string"},"project_id":{"type":"string"},"kind":{"type":"string"},"state":{"type":"string"},"created_at":{"type":"string","format":"date-time"},"updated_at":{"type":"string","format":"date-time"},"progress":{"type":"integer","minimum":0,"maximum":100},"related_object_ids":{"type":"array","items":{"type":"string"}},"result_summary":{"type":["string","null"]}},"additionalProperties":false}), read_only_annotations()),
         "fung.job.control" => ("Cancel or retry a supported authorized local job with durable idempotency.", json!({"type":"object","required":["job_id","action","idempotency_key"],"properties":{"job_id":{"type":"string","minLength":1},"action":{"type":"string","enum":["cancel","retry"]},"idempotency_key":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[\\x20-\\x7E]+$"}},"additionalProperties":false}), json!({"type":"object","required":["job_id","action","accepted","state"],"properties":{"job_id":{"type":"string"},"action":{"type":"string","enum":["cancel","retry"]},"accepted":{"type":"boolean"},"state":{"type":"string"},"retry_job_id":{"type":["string","null"]}},"additionalProperties":false}), json!({"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false})),
         _ => ("", json!({"type":"object"}), json!({"type":"object"}), json!({})),
@@ -730,17 +729,12 @@ fn list_jobs_for_grant(
         ));
     }
     let cursor = optional_string(arguments, "cursor")?;
-    let (mut scan_offset, mut last_scanned_id) = cursor
+    let mut last_scanned_id = cursor
         .as_deref()
         .map(|cursor| decode_job_cursor(cursor, &grant.id, project_filter.as_deref()))
         .transpose()
         .map_err(|_| domain_error("validation.failed", "cursor is invalid", false, None))?
-        .unwrap_or((0, None));
-    let filters: Vec<RelationalFilter> = project_filter
-        .as_deref()
-        .map(|project_id| genesis_adapter::eq("jobs", "project_id", json!(project_id)))
-        .into_iter()
-        .collect();
+        .flatten();
     let columns = [
         "id",
         "project_id",
@@ -749,22 +743,30 @@ fn list_jobs_for_grant(
         "created_at",
         "updated_at",
     ];
+    // Keyed seeks over rows strictly after the cursor's last scanned id, in
+    // primary-key order. The first seek reads one page plus one lookahead row;
+    // if grant or project filtering leaves the page short, later seeks double
+    // in size until the page fills, the table ends, or the per-call scan budget
+    // is spent. Within one call the seeks do not overlap and at most one row
+    // past the budget is read, so a call reads at most
+    // MAX_JOB_SCAN_ROWS_PER_REQUEST + 1 rows however deep the cursor is. The
+    // unconsumed lookahead row is read again by the next call. The project
+    // filter is applied here rather than in SQL so that rows of other projects
+    // count toward the same bounded budget. Ids are UUIDv4, so primary-key
+    // order is not creation order: a job created during a walk appears only if
+    // its id sorts after the cursor.
     let mut jobs: Vec<(String, String, String, String, String, String)> = Vec::new();
-    let mut scanned_rows = 0_u32;
-    let mut exhausted = false;
-    let mut lookahead_offset = None;
-
-    while scanned_rows < MAX_JOB_SCAN_ROWS_PER_REQUEST {
-        let query_limit =
-            (MAX_JOB_SCAN_ROWS_PER_REQUEST - scanned_rows).min(genesis_adapter::ROW_CAP);
-        let page_start = scan_offset;
-        let rows = genesis_adapter::query_page(
+    let mut scanned = 0_u32;
+    let mut chunk = page_size as u32 + 1;
+    let more_rows = loop {
+        let remaining = MAX_JOB_SCAN_ROWS_PER_REQUEST - scanned;
+        let limit = chunk.min(remaining + 1);
+        let rows = genesis_adapter::query_page_after_id(
             storage,
             "jobs",
             &columns,
-            filters.clone(),
-            query_limit,
-            page_start,
+            last_scanned_id.as_deref(),
+            limit,
         )
         .map_err(|_| {
             domain_error(
@@ -774,145 +776,79 @@ fn list_jobs_for_grant(
                 None,
             )
         })?;
+        #[cfg(test)]
+        job_list_scan_probe::record(rows.len());
 
-        if rows.is_empty() {
-            exhausted = true;
-            break;
-        }
-
-        let row_count = rows.len() as u32;
         let mut processed = 0_u32;
-        for (index, row) in rows.iter().enumerate() {
-            let row_offset = page_start.checked_add(index as u32).ok_or_else(|| {
-                domain_error(
-                    "storage.unavailable",
-                    "Job history exceeds the supported cursor range",
-                    false,
-                    None,
-                )
-            })?;
+        let mut page_full = false;
+        for row in rows.iter().take(remaining as usize) {
             let Some(id) = row
                 .get("jobs.id")
                 .and_then(Value::as_str)
                 .map(str::to_owned)
             else {
-                processed = index as u32 + 1;
+                processed += 1;
                 continue;
             };
-            if last_scanned_id
-                .as_deref()
-                .is_some_and(|last_id| id.as_str() <= last_id)
-            {
-                processed = index as u32 + 1;
-                continue;
-            }
             let project = row
                 .get("jobs.project_id")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            let permitted = project
-                .as_deref()
-                .is_some_and(|project_id| grant.permits_project(project_id));
+            let permitted = project.as_deref().is_some_and(|project_id| {
+                grant.permits_project(project_id)
+                    && project_filter
+                        .as_deref()
+                        .is_none_or(|filter| filter == project_id)
+            });
             if permitted {
                 if jobs.len() == page_size as usize {
-                    // Keep the cursor before this lookahead row so the next
-                    // page returns it rather than skipping it.
-                    lookahead_offset = Some(row_offset);
+                    // Leave this lookahead row unconsumed so the next page
+                    // starts with it rather than skipping it.
+                    page_full = true;
                     break;
                 }
-                let Some(kind) = row
-                    .get("jobs.type")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                else {
-                    last_scanned_id = Some(id);
-                    processed = index as u32 + 1;
-                    continue;
-                };
-                let Some(state) = row
-                    .get("jobs.status")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                else {
-                    last_scanned_id = Some(id);
-                    processed = index as u32 + 1;
-                    continue;
-                };
-                let Some(created_at) = row
-                    .get("jobs.created_at")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                else {
-                    last_scanned_id = Some(id);
-                    processed = index as u32 + 1;
-                    continue;
-                };
-                let Some(updated_at) = row
-                    .get("jobs.updated_at")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                else {
-                    last_scanned_id = Some(id);
-                    processed = index as u32 + 1;
-                    continue;
-                };
-                jobs.push((
-                    id.clone(),
-                    project.unwrap_or_default(),
-                    kind,
-                    state,
-                    created_at,
-                    updated_at,
-                ));
+                let fields = [
+                    "jobs.type",
+                    "jobs.status",
+                    "jobs.created_at",
+                    "jobs.updated_at",
+                ]
+                .map(|key| row.get(key).and_then(Value::as_str).map(str::to_owned));
+                if let [Some(kind), Some(state), Some(created_at), Some(updated_at)] = fields {
+                    jobs.push((
+                        id.clone(),
+                        project.unwrap_or_default(),
+                        kind,
+                        state,
+                        created_at,
+                        updated_at,
+                    ));
+                }
             }
             last_scanned_id = Some(id);
-            processed = index as u32 + 1;
+            processed += 1;
         }
+        scanned += processed;
 
-        if let Some(offset) = lookahead_offset {
-            scan_offset = offset;
-            break;
+        if page_full {
+            break true;
         }
-
-        scan_offset = page_start.checked_add(processed).ok_or_else(|| {
-            domain_error(
-                "storage.unavailable",
-                "Job history exceeds the supported cursor range",
-                false,
-                None,
-            )
-        })?;
-        scanned_rows = scanned_rows.saturating_add(processed);
-        if row_count < query_limit {
-            exhausted = true;
-            break;
+        if (rows.len() as u32) < limit {
+            // A short read is the end of the table; every row was consumed.
+            break false;
         }
-    }
-
-    let next_cursor_position = if lookahead_offset.is_some() {
-        Some(scan_offset)
-    } else if exhausted {
-        None
-    } else {
-        let more_rows =
-            !genesis_adapter::query_page(storage, "jobs", &["id"], filters.clone(), 1, scan_offset)
-                .map_err(|_| {
-                    domain_error(
-                        "storage.unavailable",
-                        "Job store is unavailable",
-                        true,
-                        None,
-                    )
-                })?
-                .is_empty();
-        more_rows.then_some(scan_offset)
+        if scanned >= MAX_JOB_SCAN_ROWS_PER_REQUEST {
+            // The budget is spent; the extra row read past it says whether
+            // a continuation is needed.
+            break rows.len() as u32 > processed;
+        }
+        chunk = chunk.saturating_mul(2);
     };
-    let next_cursor = next_cursor_position
-        .map(|offset| {
+    let next_cursor = more_rows
+        .then(|| {
             encode_job_cursor(
                 &grant.id,
                 project_filter.as_deref(),
-                offset,
                 last_scanned_id.as_deref(),
             )
         })
@@ -1833,58 +1769,157 @@ fn row_list(row: &Value, name: &str) -> Vec<String> {
     }
 }
 
+/// Plaintext of a `fung.job.list` continuation cursor.
+///
+/// `last_scanned_id` is the seek key: the next page reads jobs whose primary
+/// key sorts strictly after it. It can name a job the grant cannot see (the
+/// last row scanned may belong to another project), so the cursor is sealed
+/// with XChaCha20-Poly1305 under a key that exists only in this process; see
+/// [`job_cursor_key`]. The grant and project filter are bound as associated
+/// data rather than stored, and no scan count is carried.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct JobListCursor {
     version: u8,
-    grant_id: String,
-    project_id: Option<String>,
-    offset: u32,
     last_scanned_id: Option<String>,
+}
+
+const JOB_CURSOR_VERSION: u8 = 2;
+const JOB_CURSOR_NONCE_BYTES: usize = 24;
+const MAX_JOB_CURSOR_ID_BYTES: usize = 256;
+
+/// Seek keys a cursor may carry; encoding and decoding apply the same rule so
+/// that no issued cursor fails to open.
+fn job_cursor_id_is_valid(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_JOB_CURSOR_ID_BYTES
+}
+
+/// Random key for sealing job-list cursors, generated on first use and held
+/// only in memory, so cursors stop opening when the app restarts.
+fn job_cursor_key() -> &'static [u8; 32] {
+    static KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        let mut key = [0_u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut key);
+        key
+    })
+}
+
+/// Associated data binding a cursor to one grant and one project filter.
+fn job_cursor_aad(grant_id: &str, project_id: Option<&str>) -> Result<Vec<u8>, ()> {
+    serde_json::to_vec(&json!([
+        "fung.job.list.cursor",
+        JOB_CURSOR_VERSION,
+        grant_id,
+        project_id
+    ]))
+    .map_err(|_| ())
 }
 
 fn encode_job_cursor(
     grant_id: &str,
     project_id: Option<&str>,
-    offset: u32,
     last_scanned_id: Option<&str>,
 ) -> Result<String, ()> {
     use base64::Engine;
-    let cursor = JobListCursor {
-        version: 1,
-        grant_id: grant_id.to_owned(),
-        project_id: project_id.map(str::to_owned),
-        offset,
-        last_scanned_id: last_scanned_id.map(str::to_owned),
+    if last_scanned_id.is_some_and(|id| !job_cursor_id_is_valid(id)) {
+        // Refuse here rather than issue a cursor that decoding would reject.
+        return Err(());
+    }
+    use chacha20poly1305::{
+        aead::{Aead, Payload},
+        KeyInit, XChaCha20Poly1305, XNonce,
     };
-    let bytes = serde_json::to_vec(&cursor).map_err(|_| ())?;
-    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+    let plaintext = serde_json::to_vec(&JobListCursor {
+        version: JOB_CURSOR_VERSION,
+        last_scanned_id: last_scanned_id.map(str::to_owned),
+    })
+    .map_err(|_| ())?;
+    let aad = job_cursor_aad(grant_id, project_id)?;
+    let mut nonce = [0_u8; JOB_CURSOR_NONCE_BYTES];
+    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    let cipher = XChaCha20Poly1305::new_from_slice(job_cursor_key()).map_err(|_| ())?;
+    let sealed = cipher
+        .encrypt(
+            XNonce::from_slice(&nonce),
+            Payload {
+                msg: &plaintext,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| ())?;
+    let mut bytes = nonce.to_vec();
+    bytes.extend_from_slice(&sealed);
+    let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    if encoded.len() > MAX_JOB_CURSOR_BYTES {
+        return Err(());
+    }
+    Ok(encoded)
 }
 
+/// Opens a cursor sealed by [`encode_job_cursor`] for the same grant and
+/// filter in this process. Any other cursor fails, and callers report the
+/// existing invalid-cursor error.
 fn decode_job_cursor(
     encoded: &str,
     grant_id: &str,
     project_id: Option<&str>,
-) -> Result<(u32, Option<String>), ()> {
+) -> Result<Option<String>, ()> {
     use base64::Engine;
+    use chacha20poly1305::{
+        aead::{Aead, Payload},
+        KeyInit, XChaCha20Poly1305, XNonce,
+    };
     if encoded.len() > MAX_JOB_CURSOR_BYTES {
         return Err(());
     }
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(encoded)
         .map_err(|_| ())?;
-    let cursor: JobListCursor = serde_json::from_slice(&bytes).map_err(|_| ())?;
-    if cursor.version != 1
-        || cursor.grant_id != grant_id
-        || cursor.project_id.as_deref() != project_id
+    if bytes.len() <= JOB_CURSOR_NONCE_BYTES {
+        return Err(());
+    }
+    let (nonce, sealed) = bytes.split_at(JOB_CURSOR_NONCE_BYTES);
+    let aad = job_cursor_aad(grant_id, project_id)?;
+    let cipher = XChaCha20Poly1305::new_from_slice(job_cursor_key()).map_err(|_| ())?;
+    let plaintext = cipher
+        .decrypt(
+            XNonce::from_slice(nonce),
+            Payload {
+                msg: sealed,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| ())?;
+    let cursor: JobListCursor = serde_json::from_slice(&plaintext).map_err(|_| ())?;
+    if cursor.version != JOB_CURSOR_VERSION
         || cursor
             .last_scanned_id
             .as_deref()
-            .is_some_and(|id| id.is_empty() || id.len() > 256)
+            .is_some_and(|id| !job_cursor_id_is_valid(id))
     {
         return Err(());
     }
-    Ok((cursor.offset, cursor.last_scanned_id))
+    Ok(cursor.last_scanned_id)
+}
+
+/// Test-only count of job rows returned by the storage read in
+/// `list_jobs_for_grant`, so tests can prove each call's scan is bounded.
+#[cfg(test)]
+mod job_list_scan_probe {
+    use std::cell::Cell;
+
+    thread_local! {
+        static ROWS_READ: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn record(rows: usize) {
+        ROWS_READ.with(|count| count.set(count.get() + rows));
+    }
+
+    pub(super) fn take() -> usize {
+        ROWS_READ.with(|count| count.replace(0))
+    }
 }
 
 #[cfg(test)]
@@ -2810,5 +2845,399 @@ mod tests {
         assert_eq!(second_page["items"].as_array().unwrap().len(), 1);
         assert_eq!(second_page["items"][0]["job_id"], "z-visible-after-bound");
         assert!(second_page["next_cursor"].is_null());
+    }
+
+    fn insert_projects(storage: &Storage, ids: &[&str]) {
+        genesis_adapter::commit_rows(
+            storage,
+            ids.iter()
+                .map(|id| {
+                    genesis_adapter::upsert(
+                        "projects",
+                        json!({
+                            "id":id,"name":id,"storage_path":id,
+                            "created_at":"2026-10-20T00:00:00Z","updated_at":"2026-10-20T00:00:00Z"
+                        }),
+                    )
+                })
+                .collect(),
+        )
+        .unwrap();
+    }
+
+    fn job_fixture(id: &str, project_id: &str) -> genesis_block_native::RelationalRowMutation {
+        genesis_adapter::upsert(
+            "jobs",
+            json!({
+                "id":id,"project_id":project_id,"type":"export.render",
+                "status":"completed","progress":100,"input_refs_json":[],
+                "output_refs_json":[],"provider_id":null,"error_code":null,
+                "error_message":null,"attempt_no":1,"started_at":null,
+                "finished_at":null,"created_at":"2026-10-20T00:00:00Z",
+                "updated_at":"2026-10-20T00:00:00Z"
+            }),
+        )
+    }
+
+    fn insert_jobs(storage: &Storage, ids: &[String], project_id: &str) {
+        for chunk in ids.chunks(1000) {
+            genesis_adapter::commit_rows(
+                storage,
+                chunk.iter().map(|id| job_fixture(id, project_id)).collect(),
+            )
+            .unwrap();
+        }
+    }
+
+    fn job_ids(page: &Value) -> Vec<String> {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["job_id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// Lists every page, returning the ids in order and the rows each call
+    /// read from storage.
+    fn list_all(storage: &Storage, grant: &Grant, base: Value) -> (Vec<String>, Vec<usize>) {
+        let mut ids = Vec::new();
+        let mut reads = Vec::new();
+        let mut arguments = base;
+        job_list_scan_probe::take();
+        loop {
+            let page = list_jobs_for_grant(storage, grant, &arguments).unwrap();
+            reads.push(job_list_scan_probe::take());
+            ids.extend(job_ids(&page));
+            match page["next_cursor"].as_str() {
+                Some(cursor) => arguments["cursor"] = json!(cursor),
+                None => return (ids, reads),
+            }
+        }
+    }
+
+    fn bounded_list_fixture(projects: &[&str]) -> (tempfile::TempDir, Arc<Storage>, Grant) {
+        let (directory, storage) = open_storage();
+        insert_grant(
+            &storage,
+            "grant-seek",
+            "seek-token",
+            "workspace-test",
+            &["workspace.read"],
+            projects,
+        );
+        insert_projects(&storage, &["project-a", "project-b", "project-hidden"]);
+        let grant = grant_by_id(&storage, "grant-seek").unwrap();
+        (directory, storage, grant)
+    }
+
+    #[test]
+    fn job_list_seek_uses_the_primary_key_index_without_offset_or_sort() {
+        let (_directory, storage) = open_storage();
+        let columns = [
+            "id",
+            "project_id",
+            "type",
+            "status",
+            "created_at",
+            "updated_at",
+        ];
+        for has_after_id in [true, false] {
+            let sql = genesis_adapter::keyed_page_sql("jobs", &columns, has_after_id).unwrap();
+            assert!(!sql.to_ascii_uppercase().contains("OFFSET"), "{sql}");
+            assert!(sql.ends_with(if has_after_id {
+                "WHERE \"id\" > ?1 ORDER BY \"id\" LIMIT ?2"
+            } else {
+                "ORDER BY \"id\" LIMIT ?1"
+            }));
+            let mut params = Vec::new();
+            if has_after_id {
+                params.push(json!("job-cursor"));
+            }
+            params.push(json!(MAX_JOB_SCAN_ROWS_PER_REQUEST + 1));
+            let plan = storage
+                .query_sql(&format!("EXPLAIN QUERY PLAN {sql}"), params)
+                .expect("query plan for the keyed job seek");
+            let details = plan
+                .iter()
+                .filter_map(|row| row["detail"].as_str())
+                .collect::<Vec<_>>()
+                .join(" | ");
+            assert!(details.contains("USING INDEX"), "{details}");
+            assert!(!details.contains("TEMP B-TREE"), "{details}");
+            if has_after_id {
+                assert!(
+                    details.contains("SEARCH") && details.contains("(id>?)"),
+                    "{details}"
+                );
+            }
+        }
+        assert!(genesis_adapter::keyed_page_sql("jobs; DROP", &columns, true).is_err());
+        assert!(genesis_adapter::keyed_page_sql("jobs", &["id\""], true).is_err());
+    }
+
+    #[test]
+    fn job_list_reads_are_bounded_at_any_depth() {
+        let (_directory, storage, grant) = bounded_list_fixture(&["project-a"]);
+        let ids = (0..2_500)
+            .map(|index| format!("job-{index:05}"))
+            .collect::<Vec<_>>();
+        insert_jobs(&storage, &ids, "project-a");
+
+        let (listed, reads) = list_all(&storage, &grant, json!({"page_size":100}));
+        assert_eq!(listed, ids, "every job once, in primary-key order");
+        assert_eq!(reads.len(), 25);
+        // Each full page reads its 100 rows plus one lookahead row, however
+        // deep the cursor is; the last page reads only what remains.
+        assert!(reads[..24].iter().all(|&rows| rows == 101), "{reads:?}");
+        assert_eq!(reads[24], 100);
+
+        // A cursor deep in the history still costs one small bounded seek.
+        let deep = encode_job_cursor(&grant.id, None, Some("job-02399")).unwrap();
+        job_list_scan_probe::take();
+        let deep_page =
+            list_jobs_for_grant(&storage, &grant, &json!({"page_size":5,"cursor":deep})).unwrap();
+        assert_eq!(job_list_scan_probe::take(), 6);
+        assert_eq!(job_ids(&deep_page), ids[2_400..2_405]);
+    }
+
+    #[test]
+    fn job_list_scan_budget_counts_rows_of_other_projects() {
+        let (_directory, storage, grant) = bounded_list_fixture(&["project-a", "project-b"]);
+        let other = (0..MAX_JOB_SCAN_ROWS_PER_REQUEST + 50)
+            .map(|index| format!("a-{index:05}"))
+            .collect::<Vec<_>>();
+        insert_jobs(&storage, &other, "project-b");
+        insert_jobs(&storage, &["z-target".to_owned()], "project-a");
+
+        let (listed, reads) = list_all(
+            &storage,
+            &grant,
+            json!({"project_id":"project-a","page_size":10}),
+        );
+        assert_eq!(listed, ["z-target"]);
+        assert_eq!(reads, [MAX_JOB_SCAN_ROWS_PER_REQUEST as usize + 1, 51]);
+        assert!(reads
+            .iter()
+            .all(|&rows| rows <= MAX_JOB_SCAN_ROWS_PER_REQUEST as usize + 1));
+    }
+
+    #[test]
+    fn job_list_cursor_is_stable_across_inserts_and_deletes() {
+        let (_directory, storage, grant) = bounded_list_fixture(&["project-a"]);
+        let initial = ["job-b", "job-d", "job-f", "job-h"].map(str::to_owned);
+        insert_jobs(&storage, &initial, "project-a");
+
+        let first = list_jobs_for_grant(&storage, &grant, &json!({"page_size":2})).unwrap();
+        assert_eq!(job_ids(&first), ["job-b", "job-d"]);
+        let cursor = first["next_cursor"].as_str().unwrap().to_owned();
+
+        // Rows inserted before the cursor, and a deleted already-returned row,
+        // must not shift the continuation; a row after the cursor appears once.
+        insert_jobs(
+            &storage,
+            &["job-a".to_owned(), "job-c".to_owned()],
+            "project-a",
+        );
+        insert_jobs(&storage, &["job-e".to_owned()], "project-a");
+        genesis_adapter::commit_rows(&storage, vec![genesis_adapter::delete("jobs", "job-b")])
+            .unwrap();
+        // The cursor's own row may disappear too; the seek key still orders.
+        genesis_adapter::commit_rows(&storage, vec![genesis_adapter::delete("jobs", "job-d")])
+            .unwrap();
+
+        let (rest, _) = list_all(&storage, &grant, json!({"page_size":2,"cursor":cursor}));
+        assert_eq!(rest, ["job-e", "job-f", "job-h"]);
+
+        // Replaying the same cursor gives the same continuation.
+        let replay =
+            list_jobs_for_grant(&storage, &grant, &json!({"page_size":2,"cursor":cursor})).unwrap();
+        assert_eq!(job_ids(&replay), ["job-e", "job-f"]);
+    }
+
+    #[test]
+    fn job_list_last_page_and_empty_results_have_no_cursor() {
+        let (_directory, storage, grant) = bounded_list_fixture(&["project-a", "project-b"]);
+
+        let empty = list_jobs_for_grant(&storage, &grant, &json!({})).unwrap();
+        assert_eq!(empty, json!({"items":[],"next_cursor":null}));
+        let empty_project =
+            list_jobs_for_grant(&storage, &grant, &json!({"project_id":"project-b"})).unwrap();
+        assert_eq!(empty_project, json!({"items":[],"next_cursor":null}));
+
+        let ids = (0..4)
+            .map(|index| format!("job-{index}"))
+            .collect::<Vec<_>>();
+        insert_jobs(&storage, &ids, "project-a");
+        insert_jobs(&storage, &["job-hidden".to_owned()], "project-hidden");
+
+        // An exactly full last page does not promise more.
+        let first = list_jobs_for_grant(&storage, &grant, &json!({"page_size":2})).unwrap();
+        let cursor = first["next_cursor"].as_str().unwrap().to_owned();
+        let last =
+            list_jobs_for_grant(&storage, &grant, &json!({"page_size":2,"cursor":cursor})).unwrap();
+        assert_eq!(job_ids(&last), ["job-2", "job-3"]);
+        assert!(last["next_cursor"].is_null());
+
+        let whole = list_jobs_for_grant(&storage, &grant, &json!({"page_size":4})).unwrap();
+        assert_eq!(job_ids(&whole), ids);
+        assert!(whole["next_cursor"].is_null());
+
+        // A project-filtered cursor is bound to that filter and rejects reuse
+        // under another one.
+        let filtered = list_jobs_for_grant(
+            &storage,
+            &grant,
+            &json!({"project_id":"project-a","page_size":1}),
+        )
+        .unwrap();
+        let filtered_cursor = filtered["next_cursor"].as_str().unwrap();
+        assert!(decode_job_cursor(filtered_cursor, &grant.id, Some("project-b")).is_err());
+        assert!(decode_job_cursor(filtered_cursor, &grant.id, None).is_err());
+        let err = list_jobs_for_grant(
+            &storage,
+            &grant,
+            &json!({"project_id":"project-b","cursor":filtered_cursor}),
+        )
+        .unwrap_err();
+        assert_eq!(err["code"], "validation.failed");
+    }
+
+    #[test]
+    fn job_list_enforces_page_size_bounds_and_default() {
+        let (_directory, storage, grant) = bounded_list_fixture(&["project-a"]);
+        let ids = (0..120)
+            .map(|index| format!("job-{index:03}"))
+            .collect::<Vec<_>>();
+        insert_jobs(&storage, &ids, "project-a");
+
+        for page_size in [0, 101, 1_000] {
+            let err =
+                list_jobs_for_grant(&storage, &grant, &json!({"page_size":page_size})).unwrap_err();
+            assert_eq!(err["code"], "validation.failed");
+        }
+        let default = list_jobs_for_grant(&storage, &grant, &json!({})).unwrap();
+        assert_eq!(job_ids(&default), ids[..20]);
+        let minimum = list_jobs_for_grant(&storage, &grant, &json!({"page_size":1})).unwrap();
+        assert_eq!(job_ids(&minimum), ids[..1]);
+        assert!(minimum["next_cursor"].is_string());
+        let maximum = list_jobs_for_grant(&storage, &grant, &json!({"page_size":100})).unwrap();
+        assert_eq!(job_ids(&maximum), ids[..100]);
+        let maximum_cursor = maximum["next_cursor"].as_str().unwrap();
+        let rest = list_jobs_for_grant(
+            &storage,
+            &grant,
+            &json!({"page_size":100,"cursor":maximum_cursor}),
+        )
+        .unwrap();
+        assert_eq!(job_ids(&rest), ids[100..]);
+        assert!(rest["next_cursor"].is_null());
+    }
+
+    #[test]
+    fn job_list_cursor_is_sealed_and_bound_to_grant_and_filter() {
+        use base64::Engine;
+        let (_directory, storage, grant) = bounded_list_fixture(&["project-a", "project-b"]);
+        insert_grant(
+            &storage,
+            "grant-other",
+            "other-token",
+            "workspace-test",
+            &["workspace.read"],
+            &["project-a", "project-b"],
+        );
+        let other_grant = grant_by_id(&storage, "grant-other").unwrap();
+        // The filtered page fills only after scanning a row of a project
+        // outside the grant, so the real cursor's seek key is that hidden id.
+        insert_jobs(
+            &storage,
+            &["job-1".to_owned(), "job-2".to_owned()],
+            "project-a",
+        );
+        let hidden_id = "job-3-hidden-7f1c2d9e";
+        insert_jobs(&storage, &[hidden_id.to_owned()], "project-hidden");
+        insert_jobs(&storage, &["job-5".to_owned()], "project-a");
+        let filter = json!({"project_id":"project-a","page_size":2});
+
+        let page = list_jobs_for_grant(&storage, &grant, &filter).unwrap();
+        assert_eq!(job_ids(&page), ["job-1", "job-2"]);
+        let cursor = page["next_cursor"].as_str().unwrap().to_owned();
+        assert_eq!(
+            decode_job_cursor(&cursor, &grant.id, Some("project-a")).unwrap(),
+            Some(hidden_id.to_owned())
+        );
+        assert!(!cursor.contains(hidden_id));
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(&cursor)
+            .unwrap();
+        for needle in [hidden_id, "job-", "offset", "last_scanned_id", "grant-seek"] {
+            assert!(
+                !bytes.windows(needle.len()).any(|w| w == needle.as_bytes()),
+                "cursor bytes reveal {needle}"
+            );
+        }
+        let mut next = filter.clone();
+        next["cursor"] = json!(cursor);
+        let rest = list_jobs_for_grant(&storage, &grant, &next).unwrap();
+        assert_eq!(job_ids(&rest), ["job-5"]);
+        assert!(rest["next_cursor"].is_null());
+
+        // Tampering with any byte, another grant, or another filter is refused
+        // with the existing invalid-cursor error.
+        let mut tampered = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(&cursor)
+            .unwrap();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 1;
+        let tampered = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(tampered);
+        let forged = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(br#"{"version":2,"last_scanned_id":"job-1"}"#);
+        for (who, arguments) in [
+            (&grant, json!({"project_id":"project-a","cursor":tampered})),
+            (&grant, json!({"project_id":"project-a","cursor":forged})),
+            (
+                &grant,
+                json!({"project_id":"project-a","cursor":"not base64!"}),
+            ),
+            (
+                &other_grant,
+                json!({"project_id":"project-a","cursor":cursor.clone()}),
+            ),
+            (
+                &grant,
+                json!({"project_id":"project-b","cursor":cursor.clone()}),
+            ),
+            (&grant, json!({"cursor":cursor.clone()})),
+        ] {
+            let err = list_jobs_for_grant(&storage, who, &arguments).unwrap_err();
+            assert_eq!(err["code"], "validation.failed", "{arguments}");
+            assert_eq!(err["message"], "cursor is invalid");
+        }
+        assert!(decode_job_cursor(&cursor, &grant.id, Some("project-a")).is_ok());
+        assert!(decode_job_cursor(&cursor, &other_grant.id, Some("project-a")).is_err());
+    }
+
+    #[test]
+    fn job_cursor_encoding_applies_the_decode_id_limit() {
+        let at_limit = "j".repeat(MAX_JOB_CURSOR_ID_BYTES);
+        let cursor = encode_job_cursor("grant-x", None, Some(&at_limit)).unwrap();
+        assert_eq!(
+            decode_job_cursor(&cursor, "grant-x", None).unwrap(),
+            Some(at_limit)
+        );
+        let over_limit = "j".repeat(MAX_JOB_CURSOR_ID_BYTES + 1);
+        assert!(encode_job_cursor("grant-x", None, Some(&over_limit)).is_err());
+        assert!(encode_job_cursor("grant-x", None, Some("")).is_err());
+
+        // A list whose continuation would need an over-long seek key fails
+        // with an error instead of returning a cursor that never opens.
+        let (_directory, storage, grant) = bounded_list_fixture(&["project-a"]);
+        let long_id = format!("job-{}", "x".repeat(MAX_JOB_CURSOR_ID_BYTES));
+        insert_jobs(&storage, &[long_id, "zz-next".to_owned()], "project-a");
+        let err = list_jobs_for_grant(&storage, &grant, &json!({"page_size":1})).unwrap_err();
+        assert_eq!(err["code"], "storage.unavailable");
+        let whole = list_jobs_for_grant(&storage, &grant, &json!({"page_size":2})).unwrap();
+        assert_eq!(whole["items"].as_array().unwrap().len(), 2);
+        assert!(whole["next_cursor"].is_null());
     }
 }

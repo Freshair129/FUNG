@@ -3729,7 +3729,7 @@ pub(crate) const ROUTED_TRANSCRIPTION_BLOCKED_REASON: &str =
     "มีแหล่งเสียงที่ถูกกักกัน จึงไม่สร้างคำถอดความรวมสำหรับการบันทึกนี้";
 
 pub(crate) const ROUTED_TRANSCRIPTION_REVOKED_REASON: &str =
-    "สิทธิ์เข้าถึงแหล่งเสียงถูกเพิกถอนระหว่างถอดความ จึงหยุดเผยแพร่คำถอดความเพิ่มเติม";
+    "การถอดความหยุดลง เพราะสิทธิ์เข้าถึงแหล่งเสียงถูกเพิกถอนระหว่างถอดความ (เช่น เริ่มบันทึกใหม่) ส่วนที่ถอดแล้วยังอยู่ครบ เมื่อไม่มีการบันทึกที่กำลังทำงาน ให้กด \"ถอดส่วนที่ขาด\" เพื่อทำต่อ";
 const ROUTED_TRANSCRIPTION_REVOKED_SENTINEL: &str = "ROUTED_TRANSCRIPTION_REVOKED";
 
 #[derive(Debug)]

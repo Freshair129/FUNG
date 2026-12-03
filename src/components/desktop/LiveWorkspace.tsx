@@ -9,6 +9,15 @@ import {
 } from "../../tauri";
 import type { LiveSegmentEvent } from "../../tauri";
 import type { MeetingSummaries, SummaryRow } from "../../lib/meetingSummaries";
+import {
+  canRestoreOver,
+  labelAfterAppChange,
+  loadRoutedPlan,
+  restoreRoutedPlan,
+  routeRestoreNote,
+  ROUTED_MICROPHONE_RESTORE_NOTE,
+  saveRoutedPlan,
+} from "../../lib/routedPlanMemory";
 import type {
   ApplicationIdentity,
   CaptureRoute,
@@ -57,6 +66,10 @@ type RoutedRouteDraft = {
   endpointId: string;
   label: string;
   sourceId: string;
+  /** Why a remembered route could not be restored as it was (#129). */
+  restoreNote?: string | null;
+  /** The row came from the remembered plan; its label is the user's text. */
+  restored?: boolean;
 };
 
 type RoutedMicrophoneDraft = {
@@ -527,6 +540,9 @@ export function LiveWorkspace({
   const [routeStatusLoading, setRouteStatusLoading] = useState(true);
   const [routedCompletedMessage, setRoutedCompletedMessage] = useState<string | null>(null);
   const [routedSourceLabels, setRoutedSourceLabels] = useState<Record<string, string>>({});
+  const [routedMicrophoneRestoreNote, setRoutedMicrophoneRestoreNote] = useState<string | null>(null);
+  const [routedPlanRestored, setRoutedPlanRestored] = useState(false);
+  const routedPlanRestoreAttemptedRef = useRef(false);
   const routeInventoryInitialReadRef = useRef(false);
   const routeInventoryRequestRef = useRef(0);
   const [waveformHistory, setWaveformHistory] = useState<{ mic: number[]; system: number[] }>({
@@ -597,6 +613,71 @@ export function LiveWorkspace({
     routeInventoryInitialReadRef.current = true;
     void readRouteInventory(captureDevices.applications.map((application) => application.processId));
   }, [captureDevices, readRouteInventory]);
+
+  // #129: bring back the last validated plan once, after the first inventory
+  // read, unless a routed recording is already running or the user has
+  // started editing. The restored drafts carry fresh source ids and no
+  // validation, so Start stays disabled until "ตรวจเส้นทาง" passes again.
+  useEffect(() => {
+    if (routedPlanRestoreAttemptedRef.current) return;
+    if (routeStatusLoading || routeInventoryLoading || !routeInventory || !captureDevices) return;
+    routedPlanRestoreAttemptedRef.current = true;
+    if (routedActive) return;
+    if (!canRestoreOver(routeDrafts, routedMicrophone.endpointId, routedActive)) return;
+    const saved = loadRoutedPlan();
+    if (!saved) return;
+    const identities = new Map<number, ApplicationIdentity>();
+    for (const process of routeInventory.processes) {
+      const identity = knownObservation(process.identity);
+      if (identity) identities.set(process.pid, identity);
+    }
+    const defaults = knownObservation(routeInventory.defaults);
+    const restored = restoreRoutedPlan(saved, {
+      applications: captureDevices.applications.flatMap((application) => {
+        const identity = identities.get(application.processId);
+        return identity ? [{ processId: application.processId, imagePath: identity.imagePath }] : [];
+      }),
+      endpointIds: routeInventory.endpoints
+        .filter((endpoint) => knownObservation(endpoint.state) === "active")
+        .map((endpoint) => endpoint.id),
+      defaultEndpointIds: defaults ? Object.values(defaults) : [],
+      inputIds: routeInventory.inputs
+        .filter((endpoint) => knownObservation(endpoint.state) === "active")
+        .map((endpoint) => endpoint.id),
+    });
+    let drafts: RoutedRouteDraft[];
+    let microphone: RoutedMicrophoneDraft;
+    try {
+      drafts = restored.routes.map((route) => ({
+        processId: route.processId,
+        endpointId: route.endpointId,
+        label: route.label,
+        sourceId: crypto.randomUUID(),
+        restoreNote: routeRestoreNote(route),
+        restored: true,
+      }));
+      microphone = {
+        endpointId: restored.microphoneEndpointId,
+        sourceId: restored.microphoneEndpointId ? crypto.randomUUID() : "",
+      };
+    } catch {
+      return;
+    }
+    setRouteDrafts(drafts);
+    setRoutedMicrophone(microphone);
+    setRoutedMicrophoneRestoreNote(restored.microphoneMissing ? ROUTED_MICROPHONE_RESTORE_NOTE : null);
+    setRoutedPlanRestored(true);
+    setRouteValidation(null);
+    setRouteValidationPlanKey(null);
+  }, [
+    captureDevices,
+    routeDrafts,
+    routeInventory,
+    routeInventoryLoading,
+    routeStatusLoading,
+    routedActive,
+    routedMicrophone.endpointId,
+  ]);
 
   useEffect(() => {
     let current = true;
@@ -980,8 +1061,11 @@ export function LiveWorkspace({
     setRouteDrafts((drafts) => drafts.map((draft, rowIndex) => {
       if (rowIndex !== index) return draft;
       const next = { ...draft, ...patch, sourceId };
+      if (applicationChanged || endpointChanged) {
+        next.restoreNote = null;
+      }
       if (applicationChanged) {
-        next.label = defaultLabel;
+        next.label = labelAfterAppChange(draft, defaultLabel);
       }
       if (patch.label !== undefined) {
         next.label = patch.label.slice(0, 64);
@@ -998,6 +1082,7 @@ export function LiveWorkspace({
         endpointId,
         sourceId: endpointId ? crypto.randomUUID() : "",
       });
+      setRoutedMicrophoneRestoreNote(null);
       invalidateRouteValidation();
     } catch {
       setRouteError("เบราว์เซอร์นี้สร้างรหัสไมโครโฟนแบบ UUID ไม่ได้");
@@ -1048,6 +1133,8 @@ export function LiveWorkspace({
       if (routePlanKeyRef.current !== planKey) return;
       setRouteValidation(validated);
       setRouteValidationPlanKey(planKey);
+      // #129: remember only what passed validation.
+      saveRoutedPlan(plan);
     } catch (error) {
       if (routePlanKeyRef.current === planKey) setRouteError(routeErrorText(error));
     } finally {
@@ -1383,6 +1470,14 @@ export function LiveWorkspace({
                         ))}
                       </select>
                     </label>
+                    {routedMicrophoneRestoreNote ? (
+                      <p className="live-workspace__device-issue" role="status">{routedMicrophoneRestoreNote}</p>
+                    ) : null}
+                    {routedPlanRestored && !routePlanIsValidated ? (
+                      <p className="live-workspace__muted" role="status">
+                        นำเส้นทางล่าสุดกลับมาแล้ว · ตรวจเส้นทางอีกครั้งก่อนเริ่มบันทึก
+                      </p>
+                    ) : null}
                     {routeDrafts.map((draft, index) => {
                       const otherEndpointIds = new Set(routeDrafts
                         .filter((_, rowIndex) => rowIndex !== index)
@@ -1407,6 +1502,9 @@ export function LiveWorkspace({
                               >ลบเส้นทาง</button>
                             ) : null}
                           </div>
+                          {draft.restoreNote ? (
+                            <p className="live-workspace__device-issue" role="status">{draft.restoreNote}</p>
+                          ) : null}
                           <label className="live-workspace__field live-workspace__field--stacked">
                             <span>แอป</span>
                             <select

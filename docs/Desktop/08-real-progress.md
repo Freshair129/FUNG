@@ -1,7 +1,7 @@
 ---
-version: "0.3.56b"
+version: "0.3.57b"
 created_at: "2026-07-05T13:15:00+07:00,ATHER"
-last_update: "2026-11-01"
+last_update: "2026-12-03"
 
 status: "beta"
 superseded_by: null
@@ -12,6 +12,35 @@ attributes:
 ---
 
 # 08 - Real Progress
+
+## Merged since 2026-11-01 — status as of 2026-12-03
+
+Source of record: `git log --merges origin/main` at `85c7c0e` and the merged PR
+list. Everything below is merged to `main` and verified at source/test level only
+(Rust, frontend and script tests, CI). No installed-app, hardware or owner
+acceptance is recorded for it: the newest report in
+[implementation-reports](../verification/implementation-reports/) is dated
+2026-11-07, and no passing E5 endpoint report exists. The two installed audio
+gates (PID and endpoint) stay open; nothing is tagged or released after v0.1.1.
+Statements about installed runs below come from PR descriptions, not from
+verification reports. Dates are GitHub UTC merge times.
+
+| Area | Merged | State |
+| --- | --- | --- |
+| Routed capture fixes from E5 installed reruns | PR #108, #109, #111, #114, #116 (2026-11-08/09); #123, #124, #132, #133, #136 (2026-11-25/26) | Fixes for #106, #107, #110, #113, #115, #125, #126, #135 and fresh source ids; #112 diagnostics only. Source/test. The fixed build has not been re-run through E5. #136 pins GenesisBlock `41e026b`; a >11 min installed recording was not run. #134 and #112 remain open |
+| Diarization in-app add-on (#137) | PR #138 spec, #141 (2026-11-26/27) | Install, token, gated-model fetch, remove from Settings. PR #141 reports an installed NSIS UAT on a separate identity (install, cancel, links, bad token, remove); it is not a verification report. Real token, model download and diarizing a real recording not verified. Licence audit: [report](../verification/2026-11-26-diarization-runtime-licence-audit.md) |
+| Meeting tasks P1–P4 | PR #143 spec, #144, #145, #146, #147 (2026-11-28/29) | P1 local confirm/assign, P2 CSV and Minute of Note `.md`, P3 Zuri, P4 Trello and Notion; Jira deferred. Dispatch off by default (`FUNG_TASK_DISPATCH*` flags). Tested with fake transports; no real Zuri/Trello/Notion, no Excel or installed check. Spec [v0.5.0](../specs/2026-11-27-meeting-task-assignment-and-dispatch.md) |
+| Voice identity P0–P3b | PR #149, #150, #151, #158 (2026-12-02) | P0 spec/contract, P1 roster and confirmed-name resolver (not tried in the running app), P2 offline qualification harness, P3b embedding worker not called by the app. Model qualification NOT_RUN; ECAPA worker path not run. Plans: [P1](../plans/2026-12-01-voice-identity-p1-roster-and-resolver.md), [P2](../plans/2026-12-01-voice-identity-p2-qualification-harness.md) |
+| Fixes #127, #128, #131, #129 and runbook #130 | PR #153, #154, #155, #159 (2026-12-02/03); #157 docs | Summary schema-echo failure, stale banner after long transcription, queued-job wait reason, routed plan restore and close-time wait notice; E5 runbook 0.1.1b. Source/test. PR #159 lists a manual installed test as needed before release |
+| Brand and UI | PR #139, #140 (2026-11-27) | App icons, breathing glow, home hero art. Checked in a dev browser only |
+| CI | PR #142 (2026-11-28) | Dependabot `/scripts` Python 3.11 pin; unconfirmed by a Dependabot run |
+
+In review, not done: PR #156 (voice identity P3a), #148 (meeting-task dispatch
+contract alignment), #152 (dependency bump). Open issues: #134, #112, #94, #79,
+#81, #82. The 2026-11-01 sections below remain the latest PID and installed
+audio evidence. The plan [endpoint-first release plan](../plans/2026-11-07-endpoint-first-release-plan.md)
+checklists were not re-ticked here. The version numbers 0.3.54b to 0.3.56b have
+no changelog rows in this file.
 
 ## PID Resume packet localization — 2026-11-01
 
@@ -1993,6 +2022,11 @@ Screenshot artifacts from the latest UI validation:
 
 ## Version Diff
 
+### `0.3.56b` → `0.3.57b`
+
+- Record work merged to `main` from 2026-11-01 to 2026-12-03 at source/test level only;
+  keep installed, hardware and owner gates open and mark open PRs as in review.
+
 ### `0.3.52b` → `0.3.53b`
 
 - Record candidate routed playback/quarantine boundaries, reader RED and the
@@ -2322,6 +2356,7 @@ native/device/release acceptance.
 
 | Version | Date | Status | Summary | Commit Hash | Agent |
 |---------|------|--------|---------|-------------|-------|
+| 0.3.57b | 2026-12-03 | beta | Recorded merged work since 2026-11-01 (routed capture fixes, diarization add-on, meeting tasks P1–P4, voice identity P0–P3b, fixes #127–#131) as source/test verified only; installed and owner gates open; #156, #148, #152 in review. | 85c7c0e | Claude |
 | 0.3.53b | 2026-10-29 | beta | Routed playback candidate and source-reader RED remain at SDK query/authority boundary; isolated cross-process SDK lock test passes, but playback/quarantine and both full installed gates remain open. | see Git history | Codex |
 | 0.3.52b | 2026-10-29 | beta | Matched native stopped-client retention removes measured edges in the owned fixture, but three timeline gaps and exit101 keep the overall run FAIL; no arbitrary-PID repair or installed gate closure. | see Git history | Codex |
 | 0.3.51b | 2026-10-29 | beta | Readonly exact-HDMI engine-period admission finds only480frames/10ms at current48kHz; conditional audio study NOT_RUN. Productfff68af CI succeeds; PID/full endpoint installed gates stay open. | see Git history | Codex |

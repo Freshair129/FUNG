@@ -1,7 +1,7 @@
 ---
-version: "0.1.2b"
+version: "0.1.3b"
 created_at: "2026-11-07"
-last_update: "2026-11-07"
+last_update: "2026-12-03"
 status: "beta"
 superseded_by: null
 attributes:
@@ -58,6 +58,39 @@ needs no mic integration and installed acceptance passes in one session.
 
 #82 (reference dashboard layout) is not an M1 gate unless the owner adds it.
 
+### Status update — 2026-12-03
+
+The 2026-11-14 to 2026-11-21 window has passed without a release. v0.1.2 is not
+tagged or published. Gate states above are as of 2026-11-07/08; changes since
+then, from merged PRs and issues:
+
+- **E5 installed endpoint acceptance: not passed.** Installed reruns (for example
+  2026-11-25) found defects. Source fixes are merged (PR #108, #109, #111, #114,
+  #116, #123, #124, #132, #133, #136, and #159 for plan restore and close
+  wait), source/test verified only. There is no passing E5 report in
+  [verification](../verification/). Issue #134 (a new routed recording revokes
+  the previous transcription) and #112 (mid-recording guard failure) are open.
+  The runbook was updated by PR #157 (#130).
+- #94, #79 and #81 are still open. #82 is open and not an M1 gate.
+- Release notes, packaged build and the owner release actions are not started
+  as far as the repository shows ([backlog](BACKLOG.md) B-12 to B-14).
+
+**Merged outside the M1 gates** (all source/test verified; none installed-accepted
+or released; details and caveats in the [backlog](BACKLOG.md) B-41 to B-46):
+
+- In-app speaker diarization add-on (#137, PR #141).
+- Meeting tasks P1 to P4: local review, CSV/Minute of Note export, Zuri, Trello
+  and Notion dispatch, off by default (PR #144 to #147).
+- Voice identity P0 spec and contract, P1 roster and resolver, P2 qualification
+  harness, P3b embedding worker not wired into the app (PR #149, #150, #151, #158).
+- Fixes #127, #128, #131 (PR #153 to #155), brand icons and hero art.
+
+**In review, not done:** PR #156 (voice identity P3a), #148 (meeting-task
+dispatch contract alignment), #152 (dependency bump).
+
+These items are not scheduled in M1 to M3. Whether they join a release is an
+owner decision that this file does not record.
+
 ## M2 — Product MCP and routed MCP adapters
 
 **Goal:** finish the Product MCP roadmap stages (MCP-02 review onward) and
@@ -86,6 +119,7 @@ Plan: [master implementation plan](../plans/2026-08-09-fung-master-implementatio
 
 | Version | Date | Summary | Agent |
 | --- | --- | --- | --- |
+| 0.1.3b | 2026-12-03 | Added 2026-12-03 status update: M1 window passed, E5 not passed, merged work outside M1 gates, items in review. | Claude (lead) |
 | 0.1.2b | 2026-11-08 | E6 done; E5 candidate and runbook ready. | Claude (lead) |
 | 0.1.1b | 2026-11-07 | E2, E3, E4 done; mic in routed mode decided (E6). | Claude (lead) |
 | 0.1.0b | 2026-11-07 | First consolidated roadmap: M1 v0.1.2 endpoint-first, M2 MCP, M3 platform phases. | Claude (lead) |

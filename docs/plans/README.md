@@ -17,6 +17,7 @@ attributes:
 
 ## จุดอ้างอิงหลัก
 
+- [fung-cli read-only commands](2026-12-03-fung-cli-read-commands.md) — beta; `project list`, `transcript show`, `job list`, `summary list` over four new token-gated, loopback-only contract read routes; no write commands, GAP-11 scope still open.
 - [Product MCP MCP-05 — project, recording and transcript reads](2026-12-03-product-mcp-05-read-tools.md) — draft; `fung.project.list`, `fung.recording.list` and `fung.transcript.get` with grant-scoped bounded reads, sealed cursors and anonymous speaker labels. Summary/export lists deferred; MCP-05 stays IN_PROGRESS.
 - [Transcript export — TXT and JSON](2026-12-03-transcript-text-json-export.md) — beta; `export.render` also writes `transcript-<id>.txt/.json` (and `-named` only for opted-in unlocked runs) from the same cues as SRT/VTT.
 - [Voice identity P1 — roster and resolver](2026-12-01-voice-identity-p1-roster-and-resolver.md) — beta; meeting roster on `recording_participants` and confirmed names only in user-initiated export/summary while unlocked.

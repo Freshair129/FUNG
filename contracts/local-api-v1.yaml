@@ -1,5 +1,5 @@
-version: "0.1.0b"
-updated_at: "2026-07-05T10:35:00+07:00"
+version: "0.1.2b"
+updated_at: "2026-12-03T00:00:00+07:00"
 scope: "loopback-only local API"
 transport:
   protocol: "http"
@@ -85,10 +85,14 @@ resources:
     path: "/jobs"
     query:
       project_id: "string?"
-      status: "string?"
-      type: "string?"
+      status: "JobStatus?"
+      type: "string? (JobType or a later desktop job type)"
     response:
       items: "Job[]"
+    notes:
+      - "Newest 500 jobs after filtering, newest created_at first."
+      - "Unknown status or type values answer 400 INVALID_FILTER. Accepted types: JobType plus zoom.import, graph.build, transcript.retry, voice.identity.enroll."
+      - "Deliberate narrowing: in this list only, input_refs keep UUID-shaped ids and transcription-mode: refs, drop enrollment: refs, and replace every other value (source paths, URLs) with \"redacted:source\". GET /jobs/{job_id} is unchanged."
   - method: "GET"
     path: "/jobs/{job_id}"
     response:
@@ -253,3 +257,10 @@ enums:
     - "failed"
     - "retrying"
     - "cancelled"
+changelog:
+  - version: "0.1.2b"
+    date: "2026-12-03"
+    change: "Contract read routes accept the bearer header only (a ?token= query is refused with 401). GET /jobs also redacts output_refs and any error_message that looks like a path or URL. Agent change after a second independent review; not owner acceptance."
+  - version: "0.1.1b"
+    date: "2026-12-03"
+    change: "GET /jobs: 500-job bound, 400 on unknown status/type filters, and input_refs redaction of source paths and URLs in the list only. Agent change after independent security review; not owner acceptance."

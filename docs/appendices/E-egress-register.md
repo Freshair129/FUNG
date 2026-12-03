@@ -1,7 +1,7 @@
 ---
-version: "0.2.4c"
+version: "0.2.5b"
 created_at: "2026-09-21T03:45:30+07:00,RWANG,base-b336f33"
-last_update: "2026-11-29,Claude"
+last_update: "2026-12-03,Claude"
 status: "candidate"
 superseded_by: null
 attributes:
@@ -251,6 +251,13 @@ be — [§3.1](#31-the-transcription-worker-was-offline-by-habit-not-by-constrai
   (`external_mcp_commands.rs:607`). A schema variant with no implementation,
   failing closed. The *connector process itself* is of course unconstrained —
   FUNG bounds its time, output size, and capability set, not its sockets.
+- **`cli_client.rs` — `TcpStream::connect_timeout`.** The `fung-cli` read
+  commands (`project list`, `transcript show`, `job list`, `summary list`) call
+  the desktop's own loopback API (§2). The connect URL comes from
+  `FUNG_CONNECT_URL` and is refused before any connection unless its host is
+  `127.0.0.1`, `localhost` (pinned to `127.0.0.1`, never resolved) or `[::1]`;
+  the token is sent only as a bearer header to that address and never printed.
+  Same-machine reads, no bytes leave the PC.
 - **Backup.** `backup.rs`, `backup_archive.rs`, `backup_payload.rs`,
   `filesystem_backup.rs` contain no network primitive of any kind. Backup is
   filesystem-only; there is no upload path.
@@ -330,8 +337,8 @@ side, so they belong in the same register.
 |---|---|---|---|
 | `fungwire_server` (`:152`) | `0.0.0.0:0` | Noise + pairing | Job protocol |
 | Mobile gateway (`mobile.rs:2630`) | `0.0.0.0:0` **or** `127.0.0.1:0` | Per-session token | MCP tool surface |
-| `start_local_api` (`local_api.rs`) | `127.0.0.1:0` | Per-launch bearer token (`/` page and `/health` open) | `/recordings` list, `/recordings/{id}/audio`, `/recordings/{id}/transcript`, `/jobs/{id}`, `POST /recordings/import` (≤ 512 MB, runs the normal import → transcribe job on the uploaded file), the phone page at `/` |
-| `set_local_api_lan` (`local_api.rs`) | `0.0.0.0:0` **opt-in**, stoppable | Same token | Same routes, for a phone browser on the LAN |
+| `start_local_api` (`local_api.rs`) | `127.0.0.1:0` | Per-launch bearer token (`/` page and `/health` open) | `/recordings` list, `/recordings/{id}/audio`, `/recordings/{id}/transcript`, `/jobs/{id}`, `POST /recordings/import` (≤ 512 MB, runs the normal import → transcribe job on the uploaded file), the phone page at `/`; contract reads `/projects`, `/jobs`, `/transcripts/{project_id}`, `/summaries/{project_id}` (used by `fung-cli`, loopback only) |
+| `set_local_api_lan` (`local_api.rs`) | `0.0.0.0:0` **opt-in**, stoppable | Same token | Same routes, for a phone browser on the LAN, except the contract reads, which answer `403 LOOPBACK_REQUIRED` |
 | `auth_loopback_listen` (`auth_session.rs:2464`) | `127.0.0.1:0` | One-shot | OAuth callback |
 
 Both LAN binds are opt-in and unbound by default. The mobile gateway's LAN
@@ -497,6 +504,7 @@ Required negative verification: local-only zero new egress; no bytes before appl
 | 0.2.1b → 0.2.2b | Registered the in-app diarization add-on download, model fetch and fixed Hugging Face pages (§1.8). |
 | 0.2.2b → 0.2.3b | Registered confirmed-task dispatch to Zuri Mission Control over HTTPS (§1.11). |
 | 0.2.3b → 0.2.4b | Registered confirmed-task dispatch to Trello and Notion (§1.12). |
+| 0.2.4c → 0.2.5b | Declared the loopback-only `fung-cli` client (§1.9) and the four contract read routes on the local API listener (§2). |
 
 ## CHANGELOG
 
@@ -508,3 +516,4 @@ Required negative verification: local-only zero new egress; no bytes before appl
 | 0.2.2b | 2026-11-26 | candidate | Registered the user-initiated diarization add-on (PyPI wheels), `--fetch-only` model fetch and fixed Hugging Face page opener (#137). | pending | Claude |
 | 0.2.3b | 2026-11-29 | candidate | Registered the flag-gated, three-step dry-run/commit dispatch of confirmed tasks to Zuri (`task_dispatch.rs`). | d4921b7 | Claude |
 | 0.2.4b | 2026-11-29 | candidate | Registered the flag-gated, per-tracker dispatch of confirmed tasks to Trello and Notion (`task_trackers.rs`). | pending | Claude |
+| 0.2.5b | 2026-12-03 | candidate | Declared `cli_client.rs` loopback reads and the loopback-only `/projects`, `/jobs`, `/transcripts/{project_id}`, `/summaries/{project_id}` routes. | pending | Claude |

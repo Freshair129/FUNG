@@ -508,16 +508,37 @@ fn handle_stream(
     };
     let origin = request.header("origin").map(str::to_string);
     let cors = origin.as_deref().filter(|origin| origin_allowed(origin));
-    let response = if request
+    let response = respond(
+        &request,
+        stream.local_addr().ok(),
+        storage,
+        genesis_path,
+        control,
+        host,
+    );
+    write_response(&mut stream, response, cors);
+}
+
+/// The listener-aware half of request handling: loopback-only paths are
+/// refused when the connection arrived on a non-loopback local address (the
+/// opt-in LAN listener), everything else goes to [`route`].
+fn respond(
+    request: &Request,
+    local_addr: Option<std::net::SocketAddr>,
+    storage: &genesis_block_native::Storage,
+    genesis_path: &Path,
+    control: &LocalApiControl,
+    host: Option<&ImportHost>,
+) -> Response {
+    let loopback_only = request
         .path
         .starts_with(crate::meeting_task_manager::PREFIX)
-        && !integration_loopback(stream.local_addr().ok())
-    {
+        || is_contract_read_path(&request.path);
+    if loopback_only && !integration_loopback(local_addr) {
         Response::json("403 Forbidden", json!({"error":"LOOPBACK_REQUIRED"}))
     } else {
-        route(&request, storage, genesis_path, control, host)
-    };
-    write_response(&mut stream, response, cors);
+        route(request, storage, genesis_path, control, host)
+    }
 }
 
 fn integration_loopback(address: Option<std::net::SocketAddr>) -> bool {
@@ -646,6 +667,18 @@ pub(crate) fn route(
     if !authorized(request, &control.token) {
         return Response::json("401 Unauthorized", json!({"error": "AUTH_REQUIRED"}));
     }
+    if is_contract_read_path(&request.path) {
+        // Credentials never belong in these URLs: header only.
+        let header = request
+            .header("authorization")
+            .and_then(|v| v.strip_prefix("Bearer "));
+        if !header.is_some_and(|v| constant_time_eq(v.trim(), &control.token)) {
+            return Response::json("401 Unauthorized", json!({"error": "AUTH_REQUIRED"}));
+        }
+    }
+    if let Some(response) = contract_read_route(request, storage) {
+        return response;
+    }
     if request.path == "/recordings" {
         return match list_recordings(storage) {
             Ok(value) => Response::json("200 OK", value),
@@ -713,10 +746,385 @@ pub(crate) fn route(
                 "/recordings/{id}/audio?channel=mic|system|file",
                 "/recordings/{id}/transcript",
                 "/jobs/{id}",
+                "/projects",
+                "/jobs?project_id=&status=&type=",
+                "/transcripts/{project_id}",
+                "/summaries/{project_id}",
                 "POST /recordings/import"
             ]
         }),
     )
+}
+
+// ---------------------------------------------------------------------------
+// Contract read routes (contracts/local-api-v1.yaml)
+// ---------------------------------------------------------------------------
+//
+// Read-only routes the local API contract defines and `fung-cli` reads. They
+// sit behind the same per-launch token as every other route and, matching the
+// contract's "loopback-only" scope, are refused on the opt-in LAN listener
+// (see `handle_stream`). Bodies carry only the fields the contract types
+// list, in the contract's snake_case names.
+
+/// Whether `path` is one of the contract read routes kept off the LAN
+/// listener. `/jobs/{id}` predates them and keeps its existing behaviour.
+pub(crate) fn is_contract_read_path(path: &str) -> bool {
+    path == "/projects"
+        || path == "/jobs"
+        || path.starts_with("/transcripts/")
+        || path.starts_with("/summaries/")
+}
+
+fn single_segment<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+    path.strip_prefix(prefix)
+        .filter(|id| !id.is_empty() && !id.contains('/'))
+}
+
+fn ledger_failed(detail: impl ToString) -> Response {
+    Response::json(
+        "500 Internal Server Error",
+        json!({"error": "LEDGER_READ_FAILED", "detail": detail.to_string()}),
+    )
+}
+
+fn project_not_found() -> Response {
+    Response::json(
+        "404 Not Found",
+        json!({"error": "NOT_FOUND", "detail": "project not found"}),
+    )
+}
+
+/// Dispatches the contract read routes; `None` when `request` is not one.
+fn contract_read_route(
+    request: &Request,
+    storage: &genesis_block_native::Storage,
+) -> Option<Response> {
+    if request.path == "/projects" {
+        return Some(match list_projects(storage) {
+            Ok(items) => Response::json("200 OK", json!({ "items": items })),
+            Err(error) => ledger_failed(error),
+        });
+    }
+    if request.path == "/jobs" {
+        let filter = |key: &str| request.query.get(key).filter(|value| !value.is_empty());
+        let (project_id, status, job_type) =
+            (filter("project_id"), filter("status"), filter("type"));
+        if status.is_some_and(|value| !JOB_STATUSES.contains(&value.as_str())) {
+            return Some(invalid_filter("status"));
+        }
+        if job_type.is_some_and(|value| !JOB_TYPES.contains(&value.as_str())) {
+            return Some(invalid_filter("type"));
+        }
+        return Some(match crate::all_jobs_newest_first(storage) {
+            Ok(jobs) => {
+                let items: Vec<Value> = jobs
+                    .iter()
+                    .filter(|job| project_id.is_none_or(|id| &job.project_id == id))
+                    .filter(|job| status.is_none_or(|value| &job.status == value))
+                    .filter(|job| job_type.is_none_or(|value| &job.job_type == value))
+                    .take(JOB_LIST_LIMIT)
+                    .map(contract_job)
+                    .collect();
+                Response::json("200 OK", json!({ "items": items }))
+            }
+            Err(error) => ledger_failed(error),
+        });
+    }
+    if request.path.starts_with("/transcripts/") {
+        let Some(project_id) = single_segment(&request.path, "/transcripts/") else {
+            return Some(Response::json(
+                "404 Not Found",
+                json!({"error": "NOT_FOUND"}),
+            ));
+        };
+        return Some(project_transcript(storage, project_id));
+    }
+    if request.path.starts_with("/summaries/") {
+        let Some(project_id) = single_segment(&request.path, "/summaries/") else {
+            return Some(Response::json(
+                "404 Not Found",
+                json!({"error": "NOT_FOUND"}),
+            ));
+        };
+        return Some(project_summaries(storage, project_id));
+    }
+    None
+}
+
+fn project_exists(
+    storage: &genesis_block_native::Storage,
+    project_id: &str,
+) -> Result<bool, String> {
+    Ok(!genesis_adapter::query(
+        storage,
+        "projects",
+        &["id"],
+        vec![genesis_adapter::eq("projects", "id", json!(project_id))],
+        1,
+    )?
+    .is_empty())
+}
+
+/// `Project[]`, most recently updated first (the desktop list's order).
+fn list_projects(storage: &genesis_block_native::Storage) -> Result<Vec<Value>, String> {
+    let mut rows = genesis_adapter::query_all(
+        storage,
+        "projects",
+        &[
+            "id",
+            "name",
+            "storage_path",
+            "created_at",
+            "updated_at",
+            "active_recording_id",
+        ],
+        vec![],
+    )?;
+    rows.sort_by(|a, b| {
+        (
+            str_col(b, "projects", "updated_at"),
+            str_col(b, "projects", "created_at"),
+        )
+            .cmp(&(
+                str_col(a, "projects", "updated_at"),
+                str_col(a, "projects", "created_at"),
+            ))
+    });
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            Some(json!({
+                "id": str_col(row, "projects", "id")?,
+                "name": str_col(row, "projects", "name").unwrap_or_default(),
+                "storage_path": str_col(row, "projects", "storage_path").unwrap_or_default(),
+                "created_at": str_col(row, "projects", "created_at"),
+                "updated_at": str_col(row, "projects", "updated_at"),
+                "active_recording_id": str_col(row, "projects", "active_recording_id"),
+            }))
+        })
+        .collect())
+}
+
+/// Newest jobs `GET /jobs` returns after filtering, in the desktop list's
+/// order (newest `created_at` first).
+pub(crate) const JOB_LIST_LIMIT: usize = 500;
+
+/// `JobStatus` from the contract; the ledger's CHECK list is the same.
+const JOB_STATUSES: &[&str] = &[
+    "queued",
+    "running",
+    "paused",
+    "completed",
+    "failed",
+    "retrying",
+    "cancelled",
+];
+
+/// Job types the ledger can hold: the contract's `JobType` plus the types the
+/// desktop added since (`zoom.import`, `graph.build`, `transcript.retry`,
+/// `voice.identity.enroll`).
+const JOB_TYPES: &[&str] = &[
+    "recording.capture",
+    "recording.recover",
+    "audio.cleanup",
+    "audio.separate",
+    "transcript.transcribe",
+    "transcript.diarize",
+    "transcript.retry",
+    "summary.generate",
+    "intent.infer",
+    "export.render",
+    "zoom.import",
+    "graph.build",
+    "voice.identity.enroll",
+];
+
+/// Marker that replaces a redacted `input_refs` entry in `GET /jobs`.
+pub(crate) const REDACTED_SOURCE: &str = "redacted:source";
+
+fn invalid_filter(name: &str) -> Response {
+    Response::json(
+        "400 Bad Request",
+        json!({"error": "INVALID_FILTER", "detail": format!("unknown {name} filter value")}),
+    )
+}
+
+/// `GET /jobs` lists every job in one call, so its `input_refs` are narrowed
+/// to opaque references. Import jobs store the raw source path, and URL
+/// ingest stores the URL, which can be a signed URL carrying a secret
+/// (`create_import_job`). Before the list route a caller needed a job id to
+/// see one; `/jobs/{id}` still returns refs unchanged.
+///
+/// Kept: UUID-shaped ids and `transcription-mode:` refs. Dropped, as the
+/// product MCP does: `enrollment:` refs (a voice enrollment subject). Every
+/// other value becomes [`REDACTED_SOURCE`].
+pub(crate) fn redact_input_refs(refs: &[String]) -> Vec<String> {
+    refs.iter()
+        .filter(|value| !value.starts_with(crate::job_engine::ENROLLMENT_INPUT_PREFIX))
+        .map(|value| {
+            if value.starts_with("transcription-mode:") || Uuid::parse_str(value).is_ok() {
+                value.clone()
+            } else {
+                REDACTED_SOURCE.to_string()
+            }
+        })
+        .collect()
+}
+
+fn contract_job(job: &crate::Job) -> Value {
+    json!({
+        "id": job.id,
+        "project_id": job.project_id,
+        "type": job.job_type,
+        "status": job.status,
+        "progress": job.progress,
+        "input_refs": redact_input_refs(&job.input_refs),
+        "output_refs": redact_input_refs(&job.output_refs),
+        "provider_id": job.provider_id,
+        "error_code": job.error_code,
+        "error_message": redact_error_message(job.error_message.as_deref()),
+        "started_at": job.started_at,
+        "finished_at": job.finished_at,
+    })
+}
+
+/// Error text may quote the source path or a signed URL the job failed on;
+/// the bulk list withholds any message that looks like it carries one.
+fn redact_error_message(message: Option<&str>) -> Option<String> {
+    message.map(|text| {
+        if text.contains("://") || text.contains('/') || text.contains('\\') {
+            REDACTED_SOURCE.to_string()
+        } else {
+            text.to_string()
+        }
+    })
+}
+
+/// `speakers` and `segments` for every recording in the project, oldest
+/// recording first, each read through the recording-scoped `transcript_view`.
+fn project_transcript(storage: &genesis_block_native::Storage, project_id: &str) -> Response {
+    match project_exists(storage, project_id) {
+        Ok(true) => {}
+        Ok(false) => return project_not_found(),
+        Err(error) => return ledger_failed(error),
+    }
+    let speakers = match genesis_adapter::query_all(
+        storage,
+        "speakers",
+        &["id", "project_id", "key", "display_name", "confidence"],
+        vec![genesis_adapter::eq(
+            "speakers",
+            "project_id",
+            json!(project_id),
+        )],
+    ) {
+        Ok(rows) => rows
+            .iter()
+            .filter_map(|row| {
+                Some(json!({
+                    "id": str_col(row, "speakers", "id")?,
+                    "project_id": project_id,
+                    "key": str_col(row, "speakers", "key").unwrap_or_default(),
+                    "display_name": str_col(row, "speakers", "display_name").unwrap_or_default(),
+                    "confidence": row.get("speakers.confidence").and_then(Value::as_f64),
+                }))
+            })
+            .collect::<Vec<_>>(),
+        Err(error) => return ledger_failed(error),
+    };
+    let mut recordings = match genesis_adapter::query_all(
+        storage,
+        "recordings",
+        &["id", "created_at"],
+        vec![genesis_adapter::eq(
+            "recordings",
+            "project_id",
+            json!(project_id),
+        )],
+    ) {
+        Ok(rows) => rows,
+        Err(error) => return ledger_failed(error),
+    };
+    recordings.sort_by(|a, b| {
+        str_col(a, "recordings", "created_at").cmp(&str_col(b, "recordings", "created_at"))
+    });
+    let mut segments = Vec::new();
+    for recording_id in recordings
+        .iter()
+        .filter_map(|row| str_col(row, "recordings", "id"))
+    {
+        match crate::transcript_view(storage, project_id, &recording_id) {
+            Ok(view) => segments.extend(view.segments.iter().map(|segment| {
+                json!({
+                    "id": segment.id,
+                    "project_id": segment.project_id,
+                    "recording_id": segment.recording_id,
+                    "speaker_id": segment.speaker_id,
+                    "start_ms": segment.start_ms,
+                    "end_ms": segment.end_ms,
+                    "text": segment.text,
+                    "confidence": segment.confidence,
+                })
+            })),
+            Err(error) => return ledger_failed(error),
+        }
+    }
+    Response::json(
+        "200 OK",
+        json!({ "speakers": speakers, "segments": segments }),
+    )
+}
+
+/// `Summary[]` for the project, newest first.
+fn project_summaries(storage: &genesis_block_native::Storage, project_id: &str) -> Response {
+    match project_exists(storage, project_id) {
+        Ok(true) => {}
+        Ok(false) => return project_not_found(),
+        Err(error) => return ledger_failed(error),
+    }
+    let mut rows = match genesis_adapter::query_all(
+        storage,
+        "summaries",
+        &[
+            "id",
+            "kind",
+            "content",
+            "evidence_refs_json",
+            "model_run_id",
+            "created_at",
+        ],
+        vec![genesis_adapter::eq(
+            "summaries",
+            "project_id",
+            json!(project_id),
+        )],
+    ) {
+        Ok(rows) => rows,
+        Err(error) => return ledger_failed(error),
+    };
+    rows.sort_by(|a, b| {
+        str_col(b, "summaries", "created_at").cmp(&str_col(a, "summaries", "created_at"))
+    });
+    let items: Vec<Value> = rows
+        .iter()
+        .filter_map(|row| {
+            // Stored as a JSON array; older rows may hold it as JSON text.
+            let evidence_refs = match row.get("summaries.evidence_refs_json") {
+                Some(Value::Array(items)) => Value::Array(items.clone()),
+                Some(Value::String(text)) => serde_json::from_str(text).unwrap_or(json!([])),
+                _ => json!([]),
+            };
+            Some(json!({
+                "id": str_col(row, "summaries", "id")?,
+                "project_id": project_id,
+                "kind": str_col(row, "summaries", "kind").unwrap_or_default(),
+                "content": str_col(row, "summaries", "content").unwrap_or_default(),
+                "evidence_refs": evidence_refs,
+                "model_run_id": str_col(row, "summaries", "model_run_id").unwrap_or_default(),
+            }))
+        })
+        .collect();
+    Response::json("200 OK", json!({ "items": items }))
 }
 
 // ---------------------------------------------------------------------------
@@ -2992,5 +3400,357 @@ mod tests {
         }
         assert_eq!(Arc::strong_count(&storage), 1);
         drop(storage);
+    }
+
+    // -----------------------------------------------------------------------
+    // Contract read routes + fung-cli read commands
+    // -----------------------------------------------------------------------
+
+    const CLI_TOKEN: &str = "clitoken0123456789abcdef";
+
+    fn cli_control() -> LocalApiControl {
+        LocalApiControl {
+            bind: "127.0.0.1:1".to_string(),
+            token: CLI_TOKEN.to_string(),
+            lan: None,
+        }
+    }
+
+    /// `seed` plus speakers, transcript segments on both recordings, two
+    /// jobs and a summary, so every read route has rows to return.
+    fn seed_reads(storage: &Storage, project_dir: &Path) {
+        seed(storage, project_dir);
+        genesis_adapter::commit_rows(
+            storage,
+            vec![
+                genesis_adapter::upsert(
+                    "projects",
+                    json!({"id": "p2", "name": "Empty", "storage_path": "s2", "active_recording_id": null, "created_at": "a", "updated_at": "a"}),
+                ),
+                genesis_adapter::upsert(
+                    "speakers",
+                    json!({"id": "spk-ann", "project_id": "p1", "key": "ann", "display_name": "Ann", "confidence": 0.8, "created_at": "t", "updated_at": "t"}),
+                ),
+                genesis_adapter::upsert(
+                    "transcript_segments",
+                    json!({"id": "seg-live", "project_id": "p1", "recording_id": "rec-live", "speaker_id": "spk-ann", "start_ms": 1000, "end_ms": 2000, "text": "live words", "confidence": 0.9, "created_at": "t", "updated_at": "t"}),
+                ),
+                genesis_adapter::upsert(
+                    "transcript_segments",
+                    json!({"id": "seg-import", "project_id": "p1", "recording_id": "rec-import", "speaker_id": null, "start_ms": 61_000, "end_ms": 62_000, "text": "imported words", "confidence": null, "created_at": "t", "updated_at": "t"}),
+                ),
+                genesis_adapter::upsert(
+                    "jobs",
+                    json!({"id": "job-old", "project_id": "p1", "type": "transcript.transcribe", "status": "completed", "progress": 100, "input_refs_json": ["rec-import"], "output_refs_json": [], "provider_id": null, "error_code": null, "error_message": null, "attempt_no": 1, "started_at": null, "finished_at": null, "created_at": "2026-09-12T10:00:00Z", "updated_at": "t"}),
+                ),
+                genesis_adapter::upsert(
+                    "jobs",
+                    json!({"id": "job-new", "project_id": "p1", "type": "summary.generate", "status": "failed", "progress": 40, "input_refs_json": [], "output_refs_json": [], "provider_id": null, "error_code": "E", "error_message": "ollama down", "attempt_no": 1, "started_at": null, "finished_at": null, "created_at": "2026-09-13T10:00:00Z", "updated_at": "t"}),
+                ),
+                genesis_adapter::upsert(
+                    "model_providers",
+                    json!({"id": "prov", "label": "Ollama", "runtime_location": "local", "kind": "summary_intent", "enabled": true, "config_json": {}, "created_at": "t", "updated_at": "t"}),
+                ),
+                genesis_adapter::upsert(
+                    "model_runs",
+                    json!({"id": "run-1", "recording_id": "rec-live", "provider_id": "prov", "model_name": "m", "task_kind": "summary.generate:whole_story", "runtime_location": "local", "input_ref": "rec-live", "output_ref": "o", "parameters_json": {}, "created_at": "t"}),
+                ),
+                genesis_adapter::upsert(
+                    "summaries",
+                    json!({"id": "sum-1", "project_id": "p1", "kind": "whole_story", "content": "Budget talk", "evidence_refs_json": ["seg-live"], "model_run_id": "run-1", "created_at": "t", "updated_at": "t"}),
+                ),
+            ],
+        )
+        .expect("seed read rows");
+    }
+
+    fn run_cli(line: &str, connect_url: Option<&str>) -> (i32, String, String) {
+        let args: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = crate::cli_client::run(&args, connect_url, &mut out, &mut err);
+        let (out, err) = (
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+        );
+        assert!(
+            !out.contains(CLI_TOKEN) && !err.contains(CLI_TOKEN),
+            "the token must never be printed"
+        );
+        (code, out, err)
+    }
+
+    #[test]
+    fn contract_read_routes_need_the_token_and_return_contract_fields() {
+        let (dir, storage) = open_genesis();
+        seed_reads(&storage, &dir);
+        let control = control();
+        let bearer = [("Authorization", "Bearer secret-token")];
+        for path in ["/projects", "/jobs", "/transcripts/p1", "/summaries/p1"] {
+            assert!(is_contract_read_path(path), "{path}");
+            let denied = route(&get(path, &[]), &storage, &dir, &control, None);
+            assert_eq!(denied.status, "401 Unauthorized", "{path}");
+        }
+        assert!(!is_contract_read_path("/jobs/job-new"));
+        assert!(!is_contract_read_path("/recordings"));
+        // A token in the URL is not accepted on these routes.
+        let query_token = route(
+            &get("/projects?token=secret-token", &[]),
+            &storage,
+            &dir,
+            &control,
+            None,
+        );
+        assert_eq!(query_token.status, "401 Unauthorized");
+
+        let body = |path: &str| -> Value {
+            let response = route(&get(path, &bearer), &storage, &dir, &control, None);
+            assert_eq!(response.status, "200 OK", "{path}");
+            serde_json::from_slice(&response.body).unwrap()
+        };
+
+        let projects = body("/projects");
+        let first = &projects["items"][0];
+        assert_eq!(first["id"], "p1", "most recently updated first");
+        let mut keys: Vec<&str> = first
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "active_recording_id",
+                "created_at",
+                "id",
+                "name",
+                "storage_path",
+                "updated_at"
+            ]
+        );
+
+        let jobs = body("/jobs");
+        assert_eq!(jobs["items"][0]["id"], "job-new", "newest first");
+        assert_eq!(jobs["items"][0]["type"], "summary.generate");
+        assert!(jobs["items"][0].get("created_at").is_none());
+        let failed = body("/jobs?status=failed&project_id=p1");
+        assert_eq!(failed["items"].as_array().unwrap().len(), 1);
+        let typed = body("/jobs?type=transcript.transcribe");
+        assert_eq!(typed["items"][0]["id"], "job-old");
+        assert_eq!(body("/jobs?project_id=p2")["items"], json!([]));
+
+        let transcript = body("/transcripts/p1");
+        assert_eq!(transcript["speakers"][0]["display_name"], "Ann");
+        let ids: Vec<&str> = transcript["segments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|segment| segment["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["seg-import", "seg-live"], "oldest recording first");
+
+        let summaries = body("/summaries/p1");
+        assert_eq!(summaries["items"][0]["evidence_refs"], json!(["seg-live"]));
+        assert_eq!(summaries["items"][0]["model_run_id"], "run-1");
+        assert_eq!(body("/summaries/p2")["items"], json!([]));
+
+        for path in [
+            "/transcripts/missing",
+            "/summaries/missing",
+            "/transcripts/",
+            "/summaries/a/b",
+        ] {
+            let response = route(&get(path, &bearer), &storage, &dir, &control, None);
+            assert_eq!(response.status, "404 Not Found", "{path}");
+        }
+    }
+
+    #[test]
+    fn job_list_redacts_source_refs_validates_filters_and_is_bounded() {
+        let (dir, storage) = open_genesis();
+        seed(&storage, &dir);
+        let uuid = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+        let job = |id: &str, created_at: &str, refs: Value| {
+            genesis_adapter::upsert(
+                "jobs",
+                json!({"id": id, "project_id": "p1", "type": "transcript.transcribe", "status": "completed", "progress": 100, "input_refs_json": refs, "output_refs_json": [], "provider_id": null, "error_code": null, "error_message": null, "attempt_no": 1, "started_at": null, "finished_at": null, "created_at": created_at, "updated_at": "t"}),
+            )
+        };
+        let mut rows = vec![job(
+            "job-refs",
+            "2027-01-01T00:00:00Z",
+            json!([
+                r"C:\Users\me\Meetings\board.m4a",
+                "/home/me/board.wav",
+                "https://bucket.example/a.m4a?X-Amz-Signature=secret",
+                uuid,
+                "transcription-mode:detailed",
+                "enrollment:subject-1"
+            ]),
+        )];
+        for index in 0..(JOB_LIST_LIMIT + 5) {
+            rows.push(job(
+                &format!("job-bulk-{index:04}"),
+                &format!("2026-01-01T00:00:00.{index:04}Z"),
+                json!([]),
+            ));
+        }
+        genesis_adapter::commit_rows(&storage, rows).expect("seed jobs");
+        let control = control();
+        let bearer = [("Authorization", "Bearer secret-token")];
+        let call = |path: &str| route(&get(path, &bearer), &storage, &dir, &control, None);
+
+        let response = call("/jobs");
+        assert_eq!(response.status, "200 OK");
+        let body: Value = serde_json::from_slice(&response.body).unwrap();
+        let items = body["items"].as_array().unwrap();
+        assert_eq!(items.len(), JOB_LIST_LIMIT, "bounded to the newest jobs");
+        assert_eq!(items[0]["id"], "job-refs", "newest first");
+        assert_eq!(
+            items[0]["input_refs"],
+            json!([
+                REDACTED_SOURCE,
+                REDACTED_SOURCE,
+                REDACTED_SOURCE,
+                uuid,
+                "transcription-mode:detailed"
+            ])
+        );
+        let text = String::from_utf8_lossy(&response.body);
+        assert!(!text.contains("Signature") && !text.contains("board"));
+
+        // `/jobs/{id}` is unchanged: a caller holding the id still sees refs.
+        let single = call("/jobs/job-refs");
+        assert!(String::from_utf8_lossy(&single.body).contains("board.m4a"));
+
+        for path in [
+            "/jobs?status=exploded",
+            "/jobs?type=rm.rf",
+            "/jobs?status=FAILED",
+        ] {
+            let response = call(path);
+            assert_eq!(response.status, "400 Bad Request", "{path}");
+            assert!(String::from_utf8_lossy(&response.body).contains("INVALID_FILTER"));
+        }
+        assert_eq!(
+            call("/jobs?status=completed&type=graph.build").status,
+            "200 OK"
+        );
+    }
+
+    #[test]
+    fn contract_reads_are_refused_on_the_lan_listener() {
+        let (dir, storage) = open_genesis();
+        seed(&storage, &dir);
+        let control = control();
+        let bearer = [("Authorization", "Bearer secret-token")];
+        let lan = Some("192.168.1.20:4319".parse().unwrap());
+        let loopback = Some("127.0.0.1:4319".parse().unwrap());
+        for path in ["/projects", "/jobs", "/transcripts/p1", "/summaries/p1"] {
+            let request = get(path, &bearer);
+            let refused = respond(&request, lan, &storage, &dir, &control, None);
+            assert_eq!(refused.status, "403 Forbidden", "{path}");
+            assert!(String::from_utf8_lossy(&refused.body).contains("LOOPBACK_REQUIRED"));
+            let served = respond(&request, loopback, &storage, &dir, &control, None);
+            assert_eq!(served.status, "200 OK", "{path}");
+        }
+        // Existing routes keep serving the phone page's LAN listener.
+        let recordings = respond(
+            &get("/recordings", &bearer),
+            lan,
+            &storage,
+            &dir,
+            &control,
+            None,
+        );
+        assert_eq!(recordings.status, "200 OK");
+    }
+
+    #[test]
+    fn cli_read_commands_against_an_in_process_api() {
+        let (dir, storage) = open_genesis();
+        seed_reads(&storage, &dir);
+        let listener = spawn_acceptance_listener(Arc::new(storage), dir, cli_control(), None);
+        let url = format!("{}/#{CLI_TOKEN}", listener.base_url);
+        let url = Some(url.as_str());
+
+        let (code, out, err) = run_cli("project list", url);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert!(out.starts_with("ID  "), "{out}");
+        assert!(out.contains("Standup") && out.contains("Empty"), "{out}");
+
+        let (code, out, _) = run_cli("project list --json", url);
+        assert_eq!(code, 0);
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["data"]["items"][0]["id"], "p1");
+
+        let (code, out, _) = run_cli("transcript show --project-id p1", url);
+        assert_eq!(code, 0);
+        assert_eq!(
+            out,
+            "[00:01:01.000] Unknown speaker: imported words\n[00:00:01.000] Ann: live words\n"
+        );
+        let (code, out, _) = run_cli("transcript show --project-id p1 --json", url);
+        assert_eq!(code, 0);
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["data"]["segments"].as_array().unwrap().len(), 2);
+
+        let (code, out, _) = run_cli("job list --status failed", url);
+        assert_eq!(code, 0);
+        assert!(out.contains("job-new") && !out.contains("job-old"), "{out}");
+
+        let (code, out, _) = run_cli("summary list --project-id p1", url);
+        assert_eq!(code, 0);
+        assert!(out.contains("== whole_story (sum-1)") && out.contains("Budget talk"));
+    }
+
+    #[test]
+    fn cli_error_paths_map_to_contract_errors_and_exit_codes() {
+        // Server down: a port that was bound and released has no listener.
+        let free = TcpListener::bind("127.0.0.1:0").unwrap();
+        let down = format!("http://{}/#{CLI_TOKEN}", free.local_addr().unwrap());
+        drop(free);
+        let (code, out, err) = run_cli("project list --json", Some(&down));
+        assert_eq!(code, crate::cli_client::EXIT_RUNTIME);
+        assert!(out.is_empty());
+        let error: Value = serde_json::from_str(&err).unwrap();
+        assert_eq!(error["error"], "SERVER_UNREACHABLE");
+        assert_eq!(error["retryable"], true);
+
+        let (dir, storage) = open_genesis();
+        seed_reads(&storage, &dir);
+        let listener = spawn_acceptance_listener(Arc::new(storage), dir, cli_control(), None);
+
+        // Unauthorized: a stale token from an earlier desktop launch.
+        let stale = format!("{}/#stale0token", listener.base_url);
+        let (code, _, err) = run_cli("job list", Some(&stale));
+        assert_eq!(code, crate::cli_client::EXIT_UNAUTHORIZED);
+        assert!(
+            err.starts_with("error: the local API rejected the token"),
+            "{err}"
+        );
+        assert!(!err.contains("stale0token"));
+
+        // Not found: an unknown project.
+        let url = format!("{}/#{CLI_TOKEN}", listener.base_url);
+        for line in [
+            "transcript show --project-id nope --json",
+            "summary list --project-id nope --json",
+        ] {
+            let (code, out, err) = run_cli(line, Some(&url));
+            assert_eq!(code, crate::cli_client::EXIT_NOT_FOUND, "{line}");
+            assert!(out.is_empty());
+            let error: Value = serde_json::from_str(&err).unwrap();
+            assert_eq!(error["ok"], false);
+            assert_eq!(error["error"], "NOT_FOUND");
+            assert_eq!(error["retryable"], false);
+        }
+
+        // A non-loopback connect URL is refused before any connection.
+        let (code, _, err) = run_cli("project list", Some("http://192.168.1.9:4319/#abc"));
+        assert_eq!(code, crate::cli_client::EXIT_USAGE);
+        assert!(err.contains("127.0.0.1"), "{err}");
     }
 }

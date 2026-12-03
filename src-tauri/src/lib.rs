@@ -42,6 +42,7 @@ mod backup_payload;
 /// Read-only route inventory/admission shared by native and developer adapters.
 pub mod capture_routing;
 mod capture_routing_commands;
+pub mod cli_client;
 mod cloud_commands;
 mod cloud_config;
 mod cloud_executor;
@@ -2998,10 +2999,18 @@ fn job_by_id(storage: &genesis_block_native::Storage, job_id: &str) -> AppResult
 
 #[tauri::command]
 fn list_jobs(state: State<'_, AppState>) -> AppResult<Vec<Job>> {
+    let mut jobs = all_jobs_newest_first(&state.genesis)?;
+    jobs.truncate(30);
+    Ok(jobs)
+}
+
+/// Every job in the ledger, newest first. Shared by the desktop `list_jobs`
+/// command and the local API `GET /jobs` route.
+fn all_jobs_newest_first(storage: &genesis_block_native::Storage) -> AppResult<Vec<Job>> {
     // Read whole before sorting: with more than one engine page of jobs, a
     // single capped read could miss the newest rows entirely.
     let mut jobs = genesis_adapter::query_all(
-        &state.genesis,
+        storage,
         "jobs",
         &[
             "id",
@@ -3026,16 +3035,23 @@ fn list_jobs(state: State<'_, AppState>) -> AppResult<Vec<Job>> {
     .map(job_from_row)
     .collect::<AppResult<Vec<_>>>()?;
     jobs.sort_by_key(|job| std::cmp::Reverse(job.created_at.clone()));
-    jobs.truncate(30);
     Ok(jobs)
 }
 
 fn job_from_row(row: serde_json::Value) -> AppResult<Job> {
     let json_list = |key: &str| {
-        row.get(key)
-            .and_then(serde_json::Value::as_str)
-            .and_then(|value| serde_json::from_str(value).ok())
-            .unwrap_or_default()
+        // The ledger returns JSON columns as arrays; legacy rows kept the
+        // array as TEXT. Accept both so refs are never silently dropped.
+        match row.get(key) {
+            Some(serde_json::Value::Array(items)) => items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_owned))
+                .collect(),
+            Some(serde_json::Value::String(value)) => {
+                serde_json::from_str(value).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        }
     };
     let optional = |key: &str| {
         row.get(key)

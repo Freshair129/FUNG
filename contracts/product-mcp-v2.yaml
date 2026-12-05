@@ -403,8 +403,8 @@ tool_families:
       "fung.recording.status": ["workspace.read"]
       "fung.recording.control": ["capture.control"]
   MCP-05:
-    purpose: "Project, recording, and transcript reads. fung.summary.list and fung.export.list stay schema-pending; define their complete schemas before implementation begins."
-    status_note: "v0.1.6b candidate: schemas for fung.project.list, fung.recording.list and fung.transcript.get are agent-authored and not owner-accepted. Schema lines are single-line JSON so the Rust conformance test can compare them with the runtime tools/list output."
+    purpose: "Project, recording, transcript, summary-list and export-list reads. Summary text, export file paths and revision fields are not exposed yet."
+    status_note: "v0.1.6b candidate: schemas for fung.project.list, fung.recording.list, fung.transcript.get, fung.summary.list and fung.export.list (metadata only) are agent-authored and not owner-accepted. Schema lines are single-line JSON so the Rust conformance test can compare them with the runtime tools/list output."
     shared_rules:
       required_scopes: ["workspace.read"]
       project_scope_required: true
@@ -439,9 +439,22 @@ tool_families:
         inputSchema: {"type":"object","required":["recording_id"],"properties":{"page_size":{"type":"integer","minimum":1,"maximum":100,"default":20},"cursor":{"type":["string","null"]},"recording_id":{"type":"string","minLength":1}},"additionalProperties":false}
         outputSchema: {"type":"object","required":["recording_id","project_id","recording_status","items","next_cursor"],"properties":{"items":{"type":"array","items":{"type":"object","required":["segment_id","start_ms","end_ms","text","speaker_id","speaker_label","confidence"],"properties":{"segment_id":{"type":"string"},"start_ms":{"type":"integer"},"end_ms":{"type":"integer"},"text":{"type":"string"},"speaker_id":{"type":["string","null"]},"speaker_label":{"type":["string","null"]},"confidence":{"type":["number","null"]}},"additionalProperties":false}},"next_cursor":{"type":["string","null"]},"recording_id":{"type":"string"},"project_id":{"type":"string"},"recording_status":{"type":"string"}},"additionalProperties":false}
         annotations: {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
-    pending_tools:
-      "fung.summary.list": ["workspace.read"]
-      "fung.export.list": ["workspace.read"]
+      - name: "fung.summary.list"
+        description: "List summary ids and kinds of projects in this grant, optionally limited to one authorized project. Summary text is not returned. Summaries are ordered by summary_id, not creation time. A page may hold fewer than page_size items, including none, while next_cursor is non-null; the list ends only when next_cursor is null. Cursors are opaque and valid only for the same grant and project_id until the app restarts."
+        required_scopes: ["workspace.read"]
+        project_scope_required: true
+        visibility: "only summaries whose project is in the calling grant; a project_id outside the grant and a project_id that does not exist both return resource.not_found with the same message"
+        inputSchema: {"type":"object","additionalProperties":false,"properties":{"page_size":{"type":"integer","minimum":1,"maximum":100,"default":20},"cursor":{"type":["string","null"]},"project_id":{"type":"string","minLength":1}}}
+        outputSchema: {"type":"object","required":["items","next_cursor"],"properties":{"items":{"type":"array","items":{"type":"object","required":["summary_id","project_id","kind","created_at","updated_at"],"properties":{"summary_id":{"type":"string"},"project_id":{"type":"string"},"kind":{"type":"string"},"created_at":{"type":"string","format":"date-time"},"updated_at":{"type":"string","format":"date-time"}},"additionalProperties":false}},"next_cursor":{"type":["string","null"]}},"additionalProperties":false}
+        annotations: {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
+      - name: "fung.export.list"
+        description: "List export artifact ids and kinds of projects in this grant, optionally limited to one authorized project. File paths are never returned. Artifacts are ordered by artifact_id, not creation time. A page may hold fewer than page_size items, including none, while next_cursor is non-null; the list ends only when next_cursor is null. Cursors are opaque and valid only for the same grant and project_id until the app restarts."
+        required_scopes: ["workspace.read"]
+        project_scope_required: true
+        visibility: "only export artifacts whose project is in the calling grant; a project_id outside the grant and a project_id that does not exist both return resource.not_found with the same message"
+        inputSchema: {"type":"object","additionalProperties":false,"properties":{"page_size":{"type":"integer","minimum":1,"maximum":100,"default":20},"cursor":{"type":["string","null"]},"project_id":{"type":"string","minLength":1}}}
+        outputSchema: {"type":"object","required":["items","next_cursor"],"properties":{"items":{"type":"array","items":{"type":"object","required":["artifact_id","project_id","kind","created_at"],"properties":{"artifact_id":{"type":"string"},"project_id":{"type":"string"},"kind":{"type":"string"},"created_at":{"type":"string","format":"date-time"}},"additionalProperties":false}},"next_cursor":{"type":["string","null"]}},"additionalProperties":false}
+        annotations: {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
   MCP-06:
     purpose: "Search, meeting questions, and citations. Define complete MCP tool schemas before implementation begins."
     tools:

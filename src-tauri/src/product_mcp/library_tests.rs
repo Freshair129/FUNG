@@ -300,11 +300,17 @@ fn transcript_get_returns_anonymous_display_name_labels() {
             {"segment_id":"seg-a1-1","start_ms":1000,"end_ms":1900,"text":"words of seg-a1-1",
              "speaker_id":null,"speaker_label":null,"confidence":0.5},
             {"segment_id":"seg-a1-2","start_ms":2000,"end_ms":2900,"text":"words of seg-a1-2",
-             "speaker_id":"spk-hidden","speaker_label":null,"confidence":0.5}
+             "speaker_id":null,"speaker_label":null,"confidence":0.5}
         ])
     );
     let text = page.to_string();
-    for leak in ["Hidden Speaker", "seg-a2-0", "seg-hidden", "secret-owner"] {
+    for leak in [
+        "Hidden Speaker",
+        "spk-hidden",
+        "seg-a2-0",
+        "seg-hidden",
+        "secret-owner",
+    ] {
         assert!(!text.contains(leak), "transcript leaks {leak}: {text}");
     }
 }
@@ -1045,4 +1051,40 @@ fn summary_and_export_lists_page_and_bind_cursors_to_their_tool() {
     )
     .is_ok());
     assert!(validate_arguments("fung.export.list", &json!({"recording_id":"r"})).is_err());
+}
+
+#[test]
+fn long_labels_are_cut_so_lists_stay_under_the_reply_cap() {
+    let (_directory, storage) = metadata_fixture();
+    let long = "n".repeat(20_000);
+    commit(
+        &storage,
+        vec![
+            genesis_adapter::upsert(
+                "projects",
+                json!({
+                    "id":"project-long","name":long,"storage_path":SECRET_PATH,
+                    "created_at":T,"updated_at":T
+                }),
+            ),
+            speaker_row("spk-long", "project-long", &long),
+            recording_row("rec-long", "project-long"),
+            segment_row("seg-long", "project-long", "rec-long", Some("spk-long"), 0),
+        ],
+    );
+    let scoped = grant("g", &["project-long"]);
+
+    let projects = list_projects(&storage, &scoped, &json!({})).unwrap();
+    let name = projects["items"][0]["name"].as_str().unwrap();
+    assert!(name.len() < 1100, "project name was {} bytes", name.len());
+    assert!(name.ends_with("[truncated]"));
+
+    let page = get_transcript(&storage, &scoped, &json!({"recording_id":"rec-long"})).unwrap();
+    let label = page["items"][0]["speaker_label"].as_str().unwrap();
+    assert!(
+        label.len() < 1100,
+        "speaker label was {} bytes",
+        label.len()
+    );
+    assert_eq!(page["items"][0]["speaker_id"], "spk-long");
 }

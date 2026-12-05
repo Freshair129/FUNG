@@ -327,7 +327,7 @@ Small-model quality depends on curated context (glossary, project, attendees, pr
 
 - Needs a live-transcript source that keeps up with the conversation. Measured routed transcription on the CPU profile was far slower than real time, so a live-latency budget for D10 must be set before this mode can be called usable. Until then drafts may only be offered as post-hoc ("ask about this recording") and labelled so.
 - Direction (owner chat, 2026-12-05, "follow the recommendations"): start with a local, operator-installed model; BYOM only after the context-pack measurement and a separate decision. Not a spec approval.
-- Open: which UI surface hosts the panel; whether `asked_only` should accept voice triggers or typed questions only in the first release.
+- Direction (owner chat, 2026-12-05, "follow the recommendations"): the first release accepts typed questions only. Voice triggers wait until the D10 live-latency budget exists and a committed-only trigger (MA-LT01) is proven. The panel lives inside the existing meeting/recording screen the operator already has open, not a new window; the exact screen is chosen when the UI slice is designed. Not a spec approval.
 - Acceptance: new tests MA-LT01 (committed-only trigger), MA-LT02 (missing/conflicting source), MA-LT03 (injection in transcript), MA-LT04 (capture survives agent failure), MA-LT05 (lateness label and draft expiry). Fixture and local-integration evidence only; a real meeting session with a human operator is a separate recorded UAT.
 
 ## Version Diff

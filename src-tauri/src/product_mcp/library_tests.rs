@@ -884,3 +884,165 @@ fn library_tools_are_grant_scoped_through_dispatch_and_audited_without_content()
         assert!(!ledger.contains(leak), "audit stores {leak}: {ledger}");
     }
 }
+
+const SECRET_SUMMARY: &str = "SECRET summary text naming Bob Confirmed";
+const SECRET_EXPORT_PATH: &str = "C:/Users/secret-owner/exports/out.srt";
+
+fn summary_row(id: &str, project_id: &str, kind: &str) -> RelationalRowMutation {
+    genesis_adapter::upsert(
+        "summaries",
+        json!({
+            "id":id,"project_id":project_id,"kind":kind,"content":SECRET_SUMMARY,
+            "evidence_refs_json":[{"segment":"seg-a1-0"}],"model_run_id":"run-secret",
+            "created_at":T,"updated_at":T
+        }),
+    )
+}
+
+fn export_row(id: &str, project_id: &str, kind: &str) -> RelationalRowMutation {
+    genesis_adapter::upsert(
+        "export_artifacts",
+        json!({
+            "id":id,"project_id":project_id,"kind":kind,"file_path":SECRET_EXPORT_PATH,
+            "source_layer_id":"layer-secret","created_at":T
+        }),
+    )
+}
+
+fn metadata_fixture() -> (tempfile::TempDir, Arc<Storage>) {
+    let (directory, storage) = library_fixture();
+    let mut rows = vec![
+        genesis_adapter::upsert(
+            "model_providers",
+            json!({
+                "id":"provider-test","label":"Test","runtime_location":"local","kind":"summary_intent",
+                "enabled":true,"config_json":{},"created_at":T,"updated_at":T
+            }),
+        ),
+        genesis_adapter::upsert(
+            "model_runs",
+            json!({
+                "id":"run-secret","recording_id":"rec-a1","provider_id":"provider-test",
+                "model_name":"m","task_kind":"summary","runtime_location":"local",
+                "input_ref":"i","output_ref":"o","parameters_json":{},"created_at":T
+            }),
+        ),
+    ];
+    for project in ["project-a", "project-b", "project-hidden"] {
+        rows.push(summary_row(
+            &format!("sum-{project}-1"),
+            project,
+            "whole_story",
+        ));
+        rows.push(summary_row(
+            &format!("sum-{project}-2"),
+            project,
+            "decisions_actions",
+        ));
+        rows.push(export_row(&format!("exp-{project}-1"), project, "srt"));
+    }
+    commit(&storage, rows);
+    (directory, storage)
+}
+
+#[test]
+fn summary_and_export_lists_are_metadata_only_and_grant_scoped() {
+    let (_directory, storage) = metadata_fixture();
+    let scoped = grant("g", &["project-a", "project-b"]);
+
+    let summaries = list_summaries(&storage, &scoped, &json!({})).unwrap();
+    assert_conforms("fung.summary.list", &summaries);
+    assert_eq!(
+        ids(&summaries, "summary_id"),
+        [
+            "sum-project-a-1",
+            "sum-project-a-2",
+            "sum-project-b-1",
+            "sum-project-b-2"
+        ]
+    );
+    assert_eq!(
+        summaries["items"][0],
+        json!({
+            "summary_id":"sum-project-a-1","project_id":"project-a",
+            "kind":"whole_story","created_at":T,"updated_at":T
+        })
+    );
+
+    let exports = list_exports(&storage, &scoped, &json!({})).unwrap();
+    assert_conforms("fung.export.list", &exports);
+    assert_eq!(
+        ids(&exports, "artifact_id"),
+        ["exp-project-a-1", "exp-project-b-1"]
+    );
+    assert_eq!(
+        exports["items"][0],
+        json!({
+            "artifact_id":"exp-project-a-1","project_id":"project-a","kind":"srt","created_at":T
+        })
+    );
+
+    for text in [summaries.to_string(), exports.to_string()] {
+        for leak in [
+            "project-hidden",
+            "SECRET",
+            "Bob",
+            "run-secret",
+            "layer-secret",
+            "secret-owner",
+            "C:/",
+            "file_path",
+            "content",
+            "evidence",
+        ] {
+            assert!(!text.contains(leak), "metadata list leaks {leak}: {text}");
+        }
+    }
+
+    let filtered = list_summaries(&storage, &scoped, &json!({"project_id":"project-b"})).unwrap();
+    assert_eq!(
+        ids(&filtered, "summary_id"),
+        ["sum-project-b-1", "sum-project-b-2"]
+    );
+    let empty = list_exports(&storage, &grant("g-empty", &[]), &json!({})).unwrap();
+    assert_eq!(empty, json!({"items":[],"next_cursor":null}));
+}
+
+#[test]
+fn summary_and_export_lists_hide_missing_and_hidden_projects_identically() {
+    let (_directory, storage) = metadata_fixture();
+    let scoped = grant("g", &["project-a"]);
+    for tool in [list_summaries, list_exports] {
+        let hidden = tool(&storage, &scoped, &json!({"project_id":"project-hidden"})).unwrap_err();
+        let missing =
+            tool(&storage, &scoped, &json!({"project_id":"project-nowhere"})).unwrap_err();
+        assert_eq!(hidden["code"], "resource.not_found");
+        assert_eq!(hidden["code"], missing["code"]);
+        assert_eq!(hidden["message"], missing["message"]);
+    }
+}
+
+#[test]
+fn summary_and_export_lists_page_and_bind_cursors_to_their_tool() {
+    let (_directory, storage) = metadata_fixture();
+    let scoped = grant("g", &["project-a", "project-b"]);
+    let (all, pages) = walk(
+        |arguments| list_summaries(&storage, &scoped, arguments),
+        json!({"page_size":1}),
+        "summary_id",
+    );
+    assert_eq!(all.len(), 4);
+    assert!(pages.len() >= 4);
+
+    let first = list_summaries(&storage, &scoped, &json!({"page_size":1})).unwrap();
+    let cursor = first["next_cursor"].as_str().unwrap().to_owned();
+    let crossed = list_exports(&storage, &scoped, &json!({"cursor":cursor})).unwrap_err();
+    assert_eq!(crossed["code"], "validation.failed");
+
+    assert!(validate_arguments(
+        "fung.summary.list",
+        &json!({"project_id":"p","page_size":2})
+    )
+    .is_ok());
+    assert!(validate_arguments("fung.export.list", &json!({"recording_id":"r"})).is_err());
+}

@@ -40,6 +40,8 @@ const LIBRARY_READ_TOOLS: &[&str] = &[
     "fung.project.list",
     "fung.recording.list",
     "fung.transcript.get",
+    "fung.summary.list",
+    "fung.export.list",
 ];
 const GLOBAL_TOOLS: &[&str] = &[
     "fung.health",
@@ -520,6 +522,8 @@ fn call_tool(
         "fung.project.list" => library::list_projects(storage, grant, &arguments),
         "fung.recording.list" => library::list_recordings(storage, grant, &arguments),
         "fung.transcript.get" => library::get_transcript(storage, grant, &arguments),
+        "fung.summary.list" => library::list_summaries(storage, grant, &arguments),
+        "fung.export.list" => library::list_exports(storage, grant, &arguments),
         "fung.job.control" => {
             let _operation = operations
                 .lock()
@@ -597,7 +601,9 @@ fn validate_arguments(name: &str, arguments: &Value) -> Result<(), String> {
         "fung.job.list" => (&["project_id", "page_size", "cursor"], &[]),
         "fung.job.get" => (&["job_id"], &["job_id"]),
         "fung.project.list" => (&["page_size", "cursor"], &[]),
-        "fung.recording.list" => (&["project_id", "page_size", "cursor"], &[]),
+        "fung.recording.list" | "fung.summary.list" | "fung.export.list" => {
+            (&["project_id", "page_size", "cursor"], &[])
+        }
         "fung.transcript.get" => (&["recording_id", "page_size", "cursor"], &["recording_id"]),
         "fung.job.control" => (
             &["job_id", "action", "idempotency_key"],
@@ -1840,6 +1846,8 @@ const JOB_CURSOR_PURPOSE: &str = "fung.job.list.cursor";
 const PROJECT_CURSOR_PURPOSE: &str = "fung.project.list.cursor";
 const RECORDING_CURSOR_PURPOSE: &str = "fung.recording.list.cursor";
 const TRANSCRIPT_CURSOR_PURPOSE: &str = "fung.transcript.get.cursor";
+const SUMMARY_CURSOR_PURPOSE: &str = "fung.summary.list.cursor";
+const EXPORT_CURSOR_PURPOSE: &str = "fung.export.list.cursor";
 
 fn encode_job_cursor(
     grant_id: &str,

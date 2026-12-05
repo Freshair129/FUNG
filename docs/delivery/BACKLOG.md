@@ -42,7 +42,7 @@ project owner, for decisions, hardware sessions and release actions.
 | B-11 | P1 | #81 shell layout / nested scroll native visual check | Codex (Terra) | 0.5 | Open | B-07 | Issue #81 |
 | B-12 | P1 | Update v0.1.2 release notes and 08-real-progress to the endpoint-first gate | Lead | 0.25 | — | B-08 | [v0.1.2](../releases/v0.1.2.md) |
 | B-13 | P1 | Packaged build, installer smoke, release integrity gates | Lead | 0.5 | — | B-08 | [Release spec](../specs/2026-08-14-desktop-live-meeting-public-release.md) |
-| B-15 | P1 | PID recording Archive badge (needs a native recording-level source marker; E2.3 stopped) | Lead → Codex | 0.5–1 | Spec needed | B-02 | [Open gaps](../plans/2026-11-07-endpoint-first-release-plan.md) |
+| B-15 | P1 | PID recording Archive badge (needs a native recording-level source marker; E2.3 stopped) | Lead → Codex | 0.5–1 | Draft spec written 2026-12-05 ([spec](../specs/2026-12-05-pid-recording-source-marker-spec.md)); owner decision on option A/B pending | B-02 | [Open gaps](../plans/2026-11-07-endpoint-first-release-plan.md) |
 | B-14 | P0 | Merge, tag v0.1.2, publish, web promotion | Owner | — | — | all P0 | Owner action |
 
 Critical path: B-03 → B-04 → B-05 → B-07 → B-08 → B-14.

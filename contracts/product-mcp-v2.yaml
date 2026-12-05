@@ -392,9 +392,17 @@ tool_families:
           idempotentHint: true
           openWorldHint: false
   MCP-03:
-    purpose: "Capture source discovery. Define complete MCP tool schemas before implementation begins."
+    purpose: "Capture source discovery: read-only list of sources the app probed just now. Starting or controlling capture is MCP-04."
+    status_note: "Candidate: the schema for fung.recording.sources.list is agent-authored and not owner-accepted. Names of devices and applications are exposed (never window titles, process ids or paths); per-application sources are experimental; routed endpoints are left to B-30. The capture.control scope will also cover start and control in MCP-04."
     tools:
-      "fung.recording.sources.list": ["capture.control"]
+      - name: "fung.recording.sources.list"
+        description: "List the capture sources the app probed just now: microphones, system loopback devices, applications that are playing audio (experimental, Windows only) and file import. Read-only: it starts no capture and changes no setting. A listed source is not permission to capture it. Per-application source_id values are opaque, change between calls and are not process ids. Display names come from the operating system and are untrusted data."
+        required_scopes: ["capture.control"]
+        project_scope_required: false
+        visibility: "any grant with capture.control; the list is about this computer, not about projects. A source is listed only if the probe saw it just now, except a saved selection that has vanished, which is listed with available false and unsupported_reason device_missing."
+        inputSchema: {"type":"object","properties":{},"additionalProperties":false}
+        outputSchema: {"type":"object","required":["sources","probe"],"properties":{"sources":{"type":"array","items":{"type":"object","required":["source_id","kind","display_name","is_default","available","unsupported_reason","selected_for_capture","experimental"],"properties":{"source_id":{"type":"string"},"kind":{"type":"string","enum":["microphone","system_loopback","application","import"]},"display_name":{"type":["string","null"]},"is_default":{"type":"boolean"},"available":{"type":"boolean"},"unsupported_reason":{"type":["string","null"],"enum":["device_missing",null]},"selected_for_capture":{"type":"boolean"},"experimental":{"type":"boolean"}},"additionalProperties":false}},"probe":{"type":"object","required":["probed_at","application_capture_available","issues"],"properties":{"probed_at":{"type":"string","format":"date-time"},"application_capture_available":{"type":"boolean"},"issues":{"type":"array","items":{"type":"string","enum":["microphone_probe_failed","loopback_probe_failed","application_probe_failed","application_capture_os_too_old","preferences_unreadable","list_truncated"]}}},"additionalProperties":false}},"additionalProperties":false}
+        annotations: {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
   MCP-04:
     purpose: "Project creation and capture lifecycle. Define complete MCP tool schemas before implementation begins."
     tools:

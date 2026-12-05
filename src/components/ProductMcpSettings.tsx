@@ -16,6 +16,11 @@ type Props = { projectId: string | null };
 const SCOPES = [
   { id: "workspace.read", label: "อ่านสถานะและงาน", hint: "ดู job ในโปรเจกต์ที่อนุญาต" },
   { id: "job.control", label: "ควบคุมงาน", hint: "ยกเลิกหรือสั่ง retry job" },
+  {
+    id: "capture.control",
+    label: "ดูแหล่งเสียงที่บันทึกได้",
+    hint: "ดูรายชื่อไมค์ เสียงระบบ และแอปที่มีเสียง (ตอนนี้ดูได้อย่างเดียว แต่สิทธิ์นี้จะรวมการเริ่มบันทึกเมื่อมีเครื่องมือนั้น)",
+  },
 ] as const;
 
 export function ProductMcpSettings({ projectId }: Props) {

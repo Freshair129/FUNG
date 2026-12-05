@@ -1088,3 +1088,99 @@ fn long_labels_are_cut_so_lists_stay_under_the_reply_cap() {
     );
     assert_eq!(page["items"][0]["speaker_id"], "spk-long");
 }
+
+#[test]
+fn summary_and_export_lists_reject_hostile_arguments_and_cursors() {
+    let (_directory, storage) = metadata_fixture();
+    let scoped = grant("g", &["project-a", "project-b"]);
+    let other = grant("other", &["project-a", "project-b"]);
+
+    for page_size in [
+        json!(0),
+        json!(-1),
+        json!(1.5),
+        json!("2"),
+        json!(null),
+        json!(101),
+    ] {
+        let arguments = json!({ "page_size": page_size });
+        for result in [
+            list_summaries(&storage, &scoped, &arguments),
+            list_exports(&storage, &scoped, &arguments),
+        ] {
+            assert_eq!(result.unwrap_err()["code"], "validation.failed");
+        }
+    }
+    for tool in ["fung.summary.list", "fung.export.list"] {
+        assert!(validate_arguments(tool, &json!({"unknown":1})).is_err());
+        assert!(validate_arguments(tool, &json!({"cursor":""})).is_err());
+        assert!(validate_arguments(tool, &json!({"cursor":7})).is_err());
+    }
+
+    let first = list_summaries(&storage, &scoped, &json!({"page_size":1})).unwrap();
+    let cursor = first["next_cursor"].as_str().unwrap().to_owned();
+    let mut tampered = cursor.clone();
+    let last = tampered.pop().unwrap();
+    tampered.push(if last == 'A' { 'B' } else { 'A' });
+    for bad in [tampered.as_str(), "not-a-cursor"] {
+        let error = list_summaries(&storage, &scoped, &json!({"cursor":bad})).unwrap_err();
+        assert_eq!(error["code"], "validation.failed");
+    }
+    // The same cursor under another grant is refused, and so is a changed filter.
+    let foreign = list_summaries(&storage, &other, &json!({"cursor":cursor})).unwrap_err();
+    assert_eq!(foreign["code"], "validation.failed");
+    let refiltered = list_summaries(
+        &storage,
+        &scoped,
+        &json!({"cursor":cursor,"project_id":"project-b"}),
+    )
+    .unwrap_err();
+    assert_eq!(refiltered["code"], "validation.failed");
+}
+
+#[test]
+fn summary_and_export_scans_are_bounded_and_count_hidden_rows() {
+    let (_directory, storage) = metadata_fixture();
+    let mut rows = Vec::new();
+    for index in 0..MAX_JOB_SCAN_ROWS_PER_REQUEST + 50 {
+        rows.push(summary_row(
+            &format!("sum-0-hidden-{index:05}"),
+            "project-hidden",
+            "whole_story",
+        ));
+        rows.push(export_row(
+            &format!("exp-0-hidden-{index:05}"),
+            "project-hidden",
+            "srt",
+        ));
+    }
+    commit(&storage, rows);
+    let scoped = grant("g", &["project-a"]);
+
+    let (summaries, reads) = walk(
+        |arguments| list_summaries(&storage, &scoped, arguments),
+        json!({"page_size":10}),
+        "summary_id",
+    );
+    assert_eq!(summaries, ["sum-project-a-1", "sum-project-a-2"]);
+    assert!(
+        reads
+            .iter()
+            .all(|&rows| rows <= MAX_JOB_SCAN_ROWS_PER_REQUEST as usize + 1),
+        "{reads:?}"
+    );
+    assert!(reads.len() >= 2, "{reads:?}");
+
+    let (exports, reads) = walk(
+        |arguments| list_exports(&storage, &scoped, arguments),
+        json!({"page_size":10}),
+        "artifact_id",
+    );
+    assert_eq!(exports, ["exp-project-a-1"]);
+    assert!(
+        reads
+            .iter()
+            .all(|&rows| rows <= MAX_JOB_SCAN_ROWS_PER_REQUEST as usize + 1),
+        "{reads:?}"
+    );
+}

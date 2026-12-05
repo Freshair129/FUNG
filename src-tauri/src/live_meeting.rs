@@ -4994,6 +4994,79 @@ fn recover_stale_capture(
     Ok(())
 }
 
+/// One probed audio endpoint, as seen right now.
+pub(crate) struct ProbedDevice {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) is_default: bool,
+}
+
+pub(crate) enum ApplicationProbe {
+    /// The OS is too old for per-application capture.
+    Unsupported,
+    Failed,
+    /// Process id and executable file name (if it could be read) of each
+    /// application that is playing audio.
+    Available(Vec<(u32, Option<String>)>),
+}
+
+/// Typed result of one capture-source probe for the Product MCP source list.
+/// A `None` device list means that probe failed. It does not touch Tauri state
+/// and starts no capture.
+pub(crate) struct CaptureSourceProbe {
+    pub(crate) microphones: Option<Vec<ProbedDevice>>,
+    pub(crate) loopbacks: Option<Vec<ProbedDevice>>,
+    pub(crate) applications: ApplicationProbe,
+    pub(crate) selected_mic_id: Option<String>,
+    pub(crate) selected_system_id: Option<String>,
+    pub(crate) preferences_unreadable: bool,
+}
+
+pub(crate) fn probe_capture_sources(data_root: &Path) -> CaptureSourceProbe {
+    let (preferences, preferences_unreadable) = match read_capture_preferences(data_root) {
+        Ok(preferences) => (preferences, false),
+        Err(_) => (CaptureDevicePreferences::default(), true),
+    };
+    let devices = |kind: CaptureDeviceKind| {
+        enumerate_capture_devices(kind).ok().map(|devices| {
+            devices
+                .into_iter()
+                .map(|device| ProbedDevice {
+                    id: device.descriptor.id,
+                    name: device.descriptor.name,
+                    is_default: device.descriptor.is_default,
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let applications = match crate::live_application_audio::capture_supported() {
+        Ok(false) => ApplicationProbe::Unsupported,
+        Err(_) => ApplicationProbe::Failed,
+        Ok(true) => match crate::live_application_audio::active_audio_applications() {
+            Ok(applications) => ApplicationProbe::Available(
+                applications
+                    .into_iter()
+                    .map(|application| {
+                        let executable = crate::live_application_audio::application_executable_name(
+                            application.process_id,
+                        );
+                        (application.process_id, executable)
+                    })
+                    .collect(),
+            ),
+            Err(_) => ApplicationProbe::Failed,
+        },
+    };
+    CaptureSourceProbe {
+        microphones: devices(CaptureDeviceKind::Mic),
+        loopbacks: devices(CaptureDeviceKind::SystemLoopback),
+        applications,
+        selected_mic_id: normalize_device_id(preferences.mic_device_id),
+        selected_system_id: normalize_device_id(preferences.system_device_id),
+        preferences_unreadable,
+    }
+}
+
 #[tauri::command]
 pub(crate) fn live_capture_devices(state: State<'_, AppState>) -> AppResult<LiveCaptureDevices> {
     let mut issues = Vec::new();

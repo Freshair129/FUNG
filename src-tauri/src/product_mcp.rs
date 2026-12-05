@@ -15,13 +15,14 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs, io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 use tauri::State;
 use uuid::Uuid;
 use zeroize::Zeroize;
 
+mod capture;
 mod library;
 
 use crate::product_mcp_transport::{
@@ -34,7 +35,7 @@ const KEYRING_SERVICE: &str = "FUNG";
 const KEYRING_PREFIX: &str = "product-mcp/";
 const MAX_JOB_SCAN_ROWS_PER_REQUEST: u32 = genesis_adapter::ROW_CAP;
 const MAX_JOB_CURSOR_BYTES: usize = 1024;
-const SUPPORTED_SCOPES: &[&str] = &["workspace.read", "job.control"];
+const SUPPORTED_SCOPES: &[&str] = &["workspace.read", "job.control", "capture.control"];
 /// MCP-05 library reads. All need `workspace.read` and an exact project grant.
 const LIBRARY_READ_TOOLS: &[&str] = &[
     "fung.project.list",
@@ -191,6 +192,7 @@ pub(crate) fn start(
     jobs: JobEngine,
     workspace_id: String,
     operations: Arc<Mutex<()>>,
+    capture_data_root: PathBuf,
     port: u16,
 ) -> Result<ServerStatus, String> {
     if !(49_152..=65_535).contains(&port) {
@@ -203,8 +205,17 @@ pub(crate) fn start(
     let auth_workspace_id = workspace_id.clone();
     let auth =
         move |request: &ParsedRequest| authenticate(&auth_storage, &auth_workspace_id, request);
+    let capture_probe = capture::SystemCaptureProbe::new(capture_data_root);
     let handler = move |request: &ParsedRequest, grant: &GrantIdentity| {
-        dispatch(&storage, &jobs, &workspace_id, &operations, request, grant)
+        dispatch_with_probe(
+            &storage,
+            &jobs,
+            &workspace_id,
+            &operations,
+            &capture_probe,
+            request,
+            grant,
+        )
     };
     let server = ProductMcpServer::start(
         ProductMcpConfig {
@@ -362,11 +373,33 @@ fn grant_from_row(row: &Value) -> Result<Grant, String> {
     })
 }
 
+/// Dispatch with no capture devices, for tests that do not exercise capture.
+#[cfg(test)]
 fn dispatch(
     storage: &genesis_block_native::Storage,
     jobs: &JobEngine,
     workspace_id: &str,
     operations: &Mutex<()>,
+    request: &ParsedRequest,
+    identity: &GrantIdentity,
+) -> HandlerReply {
+    dispatch_with_probe(
+        storage,
+        jobs,
+        workspace_id,
+        operations,
+        &capture::tests::EmptyProbe,
+        request,
+        identity,
+    )
+}
+
+fn dispatch_with_probe(
+    storage: &genesis_block_native::Storage,
+    jobs: &JobEngine,
+    workspace_id: &str,
+    operations: &Mutex<()>,
+    probe: &dyn capture::CaptureProbe,
     request: &ParsedRequest,
     identity: &GrantIdentity,
 ) -> HandlerReply {
@@ -397,7 +430,7 @@ fn dispatch(
             }),
         ),
         "tools/list" => rpc_result(request, tools_list(&grant)),
-        "tools/call" => call_tool(storage, jobs, operations, request, &grant),
+        "tools/call" => call_tool(storage, jobs, operations, probe, request, &grant),
         _ => http_error(404, request, -32601, "Method not found"),
     }
 }
@@ -406,6 +439,7 @@ fn call_tool(
     storage: &genesis_block_native::Storage,
     jobs: &JobEngine,
     operations: &Mutex<()>,
+    probe: &dyn capture::CaptureProbe,
     request: &ParsedRequest,
     grant: &Grant,
 ) -> HandlerReply {
@@ -524,6 +558,7 @@ fn call_tool(
         "fung.transcript.get" => library::get_transcript(storage, grant, &arguments),
         "fung.summary.list" => library::list_summaries(storage, grant, &arguments),
         "fung.export.list" => library::list_exports(storage, grant, &arguments),
+        capture::SOURCES_TOOL => Ok(capture::list_sources(probe)),
         "fung.job.control" => {
             let _operation = operations
                 .lock()
@@ -590,6 +625,7 @@ fn required_scopes(name: &str) -> &'static [&'static str] {
         "fung.job.list" | "fung.job.get" => &["workspace.read"],
         name if LIBRARY_READ_TOOLS.contains(&name) => &["workspace.read"],
         "fung.job.control" => &["job.control"],
+        capture::SOURCES_TOOL => &["capture.control"],
         _ => &[],
     }
 }
@@ -597,7 +633,10 @@ fn required_scopes(name: &str) -> &'static [&'static str] {
 fn validate_arguments(name: &str, arguments: &Value) -> Result<(), String> {
     let object = arguments.as_object().ok_or("arguments must be an object")?;
     let (allowed, required): (&[&str], &[&str]) = match name {
-        "fung.health" | "fung.capabilities.get" | "fung.permissions.get" => (&[], &[]),
+        "fung.health"
+        | "fung.capabilities.get"
+        | "fung.permissions.get"
+        | capture::SOURCES_TOOL => (&[], &[]),
         "fung.job.list" => (&["project_id", "page_size", "cursor"], &[]),
         "fung.job.get" => (&["job_id"], &["job_id"]),
         "fung.project.list" => (&["page_size", "cursor"], &[]),
@@ -663,6 +702,7 @@ fn is_tool_visible(grant: &Grant, name: &str) -> bool {
         || (name == "fung.job.list" || name == "fung.job.get" || LIBRARY_READ_TOOLS.contains(&name))
             && grant.has_scope("workspace.read")
         || name == "fung.job.control" && grant.has_scope("job.control")
+        || name == capture::SOURCES_TOOL && grant.has_scope("capture.control")
 }
 
 fn capabilities(grant: &Grant) -> Value {
@@ -678,6 +718,9 @@ fn capabilities(grant: &Grant) -> Value {
     }
     if grant.has_scope("job.control") {
         features.push("jobs.control".to_owned());
+    }
+    if grant.has_scope("capture.control") {
+        features.push("capture.sources".to_owned());
     }
     json!({
         "protocol_revision": PROTOCOL_VERSION,
@@ -695,6 +738,9 @@ fn tool_names(grant: &Grant) -> Vec<&'static str> {
     }
     if grant.has_scope("job.control") {
         names.push("fung.job.control");
+    }
+    if grant.has_scope("capture.control") {
+        names.push(capture::SOURCES_TOOL);
     }
     names
 }
@@ -715,6 +761,12 @@ fn tool_definition(name: &str) -> Value {
         "fung.job.list" => ("List durable jobs visible to this grant, optionally limited to one authorized project. Jobs are ordered by job_id, not creation time. A page may hold fewer than page_size items, including none, while next_cursor is non-null; the list ends only when next_cursor is null. Cursors are opaque and valid only for the same grant and project_id until the app restarts.", json!({"type":"object","properties":{"project_id":{"type":"string","minLength":1},"page_size":{"type":"integer","minimum":1,"maximum":100,"default":20},"cursor":{"type":["string","null"]}},"additionalProperties":false}), json!({"type":"object","required":["items","next_cursor"],"properties":{"items":{"type":"array","items":{"type":"object","required":["job_id","project_id","kind","state","created_at","updated_at"],"properties":{"job_id":{"type":"string"},"project_id":{"type":"string"},"kind":{"type":"string"},"state":{"type":"string"},"created_at":{"type":"string","format":"date-time"},"updated_at":{"type":"string","format":"date-time"}},"additionalProperties":false}},"next_cursor":{"type":["string","null"]}},"additionalProperties":false}), read_only_annotations()),
         "fung.job.get" => ("Read the current authorized durable-job status and related object IDs.", json!({"type":"object","required":["job_id"],"properties":{"job_id":{"type":"string","minLength":1}},"additionalProperties":false}), json!({"type":"object","required":["job_id","kind","state","created_at","updated_at","related_object_ids"],"properties":{"job_id":{"type":"string"},"project_id":{"type":"string"},"kind":{"type":"string"},"state":{"type":"string"},"created_at":{"type":"string","format":"date-time"},"updated_at":{"type":"string","format":"date-time"},"progress":{"type":"integer","minimum":0,"maximum":100},"related_object_ids":{"type":"array","items":{"type":"string"}},"result_summary":{"type":["string","null"]}},"additionalProperties":false}), read_only_annotations()),
         "fung.job.control" => ("Cancel or retry a supported authorized local job with durable idempotency.", json!({"type":"object","required":["job_id","action","idempotency_key"],"properties":{"job_id":{"type":"string","minLength":1},"action":{"type":"string","enum":["cancel","retry"]},"idempotency_key":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[\\x20-\\x7E]+$"}},"additionalProperties":false}), json!({"type":"object","required":["job_id","action","accepted","state"],"properties":{"job_id":{"type":"string"},"action":{"type":"string","enum":["cancel","retry"]},"accepted":{"type":"boolean"},"state":{"type":"string"},"retry_job_id":{"type":["string","null"]}},"additionalProperties":false}), json!({"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false})),
+        capture::SOURCES_TOOL => (
+            capture::tool_description(),
+            capture::input_schema(),
+            capture::output_schema(),
+            read_only_annotations(),
+        ),
         name if LIBRARY_READ_TOOLS.contains(&name) => (
             library::tool_description(name),
             library::input_schema(name),
@@ -2094,6 +2146,7 @@ pub(crate) fn product_mcp_start(
         state.jobs.clone(),
         state.product_mcp_workspace_id.clone(),
         Arc::clone(&state.product_mcp_operations),
+        state.data_root.clone(),
         port.unwrap_or(DEFAULT_PORT),
     )
 }
@@ -2532,6 +2585,7 @@ mod tests {
             JobEngine::new(storage),
             "workspace-test".to_owned(),
             Arc::new(Mutex::new(())),
+            _directory.path().to_path_buf(),
             port,
         )
         .unwrap();

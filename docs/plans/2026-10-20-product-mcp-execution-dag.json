@@ -123,7 +123,8 @@
       "lane": "capture",
       "title": "Expose capture source discovery and permission state",
       "depends_on": ["MCP-01", "MCP-02"],
-      "status": "NOT_STARTED",
+      "status": "IN_PROGRESS",
+      "status_note": "2026-12-05: fung.recording.sources.list implemented on branch docs/mcp-03-source-discovery-plan (not pushed, no PR, not reviewed by an agent or a human). Tested with fake probes only; real-device and installed-app checks are NOT_RUN. Owner decisions were taken as recommended by the owner's instruction 'เอาตามที่แนะนำ' (names exposed without titles/PIDs/paths; per-app experimental; routed endpoints left to B-30).",
       "tool_domains": ["recording.sources", "capabilities", "permissions"],
       "exit_criteria": [
         "Return microphone, system-loopback, import, and per-app sources only when runtime-probed as available.",

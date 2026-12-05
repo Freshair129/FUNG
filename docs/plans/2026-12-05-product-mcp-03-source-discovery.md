@@ -1,13 +1,13 @@
 ---
 title: "Product MCP MCP-03: capture source discovery (plan)"
-status: candidate
+status: implemented-candidate
 date: 2026-12-05
 owner: Lead (agent-authored; not owner-accepted)
 ---
 
 # Product MCP MCP-03: capture source discovery
 
-Plan for DAG node MCP-03 in the [execution DAG](2026-10-20-product-mcp-execution-dag.json). It depends on MCP-01 and MCP-02, both ACCEPTED in the ledger. This is a plan with open owner decisions, not an implementation and not acceptance evidence.
+Plan and implementation record for DAG node MCP-03 in the [execution DAG](2026-10-20-product-mcp-execution-dag.json). It depends on MCP-01 and MCP-02, both ACCEPTED in the ledger. The three owner decisions were taken as recommended (owner: "เอาตามที่แนะนำ", 2026-12-05). The code exists but nothing here is acceptance evidence: no agent review, no human review, no real-device run.
 
 ## Scope
 
@@ -48,21 +48,29 @@ Rules:
 - `import` appears as one static entry (file import needs no device).
 - Nothing here widens scope: listing a source does not grant the right to capture it. Start (MCP-04) must take a `source_id` from a fresh list and re-check availability.
 
-## Tasks
+## Implementation (2026-12-05)
 
-- [ ] Owner decisions below.
-- [ ] Complete the schema for `fung.recording.sources.list` in the contract (single-line JSON schemas, as for MCP-05).
-- [ ] `product_mcp/capture.rs`: probe functions behind a small trait so tests inject fake probes (no real audio device in CI).
-- [ ] Register the tool (visibility `capture.control`, read-only annotations, audit row with counts only).
-- [ ] Tests: fake probes for each source kind, `available:false` for a vanished selected device, closed reason codes, no process id and no raw device name leaks beyond the decided fields, grant without `capture.control` cannot list or see the tool, conformance with the contract.
-- [ ] Record results in the implementation report. Real-device and installed-app checks stay NOT_RUN until an owner session.
+- `src-tauri/src/product_mcp/capture.rs`: `CaptureProbe` trait, `SystemCaptureProbe`, schema and `list_sources`. Tests in `capture_tests.rs` use fake probes (9 tests; 57 `product_mcp` tests pass, clippy `-D warnings` and fmt clean, `tsc` clean).
+- `live_meeting.rs`: new `probe_capture_sources(data_root)` returns typed results (a failed probe is `None`/`Failed`, not an error string). `live_capture_devices` is unchanged.
+- `live_application_audio.rs`: new `application_executable_name(pid)`. The existing app list uses the audio-session display name, which an app controls and may be a title, and falls back to a string with the PID. Neither is exposed; the MCP list shows only the executable file name, or `Unknown application`.
+- `product_mcp.rs`: scope `capture.control` is now grantable; tool visible and callable only with it; `dispatch_with_probe` takes the probe, `start` takes `data_root`. The grant dialog in `ProductMcpSettings.tsx` lists the scope and says it will also cover starting capture later.
+- Contract: MCP-03 entry in `contracts/product-mcp-v2.yaml`, compared with `tools/list` by a test.
 
-## Owner decisions needed
+Differences from the candidate above:
 
-1. **Device and application names.** Names such as a headset model or a meeting app are visible to any client holding `capture.control`. Recommendation: include `display_name` for microphones and loopback devices (the agent needs it to explain the choice to the user) and the executable name for applications, but never window titles, process ids or paths. Alternative: opaque ids only, with the user picking in the app.
-2. **Per-app sources in the first slice.** Recommendation: include them, because they are already probed and marked experimental in the app; label `kind: application` and carry the experimental flag from the PID-recording work (see the [source marker spec](../specs/2026-12-05-pid-recording-source-marker-spec.md)).
-3. **Routed endpoints.** Recommendation: leave them out of MCP-03 and cover them in the E3b adapters (B-30), so this tool does not promise a source the start tool cannot take.
+- `unsupported_reason` allows only `device_missing` (or null). A source the probe did not see is absent, so no other reason can attach to a listed source. OS and probe problems are `probe.issues` codes: `microphone_probe_failed`, `loopback_probe_failed`, `application_probe_failed`, `application_capture_os_too_old`, `preferences_unreadable`, `list_truncated`.
+- Added `experimental` (true for applications).
+- At most 64 sources per kind; device names are cut at 1 KiB.
+- A saved selection id is echoed only if it has the shape the app issues (`mic-`/`system-` plus hex, at most 80 bytes), because the preferences file is user-writable.
+- A failed probe never marks the saved selection as missing.
+- Audit rows hold the tool name and outcome only; no device or application name reaches them (tested).
+
+## Open points
+
+- **Scope drift:** `capture.control` covers both this list and the MCP-04 start and control tools (as the contract already says). A grant created now for listing will gain start power when MCP-04 ships. The dialog warns about it; an owner may prefer a separate read-only scope such as `capture.read`.
+- Application handles are salted per app run; MCP-04 must re-probe and match, not store them.
+- Routed (dedicated endpoint) sources are not listed (B-30).
 
 ## Not verified
 
-Nothing in this plan has been run. The existing probes were read, not executed. MCP-04 (start, status, control) stays blocked on this node and on its own contract schemas.
+Not run: the real probes on a machine with audio devices, the installed app, a real MCP client, and the non-Windows build. Tests use fake probes only. No review yet. MCP-04 (start, status, control) stays blocked on this node being accepted and on its own contract schemas.

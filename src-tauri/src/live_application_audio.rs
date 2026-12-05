@@ -1599,6 +1599,13 @@ mod windows_impl {
             .map(str::to_string)
     }
 
+    /// Executable file name only (no directory) of a running process. Used by
+    /// the Product MCP source list, which must not expose audio-session titles,
+    /// window titles, process ids or paths.
+    pub(crate) fn application_executable_name(process_id: u32) -> Option<String> {
+        process_image_name(process_id)
+    }
+
     fn session_name(display_name: String, identifier: String, process_id: u32) -> String {
         if !display_name.trim().is_empty() {
             return display_name.trim().to_string();
@@ -2017,9 +2024,14 @@ mod windows_impl {
 
 #[cfg(windows)]
 pub(crate) use windows_impl::{
-    active_audio_applications, capture_supported, spawn_application_capture_thread,
-    validate_active_audio_application,
+    active_audio_applications, application_executable_name, capture_supported,
+    spawn_application_capture_thread, validate_active_audio_application,
 };
+
+#[cfg(not(windows))]
+pub(crate) fn application_executable_name(_process_id: u32) -> Option<String> {
+    None
+}
 
 #[cfg(not(windows))]
 pub(crate) fn capture_supported() -> Result<bool, String> {

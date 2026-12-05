@@ -348,7 +348,7 @@ fn cap_text(value: &str) -> String {
     cap_to(value, MAX_SEGMENT_TEXT_BYTES)
 }
 
-fn cap_label(value: &str) -> String {
+pub(super) fn cap_label(value: &str) -> String {
     cap_to(value, MAX_LABEL_BYTES)
 }
 

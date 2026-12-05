@@ -499,7 +499,7 @@ references:
 changelog:
   - version: "0.1.6b"
     date: "2026-12-03"
-    change: "MCP-05 candidate: complete schemas, visibility, pagination and anonymous speaker-label rules for fung.project.list, fung.recording.list and fung.transcript.get. fung.summary.list and fung.export.list stay schema-pending. Agent-authored; not owner acceptance."
+    change: "MCP-05 candidate: complete schemas, visibility, pagination and anonymous speaker-label rules for fung.project.list, fung.recording.list and fung.transcript.get. Slice 2 (2026-12-05) adds metadata-only fung.summary.list and fung.export.list. Agent-authored; not owner acceptance."
   - version: "0.1.5b"
     date: "2026-12-03"
     change: "Clarified fung.job.list pagination: job_id order, next_cursor == null as the only end signal, short or empty pages with a non-null cursor, cursor binding and restart lifetime. No schema change. Passed an agent re-review on 2026-12-03; not owner acceptance."

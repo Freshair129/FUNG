@@ -31,6 +31,9 @@ const MAX_PAGE_SIZE: u64 = 100;
 const TRANSCRIPT_PAGE_BYTE_BUDGET: usize = 200 * 1024;
 /// One segment's text is cut here so a single huge segment still fits a page.
 const MAX_SEGMENT_TEXT_BYTES: usize = 64 * 1024;
+/// Short labels (project name, kind, source, speaker label) are cut here so the
+/// lists, which have no byte budget of their own, stay under the reply cap.
+const MAX_LABEL_BYTES: usize = 1024;
 
 const PROJECT_COLUMNS: [&str; 4] = ["id", "name", "created_at", "updated_at"];
 const RECORDING_COLUMNS: [&str; 7] = [
@@ -342,11 +345,19 @@ fn next_cursor(
 }
 
 fn cap_text(value: &str) -> String {
-    if value.len() <= MAX_SEGMENT_TEXT_BYTES {
+    cap_to(value, MAX_SEGMENT_TEXT_BYTES)
+}
+
+fn cap_label(value: &str) -> String {
+    cap_to(value, MAX_LABEL_BYTES)
+}
+
+fn cap_to(value: &str, max: usize) -> String {
+    if value.len() <= max {
         return value.to_string();
     }
     // The marker is the only truncation signal: the output schema is closed.
-    let mut end = MAX_SEGMENT_TEXT_BYTES;
+    let mut end = max;
     while !value.is_char_boundary(end) {
         end -= 1;
     }
@@ -417,7 +428,7 @@ pub(super) fn list_projects(
             }
             Some(json!({
                 "project_id": id,
-                "name": text(row, "projects.name")?,
+                "name": cap_label(&text(row, "projects.name")?),
                 "created_at": text(row, "projects.created_at")?,
                 "updated_at": text(row, "projects.updated_at")?,
             }))
@@ -456,7 +467,7 @@ pub(super) fn list_recordings(
             Some(json!({
                 "recording_id": text(row, "recordings.id")?,
                 "project_id": project_id,
-                "source": text(row, "recordings.source")?,
+                "source": cap_label(&text(row, "recordings.source")?),
                 "status": text(row, "recordings.status")?,
                 "duration_ms": integer(row, "recordings.duration_ms")?,
                 "created_at": text(row, "recordings.created_at")?,
@@ -517,7 +528,7 @@ pub(super) fn list_summaries(
             Some(json!({
                 "summary_id": text(row, "summaries.id")?,
                 "project_id": project_id,
-                "kind": text(row, "summaries.kind")?,
+                "kind": cap_label(&text(row, "summaries.kind")?),
                 "created_at": text(row, "summaries.created_at")?,
                 "updated_at": text(row, "summaries.updated_at")?,
             }))
@@ -543,7 +554,7 @@ pub(super) fn list_exports(
             Some(json!({
                 "artifact_id": text(row, "export_artifacts.id")?,
                 "project_id": project_id,
-                "kind": text(row, "export_artifacts.kind")?,
+                "kind": cap_label(&text(row, "export_artifacts.kind")?),
                 "created_at": text(row, "export_artifacts.created_at")?,
             }))
         },
@@ -630,14 +641,17 @@ fn attach_speaker_labels(
     project_id: &str,
     items: &mut [Value],
 ) -> Result<(), Value> {
-    let mut labels: std::collections::BTreeMap<String, Option<String>> = Default::default();
+    // `None`: not a speaker of this project. `Some(label)`: a speaker of this
+    // project, with its display name if it has one.
+    let mut speakers: std::collections::BTreeMap<String, Option<Option<String>>> =
+        Default::default();
     for item in items.iter() {
         if let Some(speaker_id) = item["speaker_id"].as_str() {
-            labels.entry(speaker_id.to_owned()).or_default();
+            speakers.entry(speaker_id.to_owned()).or_default();
         }
     }
-    for (speaker_id, label) in labels.iter_mut() {
-        *label = row_by_id(
+    for (speaker_id, entry) in speakers.iter_mut() {
+        *entry = row_by_id(
             storage,
             "speakers",
             &["id", "project_id", "display_name"],
@@ -647,13 +661,22 @@ fn attach_speaker_labels(
             text(row, "speakers.id").as_deref() == Some(speaker_id.as_str())
                 && text(row, "speakers.project_id").as_deref() == Some(project_id)
         })
-        .and_then(|row| text(&row, "speakers.display_name"));
+        .map(|row| text(&row, "speakers.display_name").map(|label| cap_label(&label)));
     }
     for item in items.iter_mut() {
-        let label = item["speaker_id"]
+        let entry = item["speaker_id"]
             .as_str()
-            .and_then(|speaker_id| labels.get(speaker_id).cloned().flatten());
-        item["speaker_label"] = json!(label);
+            .and_then(|speaker_id| speakers.get(speaker_id))
+            .cloned()
+            .flatten();
+        // A speaker id that is not a speaker of this project is not echoed.
+        match entry {
+            Some(label) => item["speaker_label"] = json!(label),
+            None => {
+                item["speaker_id"] = Value::Null;
+                item["speaker_label"] = Value::Null;
+            }
+        }
     }
     Ok(())
 }

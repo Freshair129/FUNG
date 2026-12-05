@@ -13,7 +13,7 @@ attributes:
 
 # Product MCP MCP-05 — project, recording and transcript reads
 
-This plan covers the first slice of DAG node MCP-05 in the [product MCP execution DAG](2026-10-20-product-mcp-execution-dag.json) (wave W1/W2 of the [roadmap](2026-10-20-product-mcp-feature-roadmap.md)). It adds three read tools to the loopback product MCP server in `src-tauri/src/product_mcp.rs`. It is a plan and a record of the implemented design, not acceptance evidence.
+This plan covers the first slice of DAG node MCP-05 in the [product MCP execution DAG](2026-10-20-product-mcp-execution-dag.json) (wave W1/W2 of the [roadmap](2026-10-20-product-mcp-feature-roadmap.md)). It adds read tools (three in slice 1, two metadata lists in slice 2) to the loopback product MCP server in `src-tauri/src/product_mcp.rs`. It is a plan and a record of the implemented design, not acceptance evidence.
 
 ## Prerequisites and dependencies
 
@@ -54,7 +54,9 @@ Schema conformance: `library_tool_schemas_match_the_contract` compares the descr
 - [x] Add the MCP-05 schemas to the contract as v0.1.6b (candidate).
 - [x] Add tests in `product_mcp/library_tests.rs`.
 - [x] Make two existing People test fixtures in `genesis_adapter::tests` crate-visible for the confirmed-name test.
-- [ ] Independent review of this slice.
+- [x] Independent review by a read-only agent (2026-12-05, not human review): no grant-scope bypass and no high-severity finding. Fixed: foreign `speaker_id` no longer echoed; project name, recording source, summary/export kind and speaker label are cut at 1 KiB (test `long_labels_are_cut_so_lists_stay_under_the_reply_cap`); contract changelog refreshed.
+- [ ] Review finding MEDIUM-1 (open): the transcript scan walks the whole `transcript_segments` table by primary key and filters by recording afterwards, so a recording whose rows sit behind many other rows gets empty pages with a cursor, and the count of empty pages is a weak size signal. Needs the same index as the next task, or a recording-keyed read in the adapter.
+- [x] Review test gaps closed (2026-12-05): hostile `page_size`, unknown keys, bad cursor values, tampered, foreign-grant and re-filtered cursors, and scan caps with hidden rows, for `fung.summary.list` and `fung.export.list` (tests `summary_and_export_lists_reject_hostile_arguments_and_cursors`, `summary_and_export_scans_are_bounded_and_count_hidden_rows`).
 - [x] `fung.summary.list` and `fung.export.list` (slice 2, 2026-12-05): metadata only. Summary items are `{summary_id, project_id, kind, created_at, updated_at}`; export items are `{artifact_id, project_id, kind, created_at}`. Summary `content`, `evidence_refs_json`, `model_run_id`, and export `file_path` and `source_layer_id` are never selected. Both take an optional authorized `project_id`. Summary text stays out because model output about a meeting can name confirmed people; a later `fung.summary.get` needs an owner decision on review state and naming. Tests: `summary_and_export_lists_are_metadata_only_and_grant_scoped`, `summary_and_export_lists_hide_missing_and_hidden_projects_identically`, `summary_and_export_lists_page_and_bind_cursors_to_their_tool`; the contract conformance test now covers both tools.
 - [ ] Revision fields: the legacy `transcript_segments` store has no revision column. Exposing `transcript_revisions` or `transcript_projection` revisions is follow-up work.
 - [ ] Time-ordered transcript paging needs an index on `transcript_segments (recording_id, start_ms, id)`, which is a schema migration and out of scope here.

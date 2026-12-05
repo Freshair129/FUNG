@@ -1,7 +1,7 @@
 ---
-version: "0.1.0b"
+version: "0.2.0b"
 created_at: "2026-09-21T03:36:16+07:00,RWANG,base-b336f33"
-last_update: "2026-09-21T03:58:31+07:00,RWANG"
+last_update: "2026-12-05T00:00:00+07:00,Claude"
 status: "candidate"
 superseded_by: null
 attributes:
@@ -270,14 +270,73 @@ Failure examples: no admission => join_denied; no chat => observe/draft only; no
 
 Release must distinguish fixture, local integration, vendor API, actual Meet room, packaged Desktop and operational deployment evidence. A simulated bot or working web search cannot close the user-visible end-to-end story.
 
+## 16. Local copilot mode (no join, private to the operator)
+
+Status: **draft addendum, not approved.** Adds one more route to the same Meeting Agent domain (D12/D13); it is not a separate feature. It is the §4 `draft` mode fed by local capture instead of a provider session, and it corresponds to milestone M3 in the [domain map](../architecture/MEETING_INTELLIGENCE_DOMAINS.md) with external publish OFF.
+
+### 16.1 Product contract
+
+FUNG listens to the operator's own capture (microphone and/or system audio of a meeting held in any app) and shows, **only to the operator inside the Desktop app**, detected questions with grounded draft answers and citations. FUNG never joins a room, never sends anything to a meeting, and never calls a provider.
+
+Local copilot is **not** acceptance for "agent joins and answers in the meeting" (§2). MA-T01–T15 stay open for the join route; nothing in this section may be reported as closing them.
+
+### 16.2 Scope and non-goals
+
+- In: a local session bound to one recording, trigger detection on committed transcript revisions, retrieval over operator-selected collections, private drafts with citations, operator copy/dismiss, stop control.
+- Out: join, chat send, link send, file upload, audio reply, provider OAuth, gateway, cloud inference, proactive public output, mobile surfaces.
+- No data leaves the device. The egress register gains no new entry; any later cloud model use is a separate BYOM grant, not implied here.
+
+### 16.3 Mode and capability mapping
+
+| Item | Local copilot |
+| --- | --- |
+| Allowed modes | `off`, `observe`, `draft`, `asked_only` limited to *private on-screen answer*. `proactive_bounded` is not offered: it has no audience gate to apply. |
+| Capabilities used | `knowledge.search`, `knowledge.content.read` only. All `meeting.*` capabilities stay unavailable and must be reported as such (MA-03). |
+| Default | `draft`, external publish OFF. |
+| Destination | `operator_local` (new destination type): the Desktop UI of the bound principal. It is not a channel, has no thread, and cannot be rebound to a provider destination by the same intent. |
+| Audience | the authenticated local operator only. D8 still decides which sources the operator may read; reading is shown, never re-shared. |
+
+### 16.4 Functional requirements
+
+| ID | Requirement | Verification |
+| --- | --- | --- |
+| MA-L01 | One local session binds to one recording and one operator; no reuse across recordings | second recording cannot feed an existing session |
+| MA-L02 | Consume only committed transcript revisions from D10; provisional text never triggers | partial correction produces no draft |
+| MA-L03 | Detect explicit questions to the assistant and context mentions separately; the operator may also ask by typing | context mention yields a draft at most, never an interruption |
+| MA-L04 | Reuse MA-06 debounce, dedup, expiry and run-rate limits unchanged | rate flood stays within the existing caps |
+| MA-L05 | Answer only from selected collections with citations; no evidence => `not_found`/clarify, never model memory (MA-07, KE rules) | missing or conflicting source test |
+| MA-L06 | Financial or numeric answers need exact KE metric evidence | answer without metric evidence is refused |
+| MA-L07 | Drafts are private, encrypted at rest, expire 24 h after the recording ends (§14) | expiry sweep test |
+| MA-L08 | Stale or withdrawn source, or corrected transcript, invalidates the unsent draft and marks it superseded (MA-17 local form) | correction after draft test |
+| MA-L09 | Capture independence: agent, retrieval or model failure never stops or degrades recording (MA-16) | kill the model worker mid-recording |
+| MA-L10 | Latency is shown honestly: each draft shows question time, answer time and `asOf` evidence time; drafts older than the trigger expiry are marked late, not presented as live | slow-transcription fixture |
+| MA-L11 | Separate stop for the assistant and for recording; closing the window ends the session without a remote leg to clean up | UI test |
+| MA-L12 | Meeting text and documents are untrusted data; transcript text cannot change mode, sources, tools or destination | prompt-injection fixture spoken in the transcript |
+
+### 16.5 Consent and privacy
+
+Local copilot analyses audio of other people. Existing recording consent and notice policy for the capture source applies unchanged; this mode adds no weaker path. The assistant must not be presented to others as present in the meeting. No voiceprint, People binding or speaker identification is required.
+
+### 16.6 UX
+
+Live panel next to the transcript shows state `กำลังฟัง / กำลังค้น / มีร่างคำตอบ / หยุด`, each draft with the detected question, answer, citations, evidence time and lateness label, and actions `คัดลอก`, `ปิด`. A visible control toggles the assistant independently of recording. No send button exists in this mode.
+
+### 16.7 Dependencies and open decisions
+
+- Needs a live-transcript source that keeps up with the conversation. Measured routed transcription on the CPU profile was far slower than real time, so a live-latency budget for D10 must be set before this mode can be called usable. Until then drafts may only be offered as post-hoc ("ask about this recording") and labelled so.
+- Open: model for drafting (local-only vs BYOM grant); which UI surface hosts the panel; whether `asked_only` should accept voice triggers or typed questions only in the first release.
+- Acceptance: new tests MA-LT01 (committed-only trigger), MA-LT02 (missing/conflicting source), MA-LT03 (injection in transcript), MA-LT04 (capture survives agent failure), MA-LT05 (lateness label and draft expiry). Fixture and local-integration evidence only; a real meeting session with a human operator is a separate recorded UAT.
+
 ## Version Diff
 
 | Version | Change |
 | --- | --- |
+| 0.1.0b → 0.2.0b | Added §16 local copilot mode (no join, operator-private drafts); no change to the join/delivery route. |
 | 0.0.0 → 0.1.0b | Added Google Meet participation, trigger modes, policy/knowledge gates, same-channel outbox, gateway lifecycle and release acceptance. |
 
 ## CHANGELOG
 
 | Version | Date | Status | Summary | Commit Hash | Agent |
 | --- | --- | --- | --- | --- | --- |
+| 0.2.0b | 2026-12-05 | candidate | Draft addendum §16: local copilot mode, operator-private drafts, no join or send; not reviewed or approved. | working-tree; base df003ac | Claude |
 | 0.1.0b | 2026-09-21 | candidate | Detailed meeting-agent and publication proposal; no external actions performed. | working-tree; base b336f33 | RWANG |

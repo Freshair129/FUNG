@@ -166,9 +166,9 @@ Each slice gives fixture and local-integration evidence only. None closes MA-T01
 
 ## 14. Open owner decisions
 
-Recommendations are proposals, not approvals.
+On 2026-12-05 the owner replied in chat "เอาตามที่แนะนำเลย" (go with the recommendations). The Decision column below records that choice for items 1–8. It is the owner's direction on the draft, not a spec review or approval, and it does not change what is implemented (nothing is).
 
-| # | Decision | Recommendation |
+| # | Decision | Decided (owner, 2026-12-05) |
 | --- | --- | --- |
 | 1 | Carve 3,000 bytes out of the 12,000-byte limit, or raise the limit | carve out |
 | 2 | Per-recording role only, or extend the encrypted People payload | per-recording first |
@@ -193,4 +193,4 @@ Documentation only. NOT_RUN: schema or migration tests, Rust tests, model qualit
 
 | Version | Date | Status | Summary | Commit Hash | Agent |
 | --- | --- | --- | --- | --- | --- |
-| 0.1.0b | 2026-12-05 | candidate | Draft context pack spec; designed with a delegated Fable 5.2 review; not reviewed or approved by the owner. | working-tree; base df003ac | Claude |
+| 0.1.0b | 2026-12-05 | candidate | Draft context pack spec; designed with a delegated Fable 5.2 review; not reviewed or approved by the owner. Section 14 records the owner's chat direction to follow the recommendations (items 1–8). | working-tree; base df003ac | Claude |

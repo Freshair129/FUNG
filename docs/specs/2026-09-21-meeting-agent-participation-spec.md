@@ -326,7 +326,8 @@ Live panel next to the transcript shows state `กำลังฟัง / กำ
 Small-model quality depends on curated context (glossary, project, attendees, prior meeting); see the [Meeting Context Pack spec](2026-12-05-meeting-context-pack-spec.md) (draft).
 
 - Needs a live-transcript source that keeps up with the conversation. Measured routed transcription on the CPU profile was far slower than real time, so a live-latency budget for D10 must be set before this mode can be called usable. Until then drafts may only be offered as post-hoc ("ask about this recording") and labelled so.
-- Open: model for drafting (local-only vs BYOM grant); which UI surface hosts the panel; whether `asked_only` should accept voice triggers or typed questions only in the first release.
+- Direction (owner chat, 2026-12-05, "follow the recommendations"): start with a local, operator-installed model; BYOM only after the context-pack measurement and a separate decision. Not a spec approval.
+- Open: which UI surface hosts the panel; whether `asked_only` should accept voice triggers or typed questions only in the first release.
 - Acceptance: new tests MA-LT01 (committed-only trigger), MA-LT02 (missing/conflicting source), MA-LT03 (injection in transcript), MA-LT04 (capture survives agent failure), MA-LT05 (lateness label and draft expiry). Fixture and local-integration evidence only; a real meeting session with a human operator is a separate recorded UAT.
 
 ## Version Diff

@@ -65,6 +65,10 @@ Differences from the candidate above:
 - A failed probe never marks the saved selection as missing.
 - Audit rows hold the tool name and outcome only; no device or application name reaches them (tested).
 
+## Agent review (2026-12-05, not human review)
+
+A read-only agent review (static, nothing run) found no path for a `capture.control`-only grant to see PIDs, titles, paths, raw device ids or project data, or to call other tools or change capture. Fixed afterwards: the tool text said application handles "change between calls" but they are stable while the app runs (text corrected); control characters in OS names are now replaced; two vacuous test assertions were removed and a test now checks that a capture-only grant gets `permission.denied` on job and library tools (58 `product_mcp` tests pass). Not verified by the review: real WASAPI/cpal behaviour, whether each call re-enumerates devices without a cache or rate limit, a probe that hangs, and the UI project binding for a capture grant. Names such as "John's AirPods" go to any `capture.control` client (accepted in decision 1).
+
 ## Open points
 
 - **Scope drift:** `capture.control` covers both this list and the MCP-04 start and control tools (as the contract already says). A grant created now for listing will gain start power when MCP-04 ships. The dialog warns about it; an owner may prefer a separate read-only scope such as `capture.read`.

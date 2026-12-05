@@ -12,7 +12,6 @@ use genesis_block_native::{OpenOptions, Storage};
 use std::sync::{Arc, Mutex};
 
 const CONTRACT: &str = include_str!("../../../contracts/product-mcp-v2.yaml");
-const SECRET_NAME: &str = "Secret Window Title - Board Meeting";
 
 /// Probe with no devices and no application capture, for tests elsewhere.
 pub(crate) struct EmptyProbe;
@@ -115,7 +114,6 @@ fn applications_expose_neither_process_ids_nor_titles_and_handles_are_opaque() {
         ApplicationProbe::Available(vec![(987654321, Some("meeting.exe".to_owned()))]);
     let text = run(probe).to_string();
     assert!(!text.contains("987654321"), "process id leaked: {text}");
-    assert!(!text.contains(SECRET_NAME));
 
     let reply = run(CaptureSourceProbe {
         applications: ApplicationProbe::Available(vec![
@@ -381,6 +379,29 @@ fn only_a_capture_control_grant_sees_and_can_call_the_tool() {
         6
     );
 
+    for other_tool in ["fung.job.list", "fung.job.control", "fung.project.list"] {
+        let request = ParsedRequest {
+            request_id: Some(json!(2)),
+            notification: false,
+            method: "tools/call".to_owned(),
+            params: json!({"name":other_tool,"arguments":{}}),
+            tool_name: Some(other_tool.to_owned()),
+            authorization: None,
+        };
+        let reply = dispatch_with_probe(
+            &storage,
+            &jobs,
+            "workspace-test",
+            &operations,
+            &EmptyProbe,
+            &request,
+            &GrantIdentity::new("g-capture").unwrap(),
+        );
+        let result = reply.body.unwrap()["result"].clone();
+        assert_eq!(result["isError"], true, "{other_tool}");
+        assert_eq!(error_code(&result), "permission.denied", "{other_tool}");
+    }
+
     let denied = call("g-read", json!({}));
     assert_eq!(denied["isError"], true);
     assert_eq!(error_code(&denied), "permission.denied");
@@ -405,4 +426,23 @@ fn only_a_capture_control_grant_sees_and_can_call_the_tool() {
     assert!(!text.contains("Headset Mic"));
     assert!(!text.contains("mic-aa01"));
     assert!(!text.contains("meeting.exe"));
+}
+
+#[test]
+fn control_characters_in_os_names_are_replaced_before_the_reply() {
+    let reply = run(CaptureSourceProbe {
+        microphones: Some(vec![device(
+            "mic-aa01",
+            "Evil\u{0}\n\u{1b}[31mMic\u{7}",
+            false,
+        )]),
+        selected_mic_id: None,
+        ..full_probe()
+    });
+    let name = of_kind(&reply, "microphone")[0]["display_name"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!name.chars().any(char::is_control), "{name:?}");
+    assert!(name.starts_with("Evil"));
 }

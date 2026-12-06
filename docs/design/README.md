@@ -19,6 +19,8 @@ and the linked verification reports.
 | Topic | Canonical source | Boundary |
 | --- | --- | --- |
 | Current Desktop layout, wireframes, navigation and journeys | [Studio flow contract](2026-10-16-desktop-navigation-and-flows.md) | Home/Live/Review/Output/Appearance, bottom dock and overlays |
+| Per-screen wireframes and state tables (all systems) | [Desktop surfaces](2026-12-06-wireframes-desktop-surfaces.md), [Settings and MCP](2026-12-06-wireframes-settings-and-mcp.md), [Landing, Web and Mobile](2026-12-06-wireframes-mobile-web-landing.md) | Drawn from source on 2026-12-06; structural only, not acceptance evidence |
+| Whole-system wireflows (capture, MCP, pairing, Web, Mobile, recovery) | [Wireflows](2026-12-06-wireflows-all-systems.md) | Complements the Studio flow contract; planned MCP-04 flow is marked not built |
 | Shared visual rules and semantic tokens | [Quiet Archive Design System](../FUNG_Design_System_v0.1.0/README.md) | JSON token source and generated CSS stay in their existing package path |
 | Desktop glass, motion and fallbacks | [Liquid Glass addendum](../FUNG_Design_System_v0.1.0/LIQUID_GLASS_DESKTOP_ADAPTATION.md) | Material rules; Studio frame section is scoped evidence, not native acceptance |
 | Brand asset geometry | [Brand kit](../brand-kit/README.md) | Logo assets/identity; do not duplicate semantic token authority |
@@ -42,3 +44,4 @@ older security, data, feature or material contract. Preserve runtime imports fro
 | 0.1.0b | 2026-10-16 | Added current/legacy design ownership and flow entry points. |
 | 0.1.1b | 2026-10-19 | Added interface inventory to the design collection and updated its canonical path. |
 | 0.1.2b | 2026-10-22 | Indexed the dated Desktop meeting workflow MVP amendment and retained mockup evidence. |
+| 0.1.3b | 2026-12-06 | Indexed the full wireframe set (Desktop, Settings/MCP, Landing/Web/Mobile) and whole-system wireflows. |

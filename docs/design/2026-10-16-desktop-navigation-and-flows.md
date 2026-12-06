@@ -36,6 +36,13 @@ Current source: [DesktopShell](../../src/components/desktop/DesktopShell.tsx),
 Screenshots, executed steps, fixes and remaining gates are in the
 [current audit report](../verification/implementation-reports/2026-10-16-wireframe-wireflow-userflow-audit.md).
 
+Per-screen wireframes with state tables and the whole-system wireflows (routed
+capture, Product MCP, pairing, Web, Mobile, recovery) were added on 2026-12-06:
+[Desktop surfaces](2026-12-06-wireframes-desktop-surfaces.md),
+[Settings and MCP](2026-12-06-wireframes-settings-and-mcp.md),
+[Landing, Web and Mobile](2026-12-06-wireframes-mobile-web-landing.md) and
+[wireflows](2026-12-06-wireflows-all-systems.md). This file still owns shell anatomy and UF-01..UF-18.
+
 ## 2. Wireframe anatomy
 
 These are structural region maps, not new visual mockups. Current screenshots

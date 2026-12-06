@@ -67,6 +67,7 @@ export function CloudProvidersPanel({ onClose, embedded }: CloudProvidersPanelPr
       setCounts(nextCounts);
     } catch (e) {
       console.error("Failed to load cloud provider state:", e);
+      setError("อ่านการตั้งค่าคลาวด์ไม่สำเร็จ — ค่าที่แสดงอาจไม่ตรงกับที่บันทึกไว้");
     }
   }, []);
 
@@ -112,6 +113,7 @@ export function CloudProvidersPanel({ onClose, embedded }: CloudProvidersPanelPr
         void refresh();
       } catch (e) {
         console.error("Failed to clear cloud config:", e);
+        setError("ลบคีย์ไม่สำเร็จ");
       }
     },
     [refresh],
@@ -125,6 +127,7 @@ export function CloudProvidersPanel({ onClose, embedded }: CloudProvidersPanelPr
       } catch (e) {
         console.error("Failed to save tier policy:", e);
         void refresh();
+        setError("บันทึกนโยบายไม่สำเร็จ — คืนค่าตามที่บันทึกไว้แล้ว");
       }
     },
     [refresh],

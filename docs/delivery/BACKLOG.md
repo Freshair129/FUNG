@@ -1,7 +1,7 @@
 ---
-version: "0.1.3b"
+version: "0.1.4b"
 created_at: "2026-11-07"
-last_update: "2026-12-03"
+last_update: "2026-12-06"
 status: "beta"
 superseded_by: null
 attributes:
@@ -65,8 +65,31 @@ Installed observations quoted from PR descriptions are not verification reports.
 | B-45 | App icons and breathing glow; home hero illustration | PR #139, #140 | 2026-11-27 | Source/test and dev-browser view only; not checked on an installed taskbar or Tauri window |
 | B-46 | Dependabot `/scripts` resolves with Python 3.11 | PR #142 | 2026-11-28 | Local resolve check only; see B-21 |
 
-In review (open PRs, not done): #156 voice identity P3a, #148 meeting-task
-dispatch contract alignment, #152 `cookie` dependency bump.
+In review (open PRs, not done) as of 2026-12-03: #156 voice identity P3a, #148
+meeting-task dispatch contract alignment, #152 `cookie` dependency bump. As of
+2026-12-06 #148 and #152 are merged; #156 was not re-checked.
+
+## Merged on main 2026-12-03 to 2026-12-06 (as of 2026-12-06)
+
+Same rules as the section above: source/test and CI only unless a
+[verification report](../verification/) says more. Nothing here is human-accepted.
+
+| ID | Item | PR | Verification level |
+| --- | --- | --- | --- |
+| B-47 | Product MCP: MCP-02 job list paging with sealed cursors (#162) and lead-agent acceptance record (#166); MCP-05 read tools for projects, recordings, transcripts (#169), metadata-only summary and export lists (#175), review fixes (#176); MCP-03 `fung.recording.sources.list` (#177, #178) | #162, #166, #169, #175, #176, #177, #178 | Source/test with fake probes. MCP-02 accepted by the lead agent under owner delegation, not human acceptance. MCP-03 and MCP-05 are IN_PROGRESS in the [DAG](../plans/2026-10-20-product-mcp-execution-dag.json): no real-device run, no installed app, no real MCP client |
+| B-48 | MCP-04 capture control plan (candidate) with 4 owner decisions | #179 | Docs only. Nothing built; blocked on MCP-03 acceptance and the decisions |
+| B-49 | `fung-cli` read-only commands over the local API (#170); plain-text and JSON transcript export (#160); recording/project delete and retention spec (candidate, #163) | #160, #163, #170 | Source/test; spec needs owner decisions |
+| B-50 | Fixes and tests: people key never silently re-minted (#168), routed transcription revoke explanation (#171, refs #134), playback queued-executor race test (#164), static accessibility checks (#165) | #164, #165, #168, #171 | Source/test. #134 auto pause/resume decision still open |
+| B-51 | Meeting agent local copilot and context pack specs (#172, #173); selected-application source marker spec (#174, B-15 option A/B pending) | #172, #173, #174 | Docs only; owner decisions pending |
+| B-52 | Whole-system wireframes and wireflows (Desktop, Settings/MCP, Landing/Web/Mobile) and 11 UI gaps found while drawing them | #180 | Docs only, drawn from source; Mermaid not rendered locally |
+| B-53 | Visible errors for cloud-provider load/clear/policy failures and mobile diarization start (two of the gaps from B-52) | this change | Source/test: `tsc`, Vite build and 23 related Node tests. Not seen in a running app |
+
+Open UI gaps from B-52, none fixed yet: Home mic says hold-to-talk but handles click
+only; inert controls (Notes filter chips, note-detail sparkles button, Story
+"ตัวเลือก", Processing "พรีเซ็ตของคุณ", Landing sample-audio button); Home
+"next meeting" card has no data source; routed capture has no level meter (B-32);
+Appearance is not persisted; Timeline and Graph have no bottom-nav slot;
+`ExternalMeetingToolsPanel` is behind a build flag.
 
 ## Maintenance (any time)
 
@@ -92,6 +115,7 @@ dispatch contract alignment, #152 `cookie` dependency bump.
 
 | Version | Date | Summary | Agent |
 | --- | --- | --- | --- |
+| 0.1.4b | 2026-12-06 | Added merged-since-2026-12-03 section (B-47 to B-53) and the open UI gap list. No M1 gate closed. | Claude (lead) |
 | 0.1.3b | 2026-12-03 | Added merged-since-2026-11-08 section (B-40 to B-46) with verification levels; B-08, B-20, B-21 state notes. No M1 gate closed. | Claude (lead) |
 | 0.1.2b | 2026-11-08 | B-06 done; B-07 candidate and E5 runbook done; B-08 ready. | Claude (lead) |
 | 0.1.1b | 2026-11-07 | B-02, B-03, B-05 done; B-06 spec next. | Claude (lead) |

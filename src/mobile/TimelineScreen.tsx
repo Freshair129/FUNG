@@ -47,6 +47,7 @@ export function TimelineScreen({ projectId, pairedDesktop, onRecord }: Props) {
   const [playhead, setPlayhead] = useState(42_000);
   const [zoom, setZoom] = useState(1);
   const [busy, setBusy] = useState(false);
+  const [diarizeError, setDiarizeError] = useState<string | null>(null);
   const [surface, setSurface] = useState<"timeline" | "story" | "processing">("timeline");
   const pointers = useRef(new Map<number, number>());
   const pinch = useRef<{ distance: number; zoom: number } | null>(null);
@@ -119,7 +120,9 @@ export function TimelineScreen({ projectId, pairedDesktop, onRecord }: Props) {
   const runDiarization = async () => {
     if (!data.recordingId || isFixture) return;
     setBusy(true);
+    setDiarizeError(null);
     try { await startDiarization(projectId, data.recordingId); }
+    catch { setDiarizeError("ส่งงานแยกผู้พูดไม่สำเร็จ ลองใหม่อีกครั้ง"); }
     finally { setBusy(false); }
   };
 
@@ -169,6 +172,7 @@ export function TimelineScreen({ projectId, pairedDesktop, onRecord }: Props) {
       </header>
       <div className={`m-timeline-truth ${isFixture ? "is-preview" : ""}`}><i className={data.source === "desktop" ? "is-connected" : ""} />{isFixture ? "ข้อมูลตัวอย่าง · ยังไม่มีเสียงจริง" : data.source === "desktop" ? "ผลจาก FUNG Desktop · ตรวจสอบก่อนยืนยัน" : "โหมด standalone · แก้ป้ายผู้พูดได้บนเครื่อง"}</div>
       <button className="m-diarize-button m-diarize-inline" onClick={runDiarization} disabled={busy || !desktopAvailable || isFixture}><Sparkles size={17} />{isFixture ? "ต้องมีเสียงจริงก่อนแยก" : busy ? "กำลังส่งงาน" : desktopAvailable ? "แยกผู้พูด" : "ใช้ Desktop เพื่อแยก"}</button>
+      {diarizeError && <p className="m-timeline-error" role="alert">{diarizeError}</p>}
       <section className="m-transport" aria-label="ตัวควบคุมการเล่นเสียง">
         <button onClick={() => setPlaying((value) => !value)} aria-label={playing ? "หยุดชั่วคราว" : "เล่น"}>{playing ? <Pause /> : <Play />}</button>
         <strong>{timeLabel(playhead)}</strong><span>/ {timeLabel(data.durationMs)}</span>

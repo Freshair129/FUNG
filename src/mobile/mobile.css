@@ -221,6 +221,7 @@
 .m-diarize-inline { margin: 0 10px 10px auto; }
 .m-timeline-truth { margin: 0 10px 12px; display: flex; align-items: center; gap: 7px; color: var(--m-muted); font-size: 11px; }
 .m-timeline-truth i { width: 7px; height: 7px; border-radius: 50%; background: var(--m-metal); }
+.m-timeline-error { margin: 0 10px 12px; color: var(--m-record); font-size: 12px; }
 .m-timeline-truth i.is-connected { background: var(--m-sage); box-shadow: 0 0 0 4px color-mix(in srgb, var(--m-sage) 10%, transparent); }
 .m-transport { height: 54px; padding: 0 10px; display: grid; grid-template-columns: 38px auto 1fr 34px auto 34px; align-items: center; gap: 6px; border: 1px solid var(--m-line); border-radius: 17px 17px 0 0; background: var(--m-surface); }
 .m-transport button { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; color: var(--m-indigo); background: color-mix(in srgb, var(--m-indigo) 9%, transparent); }

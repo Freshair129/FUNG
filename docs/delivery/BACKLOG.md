@@ -109,6 +109,7 @@ Appearance is not persisted; Timeline and Graph have no bottom-nav slot;
 | B-32 | P2 | Live waveform for routed sources (native level telemetry) | Codex/Lead | [Open gaps](../plans/2026-11-07-endpoint-first-release-plan.md) |
 | B-33 | P2 | #82 reference dashboard layout | Codex/Lead | Issue #82 |
 | B-34 | P3 | Re-plan master-plan Phases 3–5 against current truth | Lead + Owner | [Master plan](../plans/2026-08-09-fung-master-implementation-plan.md) |
+| B-36 | P3 | OpenThai2.1 ASR Edge as an opt-in CPU batch lane (draft spec 2026-12-06; owner questions Q1–Q8, license revenue gate first) | Lead + Owner | [Spec](../specs/2026-12-06-openthai-edge-asr-candidate.md) |
 | B-35 | P3 | #96 PID Stop/Resume loss: experimental-mode defect, no repair path | — | Issue #96, [RCA](../verification/rca/2026-11-01-issue-96-pid-audio-gap-rca.md) |
 
 ## CHANGELOG

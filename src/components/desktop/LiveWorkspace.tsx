@@ -307,7 +307,7 @@ const ERROR_LABELS: Record<ReviewErrorCode, string> = {
   NATIVE_UNAVAILABLE: "ความสามารถนี้ใช้ได้ในแอปเดสก์ท็อปเท่านั้น",
   LEGACY_COMMAND_FAILED: "คำสั่งเดสก์ท็อปทำงานไม่สำเร็จ",
   NO_EVIDENCE: "ยังไม่มีหลักฐานเพียงพอ",
-  PROVIDER_UNAVAILABLE: "ยังไม่มีตัวประมวลผลในเครื่อง",
+  PROVIDER_UNAVAILABLE: "ยังไม่พบตัวสรุปในเครื่อง ติดตั้ง Ollama (ollama.com) แล้วรัน ollama pull llama3.1:8b",
   PROVIDER_FAILED: "ตัวประมวลผลในเครื่องทำงานไม่สำเร็จ",
   MODEL_OUTPUT_INVALID: "ผลลัพธ์จากโมเดลไม่ถูกต้อง",
   PLAYBACK_OUTPUT_UNSUPPORTED: "อุปกรณ์เสียงไม่รองรับอัตราสุ่มนี้",

@@ -5,6 +5,13 @@ export const DESKTOP_RELEASE_VERSION = "0.1.2";
 // meaningfully, so the two facts stay in one place instead of drifting.
 export const DESKTOP_RELEASE_SIZE_LABEL = "1.5 GB";
 
+// What the download link below actually serves today. The landing page shows
+// these, not the source version above, so the page never promises a build the
+// link cannot deliver. When the owner publishes v0.1.2 to FUNG-Releases
+// (BACKLOG B-14), set these two to DESKTOP_RELEASE_VERSION / SIZE_LABEL.
+export const DESKTOP_PUBLISHED_VERSION = "0.1.0";
+export const DESKTOP_PUBLISHED_SIZE_LABEL = "515 MB";
+
 const DEFAULT_DESKTOP_RELEASE_DOWNLOAD_URL =
   "https://github.com/Freshair129/FUNG-Releases/releases/latest/download/FUNG-windows-x64-setup.exe";
 

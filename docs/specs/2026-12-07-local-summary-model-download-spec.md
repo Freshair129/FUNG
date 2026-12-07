@@ -1,5 +1,5 @@
 ---
-version: "0.1.0d"
+version: "0.1.0e"
 created_at: "2026-12-07,Claude"
 last_update: "2026-12-07,Claude"
 status: "candidate"
@@ -128,8 +128,31 @@ but the model still needs about 23 minutes for a long transcript on this CPU, so
 met. Caveats: synthetic, highly regular text; one run; the facts check only covers this
 template, not free-form meetings.
 
-Next probes, if the owner wants them: a smaller or faster model, a GPU build (Q4), and real
-consented transcripts for Q-G2.
+Fourth probe, same day, same chunked transcript and code-side merge, new variables:
+
+| Case | Total time | Valid chunks | Points kept | Invented numbers | Peak system RAM |
+| --- | --- | --- | --- | --- | --- |
+| Qwen3-4B-Instruct-2507, CPU (third probe) | 1,399 s | 5 of 5 | 68 | none | not measured in that run |
+| Qwen3-1.7B Q4_K_M, CPU, thinking off | 253 s | 2 of 5 (3 hit the 700-token cap) | 21 of 70 | none | about 3.6 GB |
+| Qwen3-4B-Instruct-2507, GPU (RTX 3060 12 GB, llama.cpp Vulkan build, all layers offloaded) | 73 s | 5 of 5 | 68 (68 of 68 matched the generator's facts, none wrong) | none | about 4.0 GB (excludes GPU memory) |
+
+The 1.7B file is `Qwen3-1.7B-Q4_K_M.gguf` from `unsloth/Qwen3-1.7B-GGUF` (Apache-2.0 per its
+card, 1,107,409,472 bytes, SHA-256 `b139949c…`). The Vulkan runtime is
+`llama-b13041-bin-win-vulkan-x64.zip` (38,683,520 bytes, SHA-256 `ffacea74…`). GPU use was
+inferred from the 8 s per chunk against about 300 s on CPU; the server log was not read for an
+offload line.
+
+Reading: on this CPU, shrinking the model to 1.7B cuts time to about 4 minutes but loses most
+of the content, so it does not qualify. The 4B model on a GPU finishes the long transcript in
+about 1 minute with no loss, which suggests the feature is workable on machines with a
+discrete GPU and not on CPU-only machines (about 23 minutes). The runtime choice therefore
+matters: a Vulkan build runs on any vendor's GPU, while the CUDA build is larger (about 235 MB
+plus a 426 MB runtime pack) and NVIDIA-only. Caveats: one machine, synthetic regular text, one
+run each, and the GPU timing includes a slower first chunk (41 s, model load).
+
+Next probes, if the owner wants them: an integrated or low-end GPU and a CPU-only laptop
+(the realistic customer machine), real consented transcripts for Q-G2, and a CPU-friendlier
+model between 1.7B and 4B.
 
 ## 6. Qualification gates (before any in-app release)
 
@@ -178,4 +201,5 @@ cloud.
 | --- | --- | --- | --- | --- | --- |
 | 0.1.0b | 2026-12-07 | candidate | First draft: in-app download of a local summary runtime and model, gates and owner questions | a2ce7ed | Claude |
 | 0.1.0c | 2026-12-07 | candidate | Added §5.1 first probe of two 4B models (speed, RAM, JSON validity, invented dates) | e1b54f2 | Claude |
-| 0.1.0d | 2026-12-07 | candidate | Added chunked and code-merge probes (no invented numbers, detail kept, still about 23 min) | working-tree | Claude |
+| 0.1.0d | 2026-12-07 | candidate | Added chunked and code-merge probes (no invented numbers, detail kept, still about 23 min) | 0801e76 | Claude |
+| 0.1.0e | 2026-12-07 | candidate | Added 1.7B CPU and 4B GPU (Vulkan) probes: 1.7B loses content, 4B on GPU takes about 73 s | working-tree | Claude |

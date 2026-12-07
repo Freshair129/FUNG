@@ -1,5 +1,5 @@
 ---
-version: "0.1.0h"
+version: "0.1.0j"
 created_at: "2026-12-07,Claude"
 last_update: "2026-12-07,Claude"
 status: "candidate"
@@ -223,12 +223,70 @@ switch to GPU only through `FUNG_TRANSCRIPTION_PROFILE=gpu`; no settings screen 
 found. Whisper and OpenThai Edge text were not compared for accuracy.
 
 Tiered VRAM tests (12, 8, 6 and 4 GB budgets with larger open-weight Thai models such as
-OpenJAI-v1.0-14B, ThaiLLM-8B-Instruct, OpenThaiGPT 1.5 7B and Typhoon2.1 Gemma3 4B) are
-planned and not yet run; their results go in §5.3.
+OpenJAI-v1.0-14B, ThaiLLM-8B-Instruct, OpenThaiGPT 1.5 7B and Typhoon2.1 Gemma3 4B) go in
+§5.3, one tier at a time.
+
+### 5.3 Tiered VRAM tests (RTX 3060 12 GB, Vulkan llama.cpp b13041, `-ngl 99`)
+
+Rule: a model fits a tier when the GPU memory it adds (nvidia-smi before and after start) is at
+most tier size minus 900 MiB (the desktop already holds about 1.1 to 1.5 GB). Context is 8,192
+for the 12 GB tier and 4,096 below it. Each model ran the chunked summary on the synthetic
+140-line transcript and on the consented real recording (counts only). One run each, one machine.
+
+**Tier 12 GB (budget 11,388 MiB) — all 7 models fit**
+
+| Model | GPU added (MiB) | Synthetic: valid chunks | Synthetic: points / fact check | Real: valid chunks, points, decisions, actions, time |
+| --- | --- | --- | --- | --- |
+| Qwen3-4B-Instruct-2507 Q4 | 3,655 | 5/5 | 68, 68 exact, 0 wrong | 5/5, 51, 7, 7, 33 s |
+| Typhoon2.1 Gemma3 4B | 3,199 | 0/5 (hit 700-token cap) | 0 | 5/5, 90, 8, 8, 53 s |
+| Typhoon2.5 Qwen3 4B | 3,652 | 1/5 | 14, 14 exact | 4/5, 28, 1, 2, 30 s |
+| Qwen3-1.7B Q4 | 2,099 | 2/5 | 21, 13 exact, 8 wrong | 4/5, 23, 21, 0, 26 s |
+| OpenThaiGPT 1.5 7B | 4,837 | 4/5 | 6, none checkable | 4/5, 40, 15, 15, 61 s |
+| ThaiLLM-8B-Instruct | 5,861 | 1/5 | 12, 12 exact | 4/5, 33, 1, 12, 70 s |
+| OpenJAI-v1.0-14B | 9,631 | 5/5 | 6, none checkable | 5/5, 51, 6, 6, 53 s |
+
+Notes: no model produced year-like strings on the real recording. Qwen3-4B-Instruct-2507 is the
+most reliable on both inputs. The first run of the three largest models was contaminated (a
+stale server on the same port) and was repeated; the first files are kept as
+`tier12_run1_suspect`. ThaiLLM-8B returns its answer in `reasoning_content` unless
+`enable_thinking` is false. Low "points" for a valid run (OpenJAI, OpenThaiGPT on synthetic
+text) means the model answered tersely; quality was not judged by a person.
 
 Next probes, if the owner wants them: an integrated or low-end GPU and a CPU-only laptop
 (the realistic customer machine), real consented transcripts for Q-G2, and a CPU-friendlier
 model between 1.7B and 4B.
+
+**Tier 8 GB (budget 7,292 MiB, context 4,096) — 6 of 7 fit**
+
+| Model | GPU added (MiB) | Fit | Synthetic: valid chunks, points / fact check | Real: valid chunks, points, decisions, actions, time |
+| --- | --- | --- | --- | --- |
+| Qwen3-4B-Instruct-2507 Q4 | 3,108 | yes | 5/5, 68, 68 exact, 0 wrong | 5/5, 50, 7, 7, 32 s |
+| Typhoon2.1 Gemma3 4B | 3,058 | yes | 0/5 | 5/5, 91, 9, 7, 42 s |
+| Typhoon2.5 Qwen3 4B | 3,092 | yes | 2/5, 28, 28 exact | 4/5, 32, 1, 3, 31 s |
+| Qwen3-1.7B Q4 | 1,584 | yes | 2/5, 21, 13 exact, 8 wrong | 4/5, 27, 22, 0, 19 s |
+| OpenThaiGPT 1.5 7B | 4,804 | yes | 4/5, 6, none checkable | 5/5, 47, 13, 13, 43 s |
+| ThaiLLM-8B-Instruct | 5,221 | yes | 1/5, 12, 12 exact | 3/5, 38, 0, 6, 68 s |
+| OpenJAI-v1.0-14B | 8,982 | **no** (budget 7,292) | not scored | not scored |
+
+The ranking is the same as at 12 GB: Qwen3-4B-Instruct-2507 is the only model that is valid on
+every chunk of both inputs. Typhoon2.1 Gemma3 4B is valid on the real text but not on the
+synthetic text (0 of 5 chunks).
+
+### 5.4 Live transcription worker (`scripts/transcribe_live.py`), 2026-12-08
+
+Method: ten 4-second chunks of the consented real recording (from second 60) sent one by one to
+the app's live worker, Whisper large-v3-turbo, Thai forced, on the RTX 3060. Counts and timings
+only. One run each.
+
+| Profile | Compute | Model load | Time per 4 s chunk (avg, min, max) | Real-time factor | GPU memory added |
+| --- | --- | --- | --- | --- | --- |
+| cpu (app default) | int8 | 9.3 s | 10.0 s (9.1 to 11.2) | 2.5 (too slow, falls behind) | none |
+| gpu (`FUNG_TRANSCRIPTION_PROFILE=gpu`, cuBLAS and cuDNN on PATH) | float16 | 17.1 s | 1.26 s (0.37 to 8.1; the 8.1 s is the first chunk) | 0.32 (keeps up) | about 2.1 GB loaded, 2.3 GB peak |
+
+Conclusion: on this machine the default CPU profile cannot keep up with live speech; the GPU
+profile can, but only with the cuBLAS and cuDNN libraries that the bundled runtime lacks, and it
+takes about 2.1 GB of VRAM that a summary model on a 4 to 8 GB card would also need. Not tested:
+older or slower GPUs, a CPU-only laptop, overlapping windows, or a summary running at the same time.
 
 ## 6. Qualification gates (before any in-app release)
 
@@ -282,3 +340,5 @@ cloud.
 | 0.1.0f | 2026-12-07 | candidate | Added Q4 vs Q8 probe: invented years are a prompt effect, not quantization; GPU memory figures | 2be6f7b | Claude |
 | 0.1.0g | 2026-12-07 | candidate | Added simulated 4 GB card probe: 4B adds about 3.1 GB, 1.7B about 1.6 GB | 39c00bd | Claude |
 | 0.1.0h | 2026-12-07 | candidate | Added direction note (BYOM, GPU-first), §5.2 real-recording results and the Whisper GPU library finding; linked the decision record | working-tree | Claude |
+| 0.1.0i | 2026-12-07 | candidate | Added §5.3 tier 12 GB results for 7 models (counts only) | working-tree | Claude |
+| 0.1.0j | 2026-12-08 | candidate | Added §5.3 tier 8 GB results and §5.4 live transcription worker timings (CPU vs GPU) | working-tree | Claude |

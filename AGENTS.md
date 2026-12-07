@@ -9,3 +9,42 @@ Read in this order:
 5. `docs/CONTRIBUTING.md` — document placement, lifecycle, metadata, and evidence standard
 
 Rules of engagement live in §9 of the master plan.
+
+## Feature map (where to look)
+
+Added 2026-12-07 by an agent from a read-only pass; not run. Paths are under
+`src-tauri/src/` unless stated. "Read" means the code body was read; "name only"
+means the file was located by name and its contents were not read. An exact-word
+grep can miss a feature that uses another name (a keyword search for "nudge"
+missed `meeting_intel.rs`), so search the "also called" column too. Update this
+table when a feature moves or is renamed.
+
+| Feature | Where | Also called / search for | Known via |
+|---|---|---|---|
+| Live capture and local transcription | `live_meeting.rs` (`live_meeting_start` 5184, `live_meeting_stop` 5625; 8 s chunks, Whisper worker, revisioned commits) | live, chunk, revision, `live-transcript-v2`, `live-segment` | read in full |
+| Live decoding only with GPU profile | `live_meeting.rs` ~1102 (`initialize_capture_decoder`); CPU mode transcribes after stop | profile, CUDA, catch-up | read |
+| Revision scheduler primitives | `live_transcript.rs` (`#![allow(dead_code)]` at top) | rolling window, commit candidate | head only |
+| Live topic card (automatic, every 45 s) | `meeting_intel.rs` (`spawn_topic_tracker` 51, `TOPIC_INTERVAL` 28; started at `live_meeting.rs:5531`; emits `live-topic`) | topic tracker, open points, action items | read (tracker only) |
+| Summary/intent LLM endpoint (topic card, ask, summaries, graph build) | `graph_build.rs` (`llm_provider_config`; loopback-only check `require_loopback_llm_endpoint` added in PR #189, not on `main` until merged); row `ollama-summary-intent` seeded in `lib.rs` ~1868; cloud fallback only for graph extraction (`cloud_executor.rs`, `graph_build.rs` ~646) | provider, Ollama endpoint, `model_providers`, loopback | read |
+| Post-meeting queue (speakers, summary, export) | `meeting_intel.rs` (`queue_post_meeting` 1238, called at `live_meeting.rs:3503`) | post-meeting, summary | grep |
+| Meeting agent: ask, modes, status | `lib.rs` (`meeting_agent_start` 4589, `set_policy` 4664, `meeting_agent_ask` 4878; observe hook `observe_committed_meeting_agent_transcript_event` 4487) | agent, draft, observe, grant | read |
+| Agent state machine | `meeting_agent.rs` (modes incl. `ProactiveBounded`, tests only; commands accept `off`/`observe`/`draft`) | proactive, cooldown, allowed topics | head and tests |
+| Agent local model | `meeting_agent_model.rs` (Ollama, `ollama-summary-intent`) | model proposal, cited draft | head |
+| Agent delivery approval | `meeting_delivery.rs`; `lib.rs` (`preview_delivery` 5240, `approve_delivery` 5366); ends at `approved_local_only` | outbox, receipt, approval | head and `lib.rs` |
+| Meeting knowledge (collections, import, metrics) | `meeting_knowledge.rs`, `meeting_knowledge_windows.rs`; `lib.rs` (`meeting_knowledge_collection_create` 3681) | collections, retrieval, evidence | name only |
+| MCP tools during a meeting (preview then confirm) | `external_mcp_commands.rs` (`meeting_tool_suggest` 1402, `meeting_tool_execute` 1426); UI `src/components/ExternalMeetingToolsPanel.tsx` | tool suggest, grant (15 min) | read |
+| MCP client / MCP server | `external_mcp.rs`, `external_mcp_transport.rs` / `product_mcp.rs`, `product_mcp/`, `product_mcp_transport.rs`; contracts `contracts/product-mcp-v2.yaml`, `local-mcp-v1.yaml` | connector, product MCP | name only |
+| Meeting tasks and export | `meeting_tasks.rs`, `meeting_task_manager.rs`, `task_export.rs`, `task_dispatch.rs`, `task_trackers.rs` | confirm, assign, CSV, Minute of Note, Zuri, Trello, Notion | name only |
+| Speaker separation and identity | `diarization*.rs`, `local_diarization.rs`, `speaker_merge.rs`, `voice_identity.rs` | diarization add-on, voice P0 to P3b | name only |
+| Routed / per-source capture | `routed_*.rs`, `capture_routing*.rs`, `capture_source_*.rs`, `live_system_audio.rs`, `live_application_audio.rs` | custody, lease, PID, endpoint | name only |
+| Backup and recovery | `backup*.rs`, `filesystem_backup.rs`, `recovery.rs`, `live_meeting.rs` ~4948 (`recover_stale_capture`) | committed prefix, crash | `recover_stale_capture` read, rest name only |
+| Storage layer | `genesis_adapter.rs`, `contracts/genesisblockdb-entities-v1.yaml` | GenesisBlockDB, Genesis | name only |
+| Local API, CLI, cloud | `local_api.rs`, `bin/fung-cli.rs`, `cloud_*.rs`, `fungwire*.rs` | fung-cli, Supabase, wire | name only |
+| Mobile | `mobile.rs`, `src-tauri/mobile/`, `docs/Mobile/IMPLEMENTATION_STATUS.md` | Android, APK | name only |
+| Zoom ingestion | `zoom_sync.rs` | Zoom | name only |
+| Frontend commands for the agent | `src/lib/meetingIntelligence.ts` (`invoke("meeting_agent_*")` ~758 to 769; `AgentMode` 414), `src/components/MeetingIntelligencePanel.tsx` | panel | grep |
+| Frontend live start/stop | `src/tauri.ts` (`live_meeting_start` ~1449) | invoke | grep |
+
+Not found anywhere in `src/` and `src-tauri/src` (grep, plus a full read of
+`live_meeting.rs`): talk ratio, speech-rate or silence metrics, nudges.
+`docs/Desktop/CALLMD_ARCHITECTURE_COMPARISON.md` lists them as plans (steps S3, S4).

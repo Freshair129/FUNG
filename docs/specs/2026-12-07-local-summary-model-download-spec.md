@@ -1,5 +1,5 @@
 ---
-version: "0.1.0f"
+version: "0.1.0g"
 created_at: "2026-12-07,Claude"
 last_update: "2026-12-07,Claude"
 status: "candidate"
@@ -175,6 +175,23 @@ evidence about quantization. One run per case; chunked GPU memory was not measur
 with 4 GB VRAM were not tested. Working position, not a decision: Q4_K_M fits 6 to 8 GB cards
 at a reduced context, and 4 GB cards need a smaller context or model that has not been tried.
 
+Sixth probe, same day, simulation of a 4 GB card on the 12 GB RTX 3060: chunked transcript,
+code-side merge, Q4_K_M, all layers on the GPU, context 4,096 (enough for 28-line chunks).
+GPU memory is the increase over the idle reading taken before the server started (about
+1.4 GB of other use).
+
+| Model | GPU memory added | Total time | Valid chunks | Points kept | Invented numbers |
+| --- | --- | --- | --- | --- | --- |
+| Qwen3-4B-Instruct-2507 | about 3.1 GB | 56 s | 5 of 5 | 68 of 70 | none |
+| Qwen3-1.7B | about 1.6 GB | 36 s | 2 of 5 (3 hit the 700-token cap) | 21 of 70 | none |
+
+Reading: the 4B model fits a 4 GB card with about 0.9 GB left for Windows and other programs,
+so it works only on an otherwise idle card and was not tested for the spill into system memory
+that would happen when it does not fit. The 1.7B model fits easily but, as on CPU, produces long
+answers and loses content, which is model behaviour and not a hardware limit; a shorter-answer
+prompt or a higher cap was not tried. This is a simulation: not a real 4 GB card, and no older
+or slower GPU was timed. Synthetic text, one run each.
+
 Next probes, if the owner wants them: an integrated or low-end GPU and a CPU-only laptop
 (the realistic customer machine), real consented transcripts for Q-G2, and a CPU-friendlier
 model between 1.7B and 4B.
@@ -228,4 +245,5 @@ cloud.
 | 0.1.0c | 2026-12-07 | candidate | Added §5.1 first probe of two 4B models (speed, RAM, JSON validity, invented dates) | e1b54f2 | Claude |
 | 0.1.0d | 2026-12-07 | candidate | Added chunked and code-merge probes (no invented numbers, detail kept, still about 23 min) | 0801e76 | Claude |
 | 0.1.0e | 2026-12-07 | candidate | Added 1.7B CPU and 4B GPU (Vulkan) probes: 1.7B loses content, 4B on GPU takes about 73 s | 9afdddd | Claude |
-| 0.1.0f | 2026-12-07 | candidate | Added Q4 vs Q8 probe: invented years are a prompt effect, not quantization; GPU memory figures | working-tree | Claude |
+| 0.1.0f | 2026-12-07 | candidate | Added Q4 vs Q8 probe: invented years are a prompt effect, not quantization; GPU memory figures | 2be6f7b | Claude |
+| 0.1.0g | 2026-12-07 | candidate | Added simulated 4 GB card probe: 4B adds about 3.1 GB, 1.7B about 1.6 GB | working-tree | Claude |

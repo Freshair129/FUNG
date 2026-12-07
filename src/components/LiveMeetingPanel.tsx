@@ -1,6 +1,7 @@
 // @req FR-102, FR-103, FR-104, FR-105, FR-115, NFR-104, NFR-106
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { channelOfStoredSegment } from "../lib/liveTalkMetrics";
 import {
   askRecording,
   generateMeetingSummary,
@@ -581,7 +582,7 @@ function persistedSegments(
     .map((segment) => ({
       recordingId: segment.recordingId,
       segmentId: segment.id,
-      channel: segment.captureChannel ?? "recorded",
+      channel: channelOfStoredSegment(segment.captureChannel),
       speaker: segment.speakerName ?? segment.speakerId ?? "ไม่ระบุชื่อ",
       startMs: segment.startMs,
       endMs: segment.endMs,

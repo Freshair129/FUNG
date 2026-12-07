@@ -1838,12 +1838,13 @@ export function LiveWorkspace({
                 <h3 id="live-talk-title">สัดส่วนเวลาพูดตามช่องเสียง</h3>
               </div>
             </div>
-            {micSharePercent === null ? (
+            {talkMetrics.evidence.unknownChannelCount > 0 ? (
               <p className="live-workspace__empty">
-                {talkMetrics.evidence.ignoredSegmentCount > 0
-                  ? "ข้อความที่มีอยู่ไม่ระบุช่องเสียง (เช่น ข้อความที่โหลดจากที่บันทึกไว้) จึงคำนวณสัดส่วนไม่ได้"
-                  : "ยังไม่มีข้อความจากไมโครโฟนหรือเสียงระบบให้คำนวณ"}
+                มี {talkMetrics.evidence.unknownChannelCount} ข้อความที่ไม่ระบุช่องเสียง (เช่น หลังแยกผู้พูด
+                หรือบันทึกผ่านอุปกรณ์เฉพาะ) จึงไม่แสดงสัดส่วน เพราะตัวเลขจากข้อความที่เหลือจะไม่ตรงกับทั้งการประชุม
               </p>
+            ) : micSharePercent === null ? (
+              <p className="live-workspace__empty">ยังไม่มีข้อความจากไมโครโฟนหรือเสียงระบบให้คำนวณ</p>
             ) : (
               <>
                 <div
@@ -1879,7 +1880,7 @@ export function LiveWorkspace({
                     ? " ช่วง " + formatClock(talkMetrics.evidence.firstStartMs) + "–" + formatClock(talkMetrics.evidence.lastEndMs)
                     : ""}
                   {talkMetrics.evidence.ignoredSegmentCount > 0
-                    ? " · ไม่นับ " + String(talkMetrics.evidence.ignoredSegmentCount) + " ข้อความที่ไม่มีช่องเสียงหรือเวลา"
+                    ? " · ไม่นับ " + String(talkMetrics.evidence.ignoredSegmentCount) + " ข้อความที่ไม่มีช่วงเวลาที่ใช้ได้"
                     : ""}
                 </p>
                 <p className="live-workspace__muted">

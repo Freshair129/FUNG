@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import {
   CONTINUOUS_GAP_MS,
   TALK_METRICS_FORMULA_VERSION,
+  channelOfStoredSegment,
   computeTalkMetrics,
 } from "../src/lib/liveTalkMetrics.ts";
 
@@ -24,6 +25,7 @@ test("no speech is reported as no data, not as an even split", () => {
   assert.deepEqual(metrics.evidence, {
     segmentCount: 0,
     ignoredSegmentCount: 0,
+    unknownChannelCount: 0,
     firstStartMs: null,
     lastEndMs: null,
   });
@@ -107,6 +109,31 @@ test("segments without a side or without a usable span are left out and counted 
   assert.equal(metrics.evidence.ignoredSegmentCount, 4);
 });
 
+test("segments with no known channel are counted apart from unusable spans", () => {
+  // The two mean different things to a reader: a zero-length span is noise,
+  // but speech on an unknown channel is speech the share cannot account for.
+  const metrics = computeTalkMetrics([
+    seg("mic", 0, 1000),
+    seg("recorded", 1000, 9000),
+    seg("file", 9000, 9500),
+    seg("mic", 500, 500),
+  ]);
+  assert.equal(metrics.evidence.unknownChannelCount, 2);
+  assert.equal(metrics.evidence.ignoredSegmentCount, 3);
+  // The arithmetic still reports what it saw; deciding whether that is fit to
+  // show belongs to the caller, which has unknownChannelCount to decide with.
+  assert.equal(metrics.micShare, 1);
+});
+
+test("a stored segment keeps a known channel and is otherwise marked as recorded", () => {
+  assert.equal(channelOfStoredSegment("mic"), "mic");
+  assert.equal(channelOfStoredSegment("system"), "system");
+  assert.equal(channelOfStoredSegment(null), "recorded");
+  assert.equal(channelOfStoredSegment(undefined), "recorded");
+  assert.equal(channelOfStoredSegment("file"), "recorded");
+  assert.equal(channelOfStoredSegment(""), "recorded");
+});
+
 test("a recording with only file segments has no share", () => {
   const metrics = computeTalkMetrics([seg("file", 0, 60000)]);
   assert.equal(metrics.micShare, null);
@@ -151,7 +178,19 @@ test("a stored segment keeps the channel it was captured on", () => {
   const panel = readFileSync("src/components/LiveMeetingPanel.tsx", "utf8");
   assert.match(rust, /struct TranscriptSegment \{[^}]*capture_channel: Option<&'static str>/s, "the read returns the channel");
   assert.match(api, /export type TranscriptSegment = \{[^}]*captureChannel: "mic" \| "system" \| null;/s, "the client type carries it");
-  assert.match(panel, /channel: segment\.captureChannel \?\? "recorded"/, "the stored row is not relabelled when its channel is known");
+  assert.match(panel, /channel: channelOfStoredSegment\(segment\.captureChannel\)/, "the stored row is not relabelled when its channel is known");
+});
+
+test("the workspace shows no share while any segment's channel is unknown", () => {
+  // After speaker separation, far-side segments no longer carry a channel. A
+  // share computed from the rest would read as "the microphone did all the
+  // talking", so the card must withhold the number, not footnote it.
+  const workspace = readFileSync("src/components/desktop/LiveWorkspace.tsx", "utf8");
+  const card = workspace.slice(workspace.indexOf('aria-labelledby="live-talk-title"'), workspace.indexOf('aria-labelledby="live-ask-title"'));
+  const unknownGate = card.indexOf("talkMetrics.evidence.unknownChannelCount > 0 ?");
+  const firstPercent = card.indexOf("{micSharePercent}%");
+  assert.ok(unknownGate > 0, "the card branches on unknown channels");
+  assert.ok(firstPercent > unknownGate, "the unknown-channel branch comes before any percentage is rendered");
 });
 
 test("the module produces no score and reads no transcript text", () => {

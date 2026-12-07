@@ -125,6 +125,7 @@ const panel = runCommonJs(
       meetingSummaries: async () => ({ rows: [], otherRecordings: 0, unattributable: 0, attributionComplete: true }),
     },
     "../lib/meetingSummaries": {},
+    "../lib/liveTalkMetrics": liveTalkMetrics,
     "./desktop/contracts": contracts,
     "./desktop/LiveWorkspace": { LiveWorkspace: () => null },
   },

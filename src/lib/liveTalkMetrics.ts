@@ -44,7 +44,14 @@ export type TalkMetrics = {
   /** What the numbers were computed from. */
   evidence: {
     segmentCount: number;
+    /** Every segment left out, for either reason below. */
     ignoredSegmentCount: number;
+    /**
+     * Segments on neither "mic" nor "system". Unlike an unusable span, this is
+     * speech the share cannot account for: when it is above zero the share
+     * describes only part of the recording and should not be shown as the whole.
+     */
+    unknownChannelCount: number;
     firstStartMs: number | null;
     lastEndMs: number | null;
   };
@@ -53,8 +60,21 @@ export type TalkMetrics = {
 type Channel = "mic" | "system";
 type Span = { channel: Channel; startMs: number; endMs: number };
 
+function isKnownChannel(channel: unknown): channel is Channel {
+  return channel === "mic" || channel === "system";
+}
+
+/**
+ * The channel to give a segment read back from storage. The store reports a
+ * channel only while it can vouch for one; anything else is "recorded", which
+ * the metrics count as unknown.
+ */
+export function channelOfStoredSegment(captureChannel: string | null | undefined): Channel | "recorded" {
+  return isKnownChannel(captureChannel) ? captureChannel : "recorded";
+}
+
 function usableSpan(segment: TalkSegment): Span | null {
-  if (segment.channel !== "mic" && segment.channel !== "system") return null;
+  if (!isKnownChannel(segment.channel)) return null;
   if (!Number.isFinite(segment.startMs) || !Number.isFinite(segment.endMs)) return null;
   if (segment.endMs <= segment.startMs) return null;
   return { channel: segment.channel, startMs: segment.startMs, endMs: segment.endMs };
@@ -87,7 +107,9 @@ function channelMetrics(spans: readonly Span[]): TalkChannelMetrics {
 
 export function computeTalkMetrics(segments: readonly TalkSegment[]): TalkMetrics {
   const spans: Span[] = [];
+  let unknownChannelCount = 0;
   for (const segment of segments) {
+    if (!isKnownChannel(segment.channel)) unknownChannelCount += 1;
     const span = usableSpan(segment);
     if (span) spans.push(span);
   }
@@ -125,6 +147,7 @@ export function computeTalkMetrics(segments: readonly TalkSegment[]): TalkMetric
     evidence: {
       segmentCount: spans.length,
       ignoredSegmentCount: segments.length - spans.length,
+      unknownChannelCount,
       firstStartMs,
       lastEndMs,
     },

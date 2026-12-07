@@ -809,6 +809,38 @@ pub(crate) fn require_general_transcription_profile() -> Result<(), String> {
     general_transcription_profile_from(configured.as_deref()).map(|_| ())
 }
 
+/// Profile for a live meeting. An explicit `FUNG_WHISPER_MODEL_PROFILE` always
+/// wins. Otherwise Thai meetings use OpenThai Edge when its model is staged
+/// (CPU only, so the GPU stays free for the summary model); every other case
+/// keeps the Whisper turbo default, because OpenThai Edge is Thai only and has
+/// no language detection.
+pub(crate) fn live_whisper_profile(runtime: &WhisperRuntime, language: Option<&str>) -> String {
+    let configured = env::var("FUNG_WHISPER_MODEL_PROFILE").ok();
+    live_whisper_profile_from(configured.as_deref(), runtime, language)
+}
+
+fn live_whisper_profile_from(
+    configured: Option<&str>,
+    runtime: &WhisperRuntime,
+    language: Option<&str>,
+) -> String {
+    if let Some(configured) = configured {
+        return configured.to_string();
+    }
+    let thai = language.is_some_and(|value| value.eq_ignore_ascii_case("th"));
+    let staged = bundled_whisper_model_for_profile(runtime, OPENTHAI_PROFILE)
+        .is_some_and(|dir| dir.join("encoder.onnx").is_file());
+    if thai && staged {
+        OPENTHAI_PROFILE.to_string()
+    } else {
+        "turbo".to_string()
+    }
+}
+
+pub(crate) fn require_general_transcription_profile_for(profile: &str) -> Result<(), String> {
+    general_transcription_profile_from(Some(profile)).map(|_| ())
+}
+
 fn general_transcription_profile_from(configured: Option<&str>) -> Result<&'static str, String> {
     if matches!(
         configured,
@@ -884,7 +916,15 @@ pub(crate) fn whisper_worker_script(
 ) -> Result<PathBuf, String> {
     let configured = env::var("FUNG_WHISPER_MODEL_PROFILE").ok();
     let profile = configured.as_deref().unwrap_or("turbo");
-    whisper_model_backend_from(configured.as_deref())?;
+    whisper_worker_script_for(runtime, live, profile)
+}
+
+pub(crate) fn whisper_worker_script_for(
+    runtime: &WhisperRuntime,
+    live: bool,
+    profile: &str,
+) -> Result<PathBuf, String> {
+    whisper_model_backend_from(Some(profile))?;
     whisper_worker_script_for_profile(runtime, profile, live)
 }
 
@@ -921,8 +961,16 @@ fn bundled_whisper_model(runtime: &WhisperRuntime) -> Option<PathBuf> {
 
 pub(crate) fn require_bundled_whisper_model(runtime: &WhisperRuntime) -> Result<PathBuf, String> {
     let configured = env::var("FUNG_WHISPER_MODEL_PROFILE").ok();
-    let model = whisper_model_name_from(configured.as_deref())?;
-    let model_path = bundled_whisper_model(runtime).ok_or_else(|| {
+    require_bundled_whisper_model_for(runtime, configured.as_deref().unwrap_or("turbo"))
+}
+
+pub(crate) fn require_bundled_whisper_model_for(
+    runtime: &WhisperRuntime,
+    profile: &str,
+) -> Result<PathBuf, String> {
+    let configured = Some(profile.to_string());
+    let model = whisper_model_name_from(Some(profile))?;
+    let model_path = bundled_whisper_model_for_profile(runtime, profile).ok_or_else(|| {
         "FUNG Whisper runtime layout is invalid; the bundled Python path has no runtime root"
             .to_string()
     })?;
@@ -964,6 +1012,13 @@ fn child_compatible_whisper_model_path(path: PathBuf) -> PathBuf {
 
 pub(crate) fn worker_whisper_model_env_path(runtime: &WhisperRuntime) -> Option<PathBuf> {
     bundled_whisper_model(runtime).map(child_compatible_whisper_model_path)
+}
+
+pub(crate) fn worker_whisper_model_env_path_for(
+    runtime: &WhisperRuntime,
+    profile: &str,
+) -> Option<PathBuf> {
+    bundled_whisper_model_for_profile(runtime, profile).map(child_compatible_whisper_model_path)
 }
 
 /// Opens the configured FUNG account portal through the native trusted URL
@@ -8881,6 +8936,56 @@ mod worker_tests {
         );
         assert!(whisper_model_name_from(Some("reference")).is_err());
         assert!(whisper_model_name_from(Some("small")).is_err());
+    }
+
+    #[test]
+    fn live_profile_defaults_to_openthai_only_for_thai_with_a_staged_model() {
+        let root =
+            std::env::temp_dir().join(format!("fung-openthai-default-{}", std::process::id()));
+        let python = root
+            .join(".venv-whisper")
+            .join("Scripts")
+            .join("python.exe");
+        let model = root
+            .join(".venv-whisper")
+            .join("models")
+            .join(OPENTHAI_MODEL);
+        let runtime = WhisperRuntime {
+            python,
+            script: root.join("scripts").join("transcribe.py"),
+            cuda_bin: PathBuf::new(),
+        };
+        // Not staged: always turbo, even for Thai.
+        assert_eq!(
+            live_whisper_profile_from(None, &runtime, Some("th")),
+            "turbo"
+        );
+        std::fs::create_dir_all(&model).unwrap();
+        std::fs::write(model.join("encoder.onnx"), b"x").unwrap();
+        assert_eq!(
+            live_whisper_profile_from(None, &runtime, Some("th")),
+            OPENTHAI_PROFILE
+        );
+        assert_eq!(
+            live_whisper_profile_from(None, &runtime, Some("TH")),
+            OPENTHAI_PROFILE
+        );
+        // Thai only: other or unknown languages keep Whisper's language detection.
+        assert_eq!(
+            live_whisper_profile_from(None, &runtime, Some("en")),
+            "turbo"
+        );
+        assert_eq!(live_whisper_profile_from(None, &runtime, None), "turbo");
+        // An explicit profile always wins.
+        assert_eq!(
+            live_whisper_profile_from(Some("medium"), &runtime, Some("th")),
+            "medium"
+        );
+        assert_eq!(
+            live_whisper_profile_from(Some("turbo"), &runtime, Some("th")),
+            "turbo"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

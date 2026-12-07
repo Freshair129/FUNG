@@ -1,5 +1,5 @@
 ---
-version: "0.1.0j"
+version: "0.1.0k"
 created_at: "2026-12-07,Claude"
 last_update: "2026-12-07,Claude"
 status: "candidate"
@@ -272,6 +272,45 @@ The ranking is the same as at 12 GB: Qwen3-4B-Instruct-2507 is the only model th
 every chunk of both inputs. Typhoon2.1 Gemma3 4B is valid on the real text but not on the
 synthetic text (0 of 5 chunks).
 
+**Tier 6 GB (budget 5,244 MiB, context 4,096) — 5 of 7 fit**
+
+| Model | GPU added (MiB) | Fit | Synthetic: valid chunks, points / fact check | Real: valid chunks, points, decisions, actions, time |
+| --- | --- | --- | --- | --- |
+| Qwen3-4B-Instruct-2507 Q4 | 3,019 | yes | 5/5, 68, 68 exact, 0 wrong | 5/5, 53, 7, 7, 34 s |
+| Typhoon2.1 Gemma3 4B | 3,055 | yes | 0/5 | 5/5, 85, 12, 12, 45 s |
+| Typhoon2.5 Qwen3 4B | 3,074 | yes | 2/5, 28, 28 exact | 5/5, 40, 1, 2, 30 s |
+| Qwen3-1.7B Q4 | 1,584 | yes | 2/5, 21, 13 exact, 8 wrong | 3/5, 16, 13, 0, 20 s |
+| OpenThaiGPT 1.5 7B | 4,626 | yes | 4/5, 6, none checkable | 4/5, 35, 19, 10, 48 s |
+| ThaiLLM-8B-Instruct | 5,309 | **no** | not scored | not scored |
+| OpenJAI-v1.0-14B | 9,042 | **no** | not scored | not scored |
+
+**Tier 4 GB (budget 3,196 MiB, context 4,096) — 4 of 7 fit**
+
+| Model | GPU added (MiB) | Fit | Synthetic: valid chunks, points / fact check | Real: valid chunks, points, decisions, actions, time |
+| --- | --- | --- | --- | --- |
+| Qwen3-4B-Instruct-2507 Q4 | 3,062 | yes (134 MiB spare) | 5/5, 68, 68 exact, 0 wrong | 5/5, 47, 7, 7, 33 s |
+| Typhoon2.1 Gemma3 4B | 3,066 | yes (130 spare) | 0/5 | 5/5, 89, 13, 11, 46 s |
+| Typhoon2.5 Qwen3 4B | 3,082 | yes (114 spare) | 2/5, 28, 28 exact | 4/5, 30, 0, 0, 29 s |
+| Qwen3-1.7B Q4 | 1,665 | yes | 2/5, 21, 13 exact, 8 wrong | 4/5, 23, 19, 0, 18 s |
+| OpenThaiGPT 1.5 7B, ThaiLLM-8B, OpenJAI 14B | 4,592 / 5,201 / 9,010 | **no** | not scored | not scored |
+
+Caveats: the fit rule only measures GPU memory added by the model on a 12 GB card; it is not a
+real 4, 6 or 8 GB card, and Whisper (about 2.1 GB, section 5.4) is not counted. The three 4B
+models fit the 4 GB budget by only 114 to 134 MiB, so any other program using the GPU would
+break it; Qwen3-1.7B is the only comfortable fit. At 4 GB, Whisper plus a 4B model does not fit.
+
+**Frontier baseline (synthetic text only, no personal data)**
+
+The same chunked prompt and code-side merge were run against Claude Sonnet 5.5 through the API
+(an agent of the same model family wrote this test, so it is not independent). Results: with
+the 700-token cap used for local models, 0 of 5 chunks were valid JSON (the answers were
+longer); with a cap of 6,000, 5 of 5 were valid, 67 s in total, 51 points, 0 decisions (the
+correct answer, because every proposal is unconfirmed), 66 actions, and no numbers that are not
+in the source. The fact check could parse only 6 of 51 points (all exact, none wrong) because the
+answer wording differs from the pattern, so accuracy against the planted facts is not yet
+measured for the baseline. Gemini and GPT were not run (no usable key for them). The real
+recording was not sent to any external service.
+
 ### 5.4 Live transcription worker (`scripts/transcribe_live.py`), 2026-12-08
 
 Method: ten 4-second chunks of the consented real recording (from second 60) sent one by one to
@@ -342,3 +381,4 @@ cloud.
 | 0.1.0h | 2026-12-07 | candidate | Added direction note (BYOM, GPU-first), §5.2 real-recording results and the Whisper GPU library finding; linked the decision record | working-tree | Claude |
 | 0.1.0i | 2026-12-07 | candidate | Added §5.3 tier 12 GB results for 7 models (counts only) | working-tree | Claude |
 | 0.1.0j | 2026-12-08 | candidate | Added §5.3 tier 8 GB results and §5.4 live transcription worker timings (CPU vs GPU) | working-tree | Claude |
+| 0.1.0k | 2026-12-08 | candidate | Added §5.3 tier 6 and 4 GB results and a frontier baseline on synthetic text | working-tree | Claude |

@@ -205,6 +205,32 @@ Labels must be in the transcript's language (Thai stays Thai). Evidence lists th
 Transcript:
 "#;
 
+/// The local summary/intent LLM must run on this machine. A transcript must
+/// never reach a non-loopback host through this provider row; leaving the
+/// machine is only allowed via the user-configured cloud fallback, which has
+/// its own admission policy. Same rule as the meeting-agent endpoint check.
+fn require_loopback_llm_endpoint(endpoint: &str) -> Result<(), String> {
+    let invalid = || "summary/intent model endpoint must be a loopback http(s) address".to_string();
+    let url = reqwest::Url::parse(endpoint).map_err(|_| invalid())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(invalid());
+    }
+    let loopback = match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        None => false,
+    };
+    if loopback {
+        Ok(())
+    } else {
+        Err(invalid())
+    }
+}
+
 pub(crate) fn llm_provider_config(
     storage: &genesis_block_native::Storage,
 ) -> Result<(String, String), String> {
@@ -243,6 +269,7 @@ pub(crate) fn llm_provider_config(
         .and_then(serde_json::Value::as_str)
         .unwrap_or(DEFAULT_OLLAMA_ENDPOINT)
         .to_string();
+    require_loopback_llm_endpoint(&endpoint)?;
     let model = config
         .get("model")
         .and_then(serde_json::Value::as_str)
@@ -268,10 +295,7 @@ pub(crate) fn llm_provider_config(
 /// is assumed usable rather than skipped, so this stays a no-op against
 /// those servers.
 fn resolve_available_model(endpoint: &str, configured: String) -> String {
-    let Ok(client) = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(3))
-        .build()
-    else {
+    let Ok(client) = llm_endpoint_client(std::time::Duration::from_secs(3)) else {
         return configured;
     };
     let Ok(response) = client.get(format!("{endpoint}/api/tags")).send() else {
@@ -309,6 +333,24 @@ fn resolve_available_model(endpoint: &str, configured: String) -> String {
         .unwrap_or(configured)
 }
 
+/// The HTTP client for every request to the summary/intent endpoint.
+///
+/// The endpoint is checked once, as an address. That check says nothing about
+/// where a request ends up if the client is free to go elsewhere, so the client
+/// is not: it does not follow redirects (a `3xx` comes back as the response,
+/// and the callers treat it as a failed answer), and it does not route through
+/// a system or environment proxy. Same settings as the meeting-agent and task
+/// clients.
+fn llm_endpoint_client(
+    timeout: std::time::Duration,
+) -> Result<reqwest::blocking::Client, reqwest::Error> {
+    reqwest::blocking::Client::builder()
+        .timeout(timeout)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+}
+
 pub(crate) fn call_llm(endpoint: &str, model: &str, prompt: &str) -> Result<String, String> {
     #[derive(Deserialize)]
     struct ChatMessage {
@@ -318,9 +360,7 @@ pub(crate) fn call_llm(endpoint: &str, model: &str, prompt: &str) -> Result<Stri
     struct ChatResponse {
         message: ChatMessage,
     }
-    let response = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(600))
-        .build()
+    let response = llm_endpoint_client(std::time::Duration::from_secs(600))
         .map_err(|e| e.to_string())?
         .post(format!("{endpoint}/api/chat"))
         .json(&serde_json::json!({
@@ -727,6 +767,30 @@ pub(crate) fn graph_build_start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summary_llm_endpoint_must_be_loopback() {
+        for ok in [
+            "http://127.0.0.1:11434",
+            "http://127.0.0.1:11434/",
+            "http://localhost:11434",
+            "http://[::1]:11434",
+        ] {
+            assert!(require_loopback_llm_endpoint(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "http://192.168.1.20:11434",
+            "https://api.example.com",
+            "http://example.com:11434",
+            "http://127.0.0.1@evil.example:11434",
+            "http://user:pw@127.0.0.1:11434",
+            "ftp://127.0.0.1",
+            "not a url",
+            "",
+        ] {
+            assert!(require_loopback_llm_endpoint(bad).is_err(), "{bad}");
+        }
+    }
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::Mutex;
@@ -1297,6 +1361,80 @@ mod tests {
             !crate::cloud_executor::is_connection_error(&bad_response),
             "a bad response must NOT be treated as a connection failure: {bad_response}",
         );
+    }
+
+    /// Answers one request on a loopback port with `response`, and reports
+    /// through the flag whether any request arrived at all.
+    fn serve_once_recording(
+        response: String,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let reached = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = reached.clone();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0u8; 8192];
+                let _ = std::io::Read::read(&mut stream, &mut buf);
+                let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
+            }
+        });
+        (format!("http://{addr}"), reached)
+    }
+
+    fn redirect_to(location: &str) -> String {
+        format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+    }
+
+    fn ok_json(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// The endpoint check only looks at the configured address. Whatever
+    /// listens there could answer `307` with another host in `Location`, and
+    /// a client that follows it re-sends the prompt — the transcript — to
+    /// that host. The second listener stands in for "somewhere else": it must
+    /// never be contacted.
+    #[test]
+    fn call_llm_does_not_follow_a_redirect_away_from_the_endpoint() {
+        let (elsewhere, elsewhere_reached) =
+            serve_once_recording(ok_json(r#"{"message":{"content":"{}"}}"#));
+        let (endpoint, _) = serve_once_recording(redirect_to(&format!("{elsewhere}/api/chat")));
+
+        let result = call_llm(&endpoint, "llama3.1:8b", "the transcript");
+
+        assert!(
+            !elsewhere_reached.load(std::sync::atomic::Ordering::SeqCst),
+            "the prompt was re-sent to the redirect target",
+        );
+        let error = result.expect_err("a redirect is not an answer");
+        assert!(
+            !crate::cloud_executor::is_connection_error(&error),
+            "a redirect must not read as an unreachable endpoint, or the cloud fallback would take the transcript: {error}",
+        );
+    }
+
+    /// Same rule for the model lookup, which is the first request made to the
+    /// endpoint: a redirected `/api/tags` must not decide the model.
+    #[test]
+    fn resolve_available_model_does_not_follow_a_redirect() {
+        let (elsewhere, elsewhere_reached) =
+            serve_once_recording(ok_json(r#"{"models":[{"name":"from-elsewhere:1"}]}"#));
+        let (endpoint, _) = serve_once_recording(redirect_to(&format!("{elsewhere}/api/tags")));
+
+        let resolved = resolve_available_model(&endpoint, "llama3.1:8b".to_string());
+
+        assert!(
+            !elsewhere_reached.load(std::sync::atomic::Ordering::SeqCst),
+            "the model lookup followed the redirect",
+        );
+        assert_eq!(resolved, "llama3.1:8b");
     }
 
     /// Third case of the same contract, split out because `call_llm`'s

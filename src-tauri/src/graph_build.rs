@@ -309,6 +309,11 @@ fn resolve_available_model(endpoint: &str, configured: String) -> String {
         .unwrap_or(configured)
 }
 
+/// Appended to the "unreachable" message only. `is_connection_error` and the job
+/// engine classify by `contains("LLM endpoint unreachable")`, so the prefix must
+/// stay intact and this text must not contain the other transient markers.
+pub(crate) const LOCAL_LLM_SETUP_HINT: &str = " — ยังไม่พบตัวสรุปประชุมในเครื่อง: ติดตั้ง Ollama (ollama.com) แล้วรัน ollama pull llama3.1:8b";
+
 pub(crate) fn call_llm(endpoint: &str, model: &str, prompt: &str) -> Result<String, String> {
     #[derive(Deserialize)]
     struct ChatMessage {
@@ -332,7 +337,13 @@ pub(crate) fn call_llm(endpoint: &str, model: &str, prompt: &str) -> Result<Stri
         .send()
         .map_err(|e| send_error_message(endpoint, &e))?;
     if !response.status().is_success() {
-        return Err(format!("LLM endpoint returned {}", response.status()));
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Err(format!(
+                "LLM endpoint returned {status} — Ollama ทำงานอยู่แต่ยังไม่มีโมเดล {model}: รัน ollama pull {model}"
+            ));
+        }
+        return Err(format!("LLM endpoint returned {status}"));
     }
     response
         .json::<ChatResponse>()
@@ -357,7 +368,7 @@ fn send_error_message(endpoint: &str, e: &reqwest::Error) -> String {
     if e.is_timeout() {
         format!("LLM endpoint timed out at {endpoint}: {e}")
     } else {
-        format!("LLM endpoint unreachable at {endpoint}: {e}")
+        format!("LLM endpoint unreachable at {endpoint}: {e}{LOCAL_LLM_SETUP_HINT}")
     }
 }
 
@@ -1275,6 +1286,15 @@ mod tests {
         assert!(
             crate::cloud_executor::is_connection_error(&unreachable),
             "an unreachable Ollama must be recognised as a connection failure: {unreachable}",
+        );
+        assert!(
+            unreachable.contains("ollama pull"),
+            "an unreachable Ollama must tell the user how to set it up: {unreachable}",
+        );
+        assert_eq!(
+            crate::job_engine::classify(&unreachable).code,
+            "provider_unavailable",
+            "the setup hint must not change retry classification",
         );
 
         // A reachable endpoint that answers 500: a real bug, not a missing

@@ -93,6 +93,13 @@ const routedPlanMemory = runCommonJs(
   {},
 );
 
+const liveTalkMetricsPath = fileURLToPath(new URL("../src/lib/liveTalkMetrics.ts", import.meta.url));
+const liveTalkMetrics = runCommonJs(
+  transpile(await readFile(liveTalkMetricsPath, "utf8"), liveTalkMetricsPath),
+  liveTalkMetricsPath,
+  {},
+);
+
 const reactStub = {
   useCallback: (callback) => callback,
   useEffect: () => undefined,
@@ -133,6 +140,7 @@ const workspace = runCommonJs(
     "../../tauri": {},
     "../../lib/meetingSummaries": {},
     "../../lib/routedPlanMemory": routedPlanMemory,
+    "../../lib/liveTalkMetrics": liveTalkMetrics,
     "./contracts": contracts,
   },
 );

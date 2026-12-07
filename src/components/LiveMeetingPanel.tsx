@@ -581,7 +581,7 @@ function persistedSegments(
     .map((segment) => ({
       recordingId: segment.recordingId,
       segmentId: segment.id,
-      channel: "recorded",
+      channel: segment.captureChannel ?? "recorded",
       speaker: segment.speakerName ?? segment.speakerId ?? "ไม่ระบุชื่อ",
       startMs: segment.startMs,
       endMs: segment.endMs,

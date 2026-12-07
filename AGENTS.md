@@ -12,7 +12,8 @@ Rules of engagement live in §9 of the master plan.
 
 ## Feature map (where to look)
 
-Added 2026-12-07 by an agent from a read-only pass; not run. Paths are under
+Added 2026-12-07 by an agent from a read-only pass; not run, except where the
+last column says tests were run. Paths are under
 `src-tauri/src/` unless stated. "Read" means the code body was read; "name only"
 means the file was located by name and its contents were not read. An exact-word
 grep can miss a feature that uses another name (a keyword search for "nudge"
@@ -25,7 +26,8 @@ table when a feature moves or is renamed.
 | Live decoding only with GPU profile | `live_meeting.rs` ~1102 (`initialize_capture_decoder`); CPU mode transcribes after stop | profile, CUDA, catch-up | read |
 | Revision scheduler primitives | `live_transcript.rs` (`#![allow(dead_code)]` at top) | rolling window, commit candidate | head only |
 | Live topic card (automatic, every 45 s) | `meeting_intel.rs` (`spawn_topic_tracker` 51, `TOPIC_INTERVAL` 28; started at `live_meeting.rs:5531`; emits `live-topic`) | topic tracker, open points, action items | read (tracker only) |
-| Summary/intent LLM endpoint (topic card, ask, summaries, graph build) | `graph_build.rs` (`llm_provider_config`; loopback-only check `require_loopback_llm_endpoint` added in PR #189, not on `main` until merged); row `ollama-summary-intent` seeded in `lib.rs` ~1868; cloud fallback only for graph extraction (`cloud_executor.rs`, `graph_build.rs` ~646) | provider, Ollama endpoint, `model_providers`, loopback | read |
+| Summary/intent LLM endpoint (topic card, ask, summaries, graph build) | `graph_build.rs` (`llm_provider_config` 234; loopback-only check `require_loopback_llm_endpoint` 212; `llm_endpoint_client` 344 follows no redirect and uses no proxy; `call_llm` 354); row `ollama-summary-intent` seeded in `lib.rs` ~1890; cloud fallback only for graph extraction (`cloud_executor.rs`, `graph_build.rs` ~681) | provider, Ollama endpoint, `model_providers`, loopback, redirect | read; unit tests run |
+| Talk time by capture channel (share, longest stretch, overlap count) | `src/lib/liveTalkMetrics.ts` (`computeTalkMetrics`, `channelOfStoredSegment`, `TALK_METRICS_FORMULA_VERSION`); card in `src/components/desktop/LiveWorkspace.tsx` ~1834 (`live-talk-title`), hidden while any segment's channel is unknown; stored segments report their channel through `live_meeting.rs` (`capture_channel_for_speaker_key` 3522) and `lib.rs` (`transcript_view` 6221, field `captureChannel`); tests `tests/liveTalkMetrics.test.mjs` | talk ratio, mic share, talk metrics, `captureChannel`, `unknownChannelCount` | read; unit tests run; not seen in the running app |
 | Post-meeting queue (speakers, summary, export) | `meeting_intel.rs` (`queue_post_meeting` 1238, called at `live_meeting.rs:3503`) | post-meeting, summary | grep |
 | Meeting agent: ask, modes, status | `lib.rs` (`meeting_agent_start` 4589, `set_policy` 4664, `meeting_agent_ask` 4878; observe hook `observe_committed_meeting_agent_transcript_event` 4487) | agent, draft, observe, grant | read |
 | Agent state machine | `meeting_agent.rs` (modes incl. `ProactiveBounded`, tests only; commands accept `off`/`observe`/`draft`) | proactive, cooldown, allowed topics | head and tests |
@@ -45,6 +47,8 @@ table when a feature moves or is renamed.
 | Frontend commands for the agent | `src/lib/meetingIntelligence.ts` (`invoke("meeting_agent_*")` ~758 to 769; `AgentMode` 414), `src/components/MeetingIntelligencePanel.tsx` | panel | grep |
 | Frontend live start/stop | `src/tauri.ts` (`live_meeting_start` ~1449) | invoke | grep |
 
-Not found anywhere in `src/` and `src-tauri/src` (grep, plus a full read of
-`live_meeting.rs`): talk ratio, speech-rate or silence metrics, nudges.
+Not found anywhere in `src/` and `src-tauri/src` (grep on 2026-12-08, plus an
+earlier full read of `live_meeting.rs`): speech-rate or silence metrics, nudges.
 `docs/Desktop/CALLMD_ARCHITECTURE_COMPARISON.md` lists them as plans (steps S3, S4).
+Talk time by channel is the one part of S3 that exists (row above); it reads
+segment timestamps only and produces no score.

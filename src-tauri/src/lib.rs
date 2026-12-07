@@ -6244,9 +6244,7 @@ fn transcript_view(
         .filter_map(|row| {
             Some((
                 row.get("speakers.id")?.as_str()?.to_string(),
-                live_meeting::capture_channel_for_speaker_key(
-                    row.get("speakers.key")?.as_str()?,
-                )?,
+                live_meeting::capture_channel_for_speaker_key(row.get("speakers.key")?.as_str()?)?,
             ))
         })
         .collect();
@@ -8781,9 +8779,21 @@ mod transcript_view_tests {
                 speaker("me"),
                 speaker("them"),
                 speaker("SPEAKER_00"),
-                segment("s-mic", serde_json::json!(live_meeting::speaker_id_for("p1", "me")), 0),
-                segment("s-system", serde_json::json!(live_meeting::speaker_id_for("p1", "them")), 1000),
-                segment("s-diarized", serde_json::json!(live_meeting::speaker_id_for("p1", "SPEAKER_00")), 2000),
+                segment(
+                    "s-mic",
+                    serde_json::json!(live_meeting::speaker_id_for("p1", "me")),
+                    0,
+                ),
+                segment(
+                    "s-system",
+                    serde_json::json!(live_meeting::speaker_id_for("p1", "them")),
+                    1000,
+                ),
+                segment(
+                    "s-diarized",
+                    serde_json::json!(live_meeting::speaker_id_for("p1", "SPEAKER_00")),
+                    2000,
+                ),
                 segment("s-unset", serde_json::Value::Null, 3000),
             ],
         )
@@ -8803,10 +8813,7 @@ mod transcript_view_tests {
         assert_eq!(channel_of("s-diarized"), None);
         assert_eq!(channel_of("s-unset"), None);
         // The display name is not what decides the channel.
-        assert_eq!(
-            view.segments[0].speaker_name.as_deref(),
-            Some("name of me")
-        );
+        assert_eq!(view.segments[0].speaker_name.as_deref(), Some("name of me"));
 
         drop(storage);
         let _ = std::fs::remove_dir_all(path);

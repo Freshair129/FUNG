@@ -1,5 +1,5 @@
 ---
-version: "0.1.0k"
+version: "0.1.0l"
 created_at: "2026-12-07,Claude"
 last_update: "2026-12-07,Claude"
 status: "candidate"
@@ -327,6 +327,34 @@ profile can, but only with the cuBLAS and cuDNN libraries that the bundled runti
 takes about 2.1 GB of VRAM that a summary model on a 4 to 8 GB card would also need. Not tested:
 older or slower GPUs, a CPU-only laptop, overlapping windows, or a summary running at the same time.
 
+**Paced test (sets 1 and 2).** The same live worker was fed 4-second chunks at real-time pace on
+the GPU profile. Set 1 ran Whisper alone; set 2 ran Whisper while a summary model summarized the
+real recording at the same time (60 chunks, 4 minutes). Latency is the time from sending a chunk
+to receiving its text; the budget is 4 s.
+
+| Run | Chunks answered | Lost / errors | p50 | p95 | max | Verdict | GPU memory peak (whole card, MiB) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Set 1: Whisper alone | 158 of 158 | 0 / 0 | 0.69 s | 1.29 s | 6.14 s (first chunk) | keeps up; second half not slower than first | 3,667 |
+| Set 2 + Qwen3-4B-Instruct-2507 | 60 of 60 | 0 / 0 | 0.71 s | 1.48 s | 1.68 s | keeps up | 6,670 |
+| Set 2 + Qwen3-1.7B | 60 of 60 | 0 / 0 | 0.74 s | 1.56 s | 1.82 s | keeps up | 5,202 |
+| Set 2 + OpenThaiGPT 1.5 7B | 60 of 60 | 0 / 0 | 0.76 s | **10.51 s** | 18.51 s | **falls behind** at the start (first half average 2.79 s, then recovers to 0.72 s) | 8,184 |
+
+The summary runs finished normally while the live worker was active (Qwen3-4B-Instruct-2507:
+5/5 valid chunks, 49 points, 36 s; Qwen3-1.7B: 3/5, 18 points; OpenThaiGPT 7B: 5/5, 45 points).
+These are whole-card readings on a 12 GB card that includes about 1.3 GB for the desktop.
+Reading: Whisper plus a 4B summary model peaks near 6.7 GB, so it does not fit a 4 GB or 6 GB
+card and is tight on 8 GB; Whisper plus the 1.7B model peaks near 5.2 GB. A 7B model on the
+same card made the live worker fall behind while it loaded. One run each; older GPUs were not
+tested and the card here was never memory-starved, so no out-of-memory behaviour was observed.
+
+**Frontier baseline on the real recording (text only).** With the owner's permission, the
+transcript text of the real recording (not the audio) was sent to Claude Sonnet 5.5 through the
+API with the same chunked prompt: 5/5 valid chunks, 42 points, 0 decisions, 2 actions, no
+year-like strings, 30 s. The local models returned between 0 and 19 decisions (Qwen3-4B-Instruct-2507:
+7), so they list more "decisions" than the frontier model does. Whether the frontier model is
+right was not checked by a person. The content was not read by the agent. No audio was sent
+anywhere; a speech baseline from Google or OpenAI was not run (no key available).
+
 ## 6. Qualification gates (before any in-app release)
 
 | Gate | Condition |
@@ -382,3 +410,4 @@ cloud.
 | 0.1.0i | 2026-12-07 | candidate | Added §5.3 tier 12 GB results for 7 models (counts only) | working-tree | Claude |
 | 0.1.0j | 2026-12-08 | candidate | Added §5.3 tier 8 GB results and §5.4 live transcription worker timings (CPU vs GPU) | working-tree | Claude |
 | 0.1.0k | 2026-12-08 | candidate | Added §5.3 tier 6 and 4 GB results and a frontier baseline on synthetic text | working-tree | Claude |
+| 0.1.0l | 2026-12-08 | candidate | Added paced live-transcription results (sets 1 and 2) and the frontier baseline on the real recording | working-tree | Claude |

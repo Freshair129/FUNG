@@ -1,5 +1,5 @@
 ---
-version: "0.1.0g"
+version: "0.1.0h"
 created_at: "2026-12-07,Claude"
 last_update: "2026-12-07,Claude"
 status: "candidate"
@@ -14,6 +14,15 @@ attributes:
 # In-app local summary model (download on demand)
 
 Draft proposal. It does not authorize implementation or any download. Owner questions are in §8.
+
+**Direction note (2026-12-07, owner statement in chat, not a formal approval).** The owner
+chose bring-your-own-model (BYOM, FUNG ships only the connector and no model) and a GPU-first
+target of 4 to 8 GB of VRAM. See [the decision record](../decisions/2026-12-07-local-summary-bring-your-own-model-gpu-first.md).
+Effect on this draft: the pinned-model download in §3 is optional, not the main path; Q1 (model
+family), Q3 (hosting) and the model-licence part of Q-G1 and Q5 no longer decide the design;
+Q2 and Q4 are answered in part (GPU first, 4 to 8 GB). §5.1 and §5.2 are evidence, not
+decisions. Read the decision record before changing this spec so a decision is not redone or
+invented.
 
 ## 1. Problem
 
@@ -192,6 +201,31 @@ answers and loses content, which is model behaviour and not a hardware limit; a 
 prompt or a higher cap was not tried. This is a simulation: not a real 4 GB card, and no older
 or slower GPU was timed. Synthetic text, one run each.
 
+### 5.2 One consented real recording (2026-12-07)
+
+The owner supplied an OBS recording of themself and a tester who consented (690.5 s of audio).
+Everything ran locally; the transcript text stays in `F:\FUNG-data\llm-eval\real\` on the
+test machine and is not in this repository.
+
+| Step | Result |
+| --- | --- |
+| OpenThai Edge (ONNX, CPU) | 32 s including model load (about 21 times faster than real time); readable Thai, no punctuation, no speaker labels |
+| Whisper large-v3-turbo, CPU (the app default) | stopped at 31% after about 15 min, no result |
+| Whisper large-v3-turbo, GPU, first try | failed: `cublas64_12.dll is not found` (the bundled runtime ships CUDA-capable CTranslate2 without cuBLAS or cuDNN) |
+| Whisper large-v3-turbo, GPU with cuBLAS and cuDNN wheels (1.8 GB) on PATH | 230 s |
+| Summary of the OpenThai text, Qwen3-4B-Instruct-2507 Q4_K_M, GPU, context 4,096, 5 chunks | 37 s, 5 of 5 chunks valid JSON, about 3.1 GB GPU memory added, 52 points, 7 decisions, 7 actions, no year-like strings |
+
+Observations: the summary matches the transcript, but the transcription errors carry into it,
+"decisions" are too generous (several are opinions), and owners are generic words because the
+text has no names. The summary was not checked against the audio by an agent; the owner is
+asked to read it. Defaults: both the batch and the live Whisper workers default to CPU and
+switch to GPU only through `FUNG_TRANSCRIPTION_PROFILE=gpu`; no settings screen for it was
+found. Whisper and OpenThai Edge text were not compared for accuracy.
+
+Tiered VRAM tests (12, 8, 6 and 4 GB budgets with larger open-weight Thai models such as
+OpenJAI-v1.0-14B, ThaiLLM-8B-Instruct, OpenThaiGPT 1.5 7B and Typhoon2.1 Gemma3 4B) are
+planned and not yet run; their results go in §5.3.
+
 Next probes, if the owner wants them: an integrated or low-end GPU and a CPU-only laptop
 (the realistic customer machine), real consented transcripts for Q-G2, and a CPU-friendlier
 model between 1.7B and 4B.
@@ -246,4 +280,5 @@ cloud.
 | 0.1.0d | 2026-12-07 | candidate | Added chunked and code-merge probes (no invented numbers, detail kept, still about 23 min) | 0801e76 | Claude |
 | 0.1.0e | 2026-12-07 | candidate | Added 1.7B CPU and 4B GPU (Vulkan) probes: 1.7B loses content, 4B on GPU takes about 73 s | 9afdddd | Claude |
 | 0.1.0f | 2026-12-07 | candidate | Added Q4 vs Q8 probe: invented years are a prompt effect, not quantization; GPU memory figures | 2be6f7b | Claude |
-| 0.1.0g | 2026-12-07 | candidate | Added simulated 4 GB card probe: 4B adds about 3.1 GB, 1.7B about 1.6 GB | working-tree | Claude |
+| 0.1.0g | 2026-12-07 | candidate | Added simulated 4 GB card probe: 4B adds about 3.1 GB, 1.7B about 1.6 GB | 39c00bd | Claude |
+| 0.1.0h | 2026-12-07 | candidate | Added direction note (BYOM, GPU-first), §5.2 real-recording results and the Whisper GPU library finding; linked the decision record | working-tree | Claude |

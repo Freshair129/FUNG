@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { ExternalMeetingToolsPanel } from "../ExternalMeetingToolsPanel";
 import {
   captureRouteInventory,
@@ -9,6 +9,7 @@ import {
 } from "../../tauri";
 import type { LiveSegmentEvent } from "../../tauri";
 import type { MeetingSummaries, SummaryRow } from "../../lib/meetingSummaries";
+import { computeTalkMetrics } from "../../lib/liveTalkMetrics";
 import {
   canRestoreOver,
   labelAfterAppChange,
@@ -967,6 +968,8 @@ export function LiveWorkspace({
   );
   const currentSummaryRows = summaryPresentation.currentRows;
   const topicData = topic.status === "ready" ? topic.data : null;
+  const talkMetrics = useMemo(() => computeTalkMetrics(segmentFeed), [segmentFeed]);
+  const micSharePercent = talkMetrics.micShare === null ? null : Math.round(talkMetrics.micShare * 100);
   const askData = ask.status === "ready" ? ask.data : null;
   const micOptions = captureDevices?.inputs ?? [];
   const systemOptions = captureDevices?.loopbackOutputs ?? [];
@@ -1825,6 +1828,65 @@ export function LiveWorkspace({
               </>
             ) : (
               <p className="live-workspace__empty">รอข้อมูลสด — หัวข้อเป็นข้อมูลชั่วคราว ไม่ถูกสร้างย้อนหลัง</p>
+            )}
+          </section>
+
+          <section className="live-workspace__card" aria-labelledby="live-talk-title">
+            <div className="live-workspace__section-heading">
+              <div>
+                <p className="live-workspace__eyebrow">คำนวณจากเวลาของข้อความถอดเสียง</p>
+                <h3 id="live-talk-title">สัดส่วนเวลาพูดตามช่องเสียง</h3>
+              </div>
+            </div>
+            {talkMetrics.evidence.unknownChannelCount > 0 ? (
+              <p className="live-workspace__empty">
+                มี {talkMetrics.evidence.unknownChannelCount} ข้อความที่ไม่ระบุช่องเสียง (เช่น หลังแยกผู้พูด
+                หรือบันทึกผ่านอุปกรณ์เฉพาะ) จึงไม่แสดงสัดส่วน เพราะตัวเลขจากข้อความที่เหลือจะไม่ตรงกับทั้งการประชุม
+              </p>
+            ) : micSharePercent === null ? (
+              <p className="live-workspace__empty">ยังไม่มีข้อความจากไมโครโฟนหรือเสียงระบบให้คำนวณ</p>
+            ) : (
+              <>
+                <div
+                  className="live-workspace__talk-bar"
+                  role="img"
+                  aria-label={"ไมโครโฟน " + String(micSharePercent) + "% เสียงระบบ " + String(100 - micSharePercent) + "%"}
+                >
+                  <span className="live-workspace__talk-bar-mic" style={{ width: String(micSharePercent) + "%" }} />
+                </div>
+                <dl className="live-workspace__talk-facts">
+                  <div>
+                    <dt>ไมโครโฟน</dt>
+                    <dd>{micSharePercent}% · {formatClock(talkMetrics.mic.talkMs)}</dd>
+                  </div>
+                  <div>
+                    <dt>เสียงระบบ</dt>
+                    <dd>{100 - micSharePercent}% · {formatClock(talkMetrics.system.talkMs)}</dd>
+                  </div>
+                  <div>
+                    <dt>ช่วงพูดต่อเนื่องนานสุด</dt>
+                    <dd>
+                      ไมโครโฟน {formatClock(talkMetrics.mic.longestStretchMs)} · เสียงระบบ {formatClock(talkMetrics.system.longestStretchMs)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>ข้อความที่เริ่มขณะอีกช่องยังไม่จบ</dt>
+                    <dd>{talkMetrics.overlapCount} ครั้ง</dd>
+                  </div>
+                </dl>
+                <p className="live-workspace__muted">
+                  สูตร {talkMetrics.formulaVersion} · จาก {talkMetrics.evidence.segmentCount} ข้อความ
+                  {talkMetrics.evidence.firstStartMs !== null && talkMetrics.evidence.lastEndMs !== null
+                    ? " ช่วง " + formatClock(talkMetrics.evidence.firstStartMs) + "–" + formatClock(talkMetrics.evidence.lastEndMs)
+                    : ""}
+                  {talkMetrics.evidence.ignoredSegmentCount > 0
+                    ? " · ไม่นับ " + String(talkMetrics.evidence.ignoredSegmentCount) + " ข้อความที่ไม่มีช่วงเวลาที่ใช้ได้"
+                    : ""}
+                </p>
+                <p className="live-workspace__muted">
+                  เป็นค่าประมาณตามช่องเสียง ไม่ใช่ตัวบุคคล และไม่ใช่การประเมินผู้พูด — ไมโครโฟนอาจรับเสียงจากลำโพงได้
+                </p>
+              </>
             )}
           </section>
 

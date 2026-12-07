@@ -93,6 +93,13 @@ const routedPlanMemory = runCommonJs(
   {},
 );
 
+const liveTalkMetricsPath = fileURLToPath(new URL("../src/lib/liveTalkMetrics.ts", import.meta.url));
+const liveTalkMetrics = runCommonJs(
+  transpile(await readFile(liveTalkMetricsPath, "utf8"), liveTalkMetricsPath),
+  liveTalkMetricsPath,
+  {},
+);
+
 const reactStub = {
   useCallback: (callback) => callback,
   useEffect: () => undefined,
@@ -118,6 +125,7 @@ const panel = runCommonJs(
       meetingSummaries: async () => ({ rows: [], otherRecordings: 0, unattributable: 0, attributionComplete: true }),
     },
     "../lib/meetingSummaries": {},
+    "../lib/liveTalkMetrics": liveTalkMetrics,
     "./desktop/contracts": contracts,
     "./desktop/LiveWorkspace": { LiveWorkspace: () => null },
   },
@@ -133,6 +141,7 @@ const workspace = runCommonJs(
     "../../tauri": {},
     "../../lib/meetingSummaries": {},
     "../../lib/routedPlanMemory": routedPlanMemory,
+    "../../lib/liveTalkMetrics": liveTalkMetrics,
     "./contracts": contracts,
   },
 );

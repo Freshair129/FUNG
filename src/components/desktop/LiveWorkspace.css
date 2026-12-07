@@ -127,6 +127,45 @@
   background: linear-gradient(125deg, var(--fung-bg-surface), var(--fung-bg-inset));
 }
 
+.live-workspace__talk-bar {
+  height: 10px;
+  margin-top: 12px;
+  overflow: hidden;
+  border: 1px solid var(--fung-border-strong);
+  border-radius: 999px;
+  background: var(--fung-bg-inset);
+}
+
+.live-workspace__talk-bar-mic {
+  display: block;
+  height: 100%;
+  background: var(--workspace-slate);
+}
+
+.live-workspace__talk-facts {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0 0;
+  font-size: 13px;
+}
+
+.live-workspace__talk-facts div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.live-workspace__talk-facts dt {
+  color: var(--fung-text-secondary);
+}
+
+.live-workspace__talk-facts dd {
+  margin: 0;
+  color: var(--fung-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
 .live-workspace__capture-card h3 {
   font-size: 17px;
 }

@@ -3512,6 +3512,21 @@ fn spawn_coordinator(
     })
 }
 
+/// Maps a stored speaker key back to the capture channel live capture
+/// attributes to it: microphone chunks are written as `me`, system-audio
+/// chunks as `them`.
+///
+/// Any other key (a diarized speaker, a routed source) yields `None`. The
+/// store keeps no channel on a segment, so once its speaker is no longer one
+/// of these two placeholders the channel is not something it can vouch for.
+pub(crate) fn capture_channel_for_speaker_key(key: &str) -> Option<&'static str> {
+    match key {
+        "me" => Some(CHANNEL_MIC),
+        "them" => Some(CHANNEL_SYSTEM),
+        _ => None,
+    }
+}
+
 /// Maps a chunk filename back to the capture channel that wrote it.
 ///
 /// The channel decides which speaker a recovered segment is attributed to, so

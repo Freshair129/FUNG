@@ -1378,6 +1378,9 @@ struct TranscriptSegment {
     recording_id: String,
     speaker_id: Option<String>,
     speaker_name: Option<String>,
+    /// The channel live capture recorded this segment on, when its speaker is
+    /// still the capture-side placeholder; `None` when that cannot be told.
+    capture_channel: Option<&'static str>,
     start_ms: i64,
     end_ms: i64,
     text: String,
@@ -6222,11 +6225,12 @@ fn transcript_view(
 ) -> AppResult<TranscriptView> {
     // Resolve speaker display names once per call: query the project's
     // speakers (capped like every other query against this engine) and build
-    // an id -> display_name map, rather than a lookup per segment.
+    // an id -> display_name map, rather than a lookup per segment. The same
+    // rows give the capture channel, which is decided by the speaker's key.
     let speaker_rows = genesis_adapter::query(
         genesis,
         "speakers",
-        &["id", "display_name"],
+        &["id", "key", "display_name"],
         vec![genesis_adapter::eq(
             "speakers",
             "project_id",
@@ -6235,6 +6239,15 @@ fn transcript_view(
         genesis_adapter::ROW_CAP,
     )
     .map_err(AppError::Genesis)?;
+    let speaker_channels: std::collections::HashMap<String, &'static str> = speaker_rows
+        .iter()
+        .filter_map(|row| {
+            Some((
+                row.get("speakers.id")?.as_str()?.to_string(),
+                live_meeting::capture_channel_for_speaker_key(row.get("speakers.key")?.as_str()?)?,
+            ))
+        })
+        .collect();
     let speaker_names: std::collections::HashMap<String, String> = speaker_rows
         .into_iter()
         .filter_map(|row| {
@@ -6303,6 +6316,9 @@ fn transcript_view(
         let speaker_name = speaker_id
             .as_ref()
             .and_then(|id| speaker_names.get(id).cloned());
+        let capture_channel = speaker_id
+            .as_ref()
+            .and_then(|id| speaker_channels.get(id).copied());
         segments.push(TranscriptSegment {
             id: genesis_adapter::string(&row, "transcript_segments.id")
                 .map_err(AppError::Genesis)?,
@@ -6312,6 +6328,7 @@ fn transcript_view(
                 .map_err(AppError::Genesis)?,
             speaker_id,
             speaker_name,
+            capture_channel,
             start_ms: genesis_adapter::integer(&row, "transcript_segments.start_ms")
                 .map_err(AppError::Genesis)?,
             end_ms: genesis_adapter::integer(&row, "transcript_segments.end_ms")
@@ -8724,6 +8741,80 @@ mod transcript_view_tests {
         let error = transcript_view(&storage, "different-project", "r0").unwrap_err();
 
         assert!(error.to_string().contains("ไม่พบการบันทึก"));
+        drop(storage);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn a_stored_segment_reports_the_channel_it_was_captured_on() {
+        // Live capture attributes microphone chunks to the `me` speaker and
+        // system-audio chunks to `them`. A segment whose speaker is anyone
+        // else (diarized, renamed to a person, or unset) has no channel the
+        // store can vouch for, so it reports none instead of a guess.
+        let (path, storage) = open_storage();
+        seed(&storage, 1, 0);
+        let speaker = |key: &str| {
+            genesis_adapter::upsert(
+                "speakers",
+                serde_json::json!({
+                    "id": live_meeting::speaker_id_for("p1", key), "project_id": "p1",
+                    "key": key, "display_name": format!("name of {key}"), "confidence": null,
+                    "created_at": "t", "updated_at": "t",
+                }),
+            )
+        };
+        let segment = |id: &str, speaker_id: serde_json::Value, start_ms: i64| {
+            genesis_adapter::upsert(
+                "transcript_segments",
+                serde_json::json!({
+                    "id": id, "project_id": "p1", "recording_id": "r0",
+                    "speaker_id": speaker_id, "start_ms": start_ms, "end_ms": start_ms + 900,
+                    "text": "ข้อความ", "confidence": 0.9, "created_at": "t", "updated_at": "t",
+                }),
+            )
+        };
+        genesis_adapter::commit_rows(
+            &storage,
+            vec![
+                speaker("me"),
+                speaker("them"),
+                speaker("SPEAKER_00"),
+                segment(
+                    "s-mic",
+                    serde_json::json!(live_meeting::speaker_id_for("p1", "me")),
+                    0,
+                ),
+                segment(
+                    "s-system",
+                    serde_json::json!(live_meeting::speaker_id_for("p1", "them")),
+                    1000,
+                ),
+                segment(
+                    "s-diarized",
+                    serde_json::json!(live_meeting::speaker_id_for("p1", "SPEAKER_00")),
+                    2000,
+                ),
+                segment("s-unset", serde_json::Value::Null, 3000),
+            ],
+        )
+        .unwrap();
+
+        let view = transcript_view(&storage, "p1", "r0").unwrap();
+        let channel_of = |id: &str| {
+            view.segments
+                .iter()
+                .find(|segment| segment.id == id)
+                .unwrap_or_else(|| panic!("segment {id} is in the view"))
+                .capture_channel
+        };
+
+        assert_eq!(channel_of("s-mic"), Some(live_meeting::CHANNEL_MIC));
+        assert_eq!(channel_of("s-system"), Some(live_meeting::CHANNEL_SYSTEM));
+        assert_eq!(channel_of("s-diarized"), None);
+        assert_eq!(channel_of("s-unset"), None);
+        // The display name is not what decides the channel.
+        assert_eq!(view.segments[0].speaker_name.as_deref(), Some("name of me"));
+
         drop(storage);
         let _ = std::fs::remove_dir_all(path);
     }

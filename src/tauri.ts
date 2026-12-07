@@ -183,6 +183,8 @@ export type TranscriptSegment = {
   recordingId: string;
   speakerId: string | null;
   speakerName: string | null;
+  /** Channel the segment was captured on; null when the store cannot tell. */
+  captureChannel: "mic" | "system" | null;
   startMs: number;
   endMs: number;
   text: string;

@@ -1,5 +1,5 @@
 ---
-version: "0.1.0b"
+version: "0.1.0c"
 created_at: "2026-12-07,Claude"
 last_update: "2026-12-07,Claude"
 status: "candidate"
@@ -86,6 +86,40 @@ OpenThaiGPT 1.5 7B GGUF (Qwen licence terms), Typhoon models (licence not checke
 Qwen-family small models. No Thai summary quality, JSON validity, RAM or speed result exists
 yet. Nothing is chosen until the gates in §6 pass.
 
+### 5.1 First qualification probe (2026-12-07, not a gate pass)
+
+Owner approved downloading two candidates. Both are Q4_K_M GGUF, 4B parameters, Apache-2.0 per
+their model cards, run with llama.cpp b13041 `llama-server` (Windows CPU x64) on an i7-8700K
+(12 threads) with 32 GB RAM, context 16,384. Inputs were synthetic Thai text written by the
+agent, never real meetings. One run per case.
+
+| Result | Typhoon2.5 Qwen3 4B | Qwen3-4B-Instruct-2507 |
+| --- | --- | --- |
+| File SHA-256 (matches model card) | `b3653029…` | `3605803b…` |
+| 6-line meeting, JSON valid | yes (2 of 2 warm runs) | yes (2 of 2 warm runs) |
+| 6-line meeting, time | 56 to 88 s | 90 to 153 s |
+| 140-line meeting (5,662 prompt tokens), time | 1,366 s | 864 s |
+| 140-line meeting, JSON valid | no (hit the 1,200-token output cap) | no (hit the 1,200-token output cap) |
+| Peak RSS | about 6.4 GB | about 8.1 GB |
+| Invented facts | `due` dates invented (year 2025 absent from source); on the 6-line case a 2023 date and an unrequested task | on the 6-line case none; on the 140-line case `due` dates invented (year 2025 absent from source) |
+
+Reading: neither model passes Q-G2 or Q-G4 as configured. Single-pass summary of a long
+transcript on a CPU-only laptop takes 15 to 23 minutes and 6 to 8 GB, and both models invent
+due dates when the source has none. The 6-line case suggests Qwen3-4B-Instruct-2507 follows
+"do not invent" better, but one sample proves nothing. The two speeds are not comparable (a
+cold first run and background load were not controlled). Second probe, same day, Qwen3-4B-Instruct-2507 only: the 140-line transcript in five 28-line
+chunks (700-token cap each) plus one merge call (1,500-token cap), with a prompt that forbids
+years, requires `null` for absent dates and says an unconfirmed proposal is not a decision.
+All six outputs were valid JSON and the final output contained no number absent from the
+source (the invented dates are gone). Total time was 1,867 s (about 31 min), slower than the
+single pass. The merge step then dropped every action and per-project detail and returned a
+summary that only says nothing was confirmed, so the output is safe but not useful. The prompt
+rules and chunking fix the invented facts; speed and detail retention are not solved.
+
+Next probes, if the owner wants them: a merge step that keeps per-topic facts (or code-side
+merging of the chunk results instead of a second model call), a smaller or faster model, a GPU
+build (Q4), and real consented transcripts for Q-G2.
+
 ## 6. Qualification gates (before any in-app release)
 
 | Gate | Condition |
@@ -131,4 +165,5 @@ cloud.
 
 | Version | Date | Status | Summary | Commit Hash | Agent |
 | --- | --- | --- | --- | --- | --- |
-| 0.1.0b | 2026-12-07 | candidate | First draft: in-app download of a local summary runtime and model, gates and owner questions | working-tree | Claude |
+| 0.1.0b | 2026-12-07 | candidate | First draft: in-app download of a local summary runtime and model, gates and owner questions | a2ce7ed | Claude |
+| 0.1.0c | 2026-12-07 | candidate | Added §5.1 first probe of two 4B models (speed, RAM, JSON validity, invented dates) | working-tree | Claude |

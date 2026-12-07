@@ -1,5 +1,5 @@
 ---
-version: "0.1.0c"
+version: "0.1.0d"
 created_at: "2026-12-07,Claude"
 last_update: "2026-12-07,Claude"
 status: "candidate"
@@ -116,9 +116,20 @@ single pass. The merge step then dropped every action and per-project detail and
 summary that only says nothing was confirmed, so the output is safe but not useful. The prompt
 rules and chunking fix the invented facts; speed and detail retention are not solved.
 
-Next probes, if the owner wants them: a merge step that keeps per-topic facts (or code-side
-merging of the chunk results instead of a second model call), a smaller or faster model, a GPU
-build (Q4), and real consented transcripts for Q-G2.
+Third probe, same day, same model and chunks, merge done in code (concatenate `points`, drop
+exact duplicates, no second model call). Five of five chunks gave valid JSON, total 1,399 s
+(about 23 min, five model calls). The merged output kept 68 points, no number absent from the
+source, and no invented decisions or actions (all 70 source proposals were unconfirmed, so
+zero is the correct count). Checked against the generator's own facts: 54 points matched
+speaker, topic, day, month and amount exactly, none was wrong, and 14 used different wording
+and were not checked by script. 70 proposals existed, so at most 68 were kept and at least 2
+were lost or merged as duplicates. Code-side merge fixes the detail loss of the second probe,
+but the model still needs about 23 minutes for a long transcript on this CPU, so Q-G4 is not
+met. Caveats: synthetic, highly regular text; one run; the facts check only covers this
+template, not free-form meetings.
+
+Next probes, if the owner wants them: a smaller or faster model, a GPU build (Q4), and real
+consented transcripts for Q-G2.
 
 ## 6. Qualification gates (before any in-app release)
 
@@ -166,4 +177,5 @@ cloud.
 | Version | Date | Status | Summary | Commit Hash | Agent |
 | --- | --- | --- | --- | --- | --- |
 | 0.1.0b | 2026-12-07 | candidate | First draft: in-app download of a local summary runtime and model, gates and owner questions | a2ce7ed | Claude |
-| 0.1.0c | 2026-12-07 | candidate | Added §5.1 first probe of two 4B models (speed, RAM, JSON validity, invented dates) | working-tree | Claude |
+| 0.1.0c | 2026-12-07 | candidate | Added §5.1 first probe of two 4B models (speed, RAM, JSON validity, invented dates) | e1b54f2 | Claude |
+| 0.1.0d | 2026-12-07 | candidate | Added chunked and code-merge probes (no invented numbers, detail kept, still about 23 min) | working-tree | Claude |

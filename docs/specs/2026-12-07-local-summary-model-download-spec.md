@@ -1,5 +1,5 @@
 ---
-version: "0.1.0p"
+version: "0.1.0q"
 created_at: "2026-12-07,Claude"
 last_update: "2026-12-07,Claude"
 status: "candidate"
@@ -403,6 +403,16 @@ pace on the real recording (60 chunks of 4 s): p50 0.06 s, p95 0.08 s, max 0.09 
 and second half, so it keeps up easily with the budget of 4 s and leaves the GPU free for a summary model. The
 memory reading in that script returned 0 and is not valid; RAM use was not measured. One run, same caveats as above.
 
+**OpenThai Edge on the owner's real recording (CPU, no reference).** Clip seconds 60 to 300 cut into 4 s, 10 s and
+30 s pieces (60, 24 and 8 pieces). No piece was blank in any run; one 4 s piece was flagged for repeated text.
+Output was 9.1 to 9.2 characters per second for every piece size (the full-file Whisper reference gives 7.1). CER
+against the full-file Whisper transcript was 0.633, 0.642 and 0.636, so the piece size does not matter. Twelve 4 s
+pieces had OpenThai text where the reference was empty; their audio level was normal (0.5 to 2.1 times the median)
+and the live Whisper worker produced a similar amount of text there (21 to 51 characters against 23 to 56), so the
+full-file reference skipped them. Compute time for 240 s of audio was about 3 s per piece size. This is a consistency
+check only: there is no human transcript of this recording, so accuracy on the owner's real speech is still unknown.
+Transcript text stays in the private folder and is not recorded here.
+
 **Paced test (sets 1 and 2).** The same live worker was fed 4-second chunks at real-time pace on
 the GPU profile. Set 1 ran Whisper alone; set 2 ran Whisper while a summary model summarized the
 real recording at the same time (60 chunks, 4 minutes). Latency is the time from sending a chunk
@@ -491,3 +501,4 @@ cloud.
 | 0.1.0n | 2026-12-08 | candidate | Added live-worker accuracy on the labeled pilot2 set against OpenThai Edge and Qwen ASR | working-tree | Claude |
 | 0.1.0o | 2026-12-08 | candidate | Added pilot3 results: 60-sentence labeled sample, live worker vs OpenThai Edge and Qwen ASR | working-tree | Claude |
 | 0.1.0p | 2026-12-08 | candidate | Added OpenThai Edge live-engine test: 4 s pieces accuracy and paced CPU latency | working-tree | Claude |
+| 0.1.0q | 2026-12-08 | candidate | Added OpenThai Edge consistency test on the owner's real recording (counts only) | working-tree | Claude |

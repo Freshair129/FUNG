@@ -1,5 +1,5 @@
 ---
-version: "0.1.0l"
+version: "0.1.0o"
 created_at: "2026-12-07,Claude"
 last_update: "2026-12-07,Claude"
 status: "candidate"
@@ -327,6 +327,74 @@ profile can, but only with the cuBLAS and cuDNN libraries that the bundled runti
 takes about 2.1 GB of VRAM that a summary model on a 4 to 8 GB card would also need. Not tested:
 older or slower GPUs, a CPU-only laptop, overlapping windows, or a summary running at the same time.
 
+**Live transcription quality (consistency only, no human reference).** The live worker (GPU,
+Whisper large-v3-turbo, Thai forced) transcribed seconds 60 to 300 of the real recording in
+4 s, 10 s and 30 s chunks. Each result was compared with the full-file Whisper turbo transcript of
+the same range (1,711 reference characters). Character error rate (CER) is the edit distance
+divided by the reference length, after removing spaces and punctuation.
+
+| Chunk size | CER over the range | Median chunk CER | Chunks with text where the reference had none |
+| --- | --- | --- | --- |
+| 4 s (what the app sends) | 0.58 | 0.77 | 12 of 60 |
+| 10 s | 0.52 | 0.60 | 0 of 24 |
+| 30 s | 0.54 | 0.63 | 0 of 8 |
+| Reference: full-file Whisper vs OpenThai Edge, whole clip | 0.59 | n/a | n/a |
+
+Reading: the same model on the same audio disagrees with itself by about half the characters even
+with 30 s chunks, and the two different engines disagree by the same amount, so this recording is
+hard for the engines tried and the CER cannot tell which text is right (there is no human
+transcript). The only difference attributable to chunk size is small: 4 s chunks are about 0.05 to
+0.06 worse than longer chunks, and 12 of the 60 four-second chunks contain text where the
+full-file transcript has none (possible invented text, or speech the full-file pass dropped; not
+checked by ear). A time offset was ruled out (best alignment at zero shift). A short human
+transcript of one or two minutes is needed before any claim about accuracy.
+
+**Live transcription accuracy on a labeled set (pilot2).** The test machine already holds a
+labeled sample from the LOTUSDIS Thai far-field meeting corpus (`F:\FUNG-data\pilot2`): 11
+sentences, each recorded by 5 microphones (55 clips of 3 to 12 s, 3,610 reference characters,
+human transcripts). The app's live worker (GPU, Whisper large-v3-turbo) was run on every clip, once
+as a whole clip and once cut into 4 s pieces as the app does, and scored with the existing
+`score.py` (word error rate over `newmm` words, character error rate) next to results already on
+disk for other engines. One run each, 11 distinct sentences, so treat differences below about 5
+points as noise.
+
+| Engine | WER all | CER all | CER close mic (`con123`) | CER far-field Bluetooth mics (`bt3m`, `bt10m`) |
+| --- | --- | --- | --- | --- |
+| OpenThai Edge (ONNX) | 39.2 | 34.8 | 22.2 | 54.0 and 48.0 |
+| Qwen ASR | 46.2 | 38.6 | 23.6 | 60.9 and 57.8 |
+| Whisper turbo, live worker, whole clip | 64.1 | 51.5 | 27.7 | 81.2 and 81.7 |
+| Whisper turbo, earlier batch run | 65.3 | 53.4 | 27.3 | 85.2 and 84.9 |
+| Whisper turbo, live worker, 4 s pieces (app behaviour) | 68.7 | 55.1 | 33.2 | 84.2 and 85.1 |
+
+Reading: on this labeled set the Whisper turbo model that the app uses for live transcription
+makes clearly more errors than OpenThai Edge (about 16 CER points overall, 5 to 11 at the close
+mic) and cutting into 4 s pieces costs a further 3 to 6 points. Far-field audio is poor for every
+engine. This agrees with the real-recording check above (the Whisper full-file and OpenThai texts
+differ by about half the characters), so the real recording is not an unusually bad case. The set
+is small, read speech in a meeting-room setting, and not the owner's recordings. A larger sample
+from the corpus part already on disk (`F:\FUNG-data\lotusdis`, 1.5 GB) would need no download. The
+licence of that corpus was not checked here.
+
+**Same test on a larger labeled sample (pilot3).** 60 further sentences from the same corpus part
+already on disk (no new download), 5 microphones each: 300 clips, 1,276 s, disjoint from the
+11 sentences above. Same engines and scoring; the Whisper batch run was not repeated (the live
+worker uses the same model).
+
+| Engine | WER all | CER all | CER close mic (`con123`) | CER `jbl` | CER `lav123` | CER far-field (`bt3m`, `bt10m`) | Blank outputs |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| OpenThai Edge (ONNX) | 40.1 | **31.6** | 15.5 | 20.7 | 17.3 | 54.6 and 49.8 | 0 |
+| Qwen ASR | 46.1 | 36.5 | 20.3 | 24.0 | 21.8 | 59.6 and 57.0 | 0 |
+| Whisper turbo, live worker, whole clip | 61.5 | 51.2 | 29.1 | 37.1 | 32.1 | 79.3 and 78.7 | 3 |
+| Whisper turbo, live worker, 4 s pieces (app behaviour) | 63.5 | **52.8** | 29.8 | 40.1 | 33.1 | 81.4 and 79.7 | 3 |
+
+The larger sample confirms the order: OpenThai Edge is best, Qwen ASR second, and the Whisper
+turbo model that the app uses for live transcription is about 20 CER points behind OpenThai
+overall (about 14 at the close mic). The 4 s cut costs 1 to 3 points here (3 to 6 on the small
+sample), so the chunking is a minor factor. Far-field microphones are poor for every engine
+and worst for Whisper. Same caveats: read meeting-room speech, not the owner's recordings, a single
+run, and no check of the corpus licence. Qwen ASR needed its own Python environment
+(`.venv-whisper-qwen-candidate`); the default evaluation environment has no torch.
+
 **Paced test (sets 1 and 2).** The same live worker was fed 4-second chunks at real-time pace on
 the GPU profile. Set 1 ran Whisper alone; set 2 ran Whisper while a summary model summarized the
 real recording at the same time (60 chunks, 4 minutes). Latency is the time from sending a chunk
@@ -411,3 +479,6 @@ cloud.
 | 0.1.0j | 2026-12-08 | candidate | Added §5.3 tier 8 GB results and §5.4 live transcription worker timings (CPU vs GPU) | working-tree | Claude |
 | 0.1.0k | 2026-12-08 | candidate | Added §5.3 tier 6 and 4 GB results and a frontier baseline on synthetic text | working-tree | Claude |
 | 0.1.0l | 2026-12-08 | candidate | Added paced live-transcription results (sets 1 and 2) and the frontier baseline on the real recording | working-tree | Claude |
+| 0.1.0m | 2026-12-08 | candidate | Added live transcription consistency test (CER by chunk size, no human reference) | working-tree | Claude |
+| 0.1.0n | 2026-12-08 | candidate | Added live-worker accuracy on the labeled pilot2 set against OpenThai Edge and Qwen ASR | working-tree | Claude |
+| 0.1.0o | 2026-12-08 | candidate | Added pilot3 results: 60-sentence labeled sample, live worker vs OpenThai Edge and Qwen ASR | working-tree | Claude |

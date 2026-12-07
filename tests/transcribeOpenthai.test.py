@@ -2,7 +2,7 @@
 
 Model-independent tests build a tiny SentencePiece protobuf by hand. Tests that
 need the real model run only when a staged model directory exists (set
-FUNG_OPENTHAI_TEST_MODEL, or place it at runtime/models/openthai-edge).
+FUNG_OPENTHAI_TEST_MODEL, or stage it with scripts/stage_openthai_edge.ps1).
 """
 
 import importlib.util
@@ -43,7 +43,7 @@ def _piece(text, ptype):
 
 
 def _model_dir():
-    for candidate in (os.environ.get("FUNG_OPENTHAI_TEST_MODEL"), str(ROOT / "runtime" / "models" / "openthai-edge")):
+    for candidate in (os.environ.get("FUNG_OPENTHAI_TEST_MODEL"), str(ROOT / ".venv-whisper" / "models" / "openthai-edge")):
         if candidate and (Path(candidate) / "encoder.onnx").is_file():
             return candidate
     return None

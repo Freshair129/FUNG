@@ -57,5 +57,5 @@ foreach ($name in $required) {
 foreach ($name in @('LICENSE', 'NOTICE')) {
     Copy-Item -LiteralPath (Join-Path $LicenseDir $name) -Destination (Join-Path $modelDir $name) -Force
 }
-$manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $modelDir 'SHA256.json') -Encoding utf8
+[System.IO.File]::WriteAllText((Join-Path $modelDir 'SHA256.json'), ($manifest | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
 Write-Host "Staged OpenThai Edge at $modelDir"

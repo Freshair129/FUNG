@@ -2251,7 +2251,7 @@ mod tests {
                         "runtime_location": "local",
                         "kind": "summary_intent",
                         "enabled": true,
-                        "config_json": "{\"endpoint\":\"not-a-network-endpoint\",\"model\":\"llama3.1:8b\"}",
+                        "config_json": "{\"endpoint\":\"http://127.0.0.1:1\",\"model\":\"llama3.1:8b\"}",
                         "created_at": timestamp,
                         "updated_at": timestamp
                     }),
@@ -2323,7 +2323,7 @@ mod tests {
 
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 1, "the actual recording Q&A path calls once");
-        assert_eq!(calls[0].0, "not-a-network-endpoint");
+        assert_eq!(calls[0].0, "http://127.0.0.1:1");
         assert_eq!(calls[0].1, "llama3.1:8b");
         let input_json = calls[0]
             .2

@@ -205,6 +205,32 @@ Labels must be in the transcript's language (Thai stays Thai). Evidence lists th
 Transcript:
 "#;
 
+/// The local summary/intent LLM must run on this machine. A transcript must
+/// never reach a non-loopback host through this provider row; leaving the
+/// machine is only allowed via the user-configured cloud fallback, which has
+/// its own admission policy. Same rule as the meeting-agent endpoint check.
+fn require_loopback_llm_endpoint(endpoint: &str) -> Result<(), String> {
+    let invalid = || "summary/intent model endpoint must be a loopback http(s) address".to_string();
+    let url = reqwest::Url::parse(endpoint).map_err(|_| invalid())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(invalid());
+    }
+    let loopback = match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        None => false,
+    };
+    if loopback {
+        Ok(())
+    } else {
+        Err(invalid())
+    }
+}
+
 pub(crate) fn llm_provider_config(
     storage: &genesis_block_native::Storage,
 ) -> Result<(String, String), String> {
@@ -243,6 +269,7 @@ pub(crate) fn llm_provider_config(
         .and_then(serde_json::Value::as_str)
         .unwrap_or(DEFAULT_OLLAMA_ENDPOINT)
         .to_string();
+    require_loopback_llm_endpoint(&endpoint)?;
     let model = config
         .get("model")
         .and_then(serde_json::Value::as_str)
@@ -727,6 +754,30 @@ pub(crate) fn graph_build_start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summary_llm_endpoint_must_be_loopback() {
+        for ok in [
+            "http://127.0.0.1:11434",
+            "http://127.0.0.1:11434/",
+            "http://localhost:11434",
+            "http://[::1]:11434",
+        ] {
+            assert!(require_loopback_llm_endpoint(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "http://192.168.1.20:11434",
+            "https://api.example.com",
+            "http://example.com:11434",
+            "http://127.0.0.1@evil.example:11434",
+            "http://user:pw@127.0.0.1:11434",
+            "ftp://127.0.0.1",
+            "not a url",
+            "",
+        ] {
+            assert!(require_loopback_llm_endpoint(bad).is_err(), "{bad}");
+        }
+    }
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::Mutex;

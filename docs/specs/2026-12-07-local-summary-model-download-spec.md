@@ -1,5 +1,5 @@
 ---
-version: "0.1.0e"
+version: "0.1.0f"
 created_at: "2026-12-07,Claude"
 last_update: "2026-12-07,Claude"
 status: "candidate"
@@ -150,6 +150,31 @@ matters: a Vulkan build runs on any vendor's GPU, while the CUDA build is larger
 plus a 426 MB runtime pack) and NVIDIA-only. Caveats: one machine, synthetic regular text, one
 run each, and the GPU timing includes a slower first chunk (41 s, model load).
 
+Fifth probe, same day, Qwen3-4B-Instruct-2507 on the RTX 3060 (Vulkan, all layers offloaded),
+Q4_K_M against Q8_0 to test whether quantization causes the invented dates. The Q8_0 file is
+`Qwen3-4B-Instruct-2507-Q8_0.gguf` from `unsloth/Qwen3-4B-Instruct-2507-GGUF` (Apache-2.0 per
+its card, 4,280,405,600 bytes, SHA-256 `391c1e41…`).
+
+| Case | Q4_K_M | Q8_0 |
+| --- | --- | --- |
+| Single pass, old prompt: invented year in `due` | yes | yes (13 occurrences) |
+| Single pass: JSON complete | yes | no (hit the 3,000-token cap) |
+| Single pass: time | 47.8 s | 70.2 s |
+| Single pass: peak GPU memory used, context 16,384, including about 1.4 GB already in use | 6.25 GB | 7.98 GB |
+| Chunked, no-year prompt: invented numbers | none | none |
+| Chunked: valid chunks | 5 of 5 | 4 of 5 (one hit the 700-token cap) |
+| Chunked: points kept | 68 of 70 | 56 |
+| Chunked: total time | 73 s | 68 s |
+
+Reading: the invented years are not caused by Q4 quantization. They appear at Q8_0 as well and
+disappear under the chunked prompt at both levels, so the cause is the prompt and the `due`
+field shape (the model turns "21 มกราคม" into an ISO date and adds a year). Q8_0 gave no
+measurable benefit here and costs about 1.7 GB more GPU memory at equal context. Q8_0's lower
+point count came from one chunk reaching the output cap, so it is a limit setting and not
+evidence about quantization. One run per case; chunked GPU memory was not measured; machines
+with 4 GB VRAM were not tested. Working position, not a decision: Q4_K_M fits 6 to 8 GB cards
+at a reduced context, and 4 GB cards need a smaller context or model that has not been tried.
+
 Next probes, if the owner wants them: an integrated or low-end GPU and a CPU-only laptop
 (the realistic customer machine), real consented transcripts for Q-G2, and a CPU-friendlier
 model between 1.7B and 4B.
@@ -202,4 +227,5 @@ cloud.
 | 0.1.0b | 2026-12-07 | candidate | First draft: in-app download of a local summary runtime and model, gates and owner questions | a2ce7ed | Claude |
 | 0.1.0c | 2026-12-07 | candidate | Added §5.1 first probe of two 4B models (speed, RAM, JSON validity, invented dates) | e1b54f2 | Claude |
 | 0.1.0d | 2026-12-07 | candidate | Added chunked and code-merge probes (no invented numbers, detail kept, still about 23 min) | 0801e76 | Claude |
-| 0.1.0e | 2026-12-07 | candidate | Added 1.7B CPU and 4B GPU (Vulkan) probes: 1.7B loses content, 4B on GPU takes about 73 s | working-tree | Claude |
+| 0.1.0e | 2026-12-07 | candidate | Added 1.7B CPU and 4B GPU (Vulkan) probes: 1.7B loses content, 4B on GPU takes about 73 s | 9afdddd | Claude |
+| 0.1.0f | 2026-12-07 | candidate | Added Q4 vs Q8 probe: invented years are a prompt effect, not quantization; GPU memory figures | working-tree | Claude |

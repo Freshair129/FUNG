@@ -186,7 +186,9 @@ pub(crate) fn find(id: &str) -> Option<ModelSpec> {
     catalogue().into_iter().find(|spec| spec.id == id)
 }
 
+/// Payloads feed `detail()`/`Debug` and logs; some are not read yet.
 #[derive(Debug)]
+#[allow(dead_code)]
 pub(crate) enum DownloadError {
     /// The catalogue has no pinned files for this model yet.
     NotPinned,
@@ -334,6 +336,8 @@ pub(crate) fn status(data_root: &Path) -> Vec<ModelStatus> {
 }
 
 /// Folder to hand to the speech worker when the model was downloaded, else `None`.
+/// Not called yet: wiring into the Whisper/OpenThai model lookup waits for #194/#195.
+#[allow(dead_code)]
 pub(crate) fn downloaded_model_dir(data_root: &Path, id: &str) -> Option<PathBuf> {
     let spec = find(id)?;
     installed(data_root, &spec).then(|| model_dir(data_root, id))
@@ -525,6 +529,7 @@ fn fetch_file(
 
 /// Downloads and installs one model. Idempotent: a ready model returns at once,
 /// and verified or partial files from an interrupted attempt are reused.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn install(
     data_root: &Path,
     spec: &ModelSpec,

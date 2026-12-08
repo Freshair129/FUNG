@@ -166,7 +166,10 @@ test("the formula carries a version so a shown number can be traced to its rule"
 
 test("the workspace shows the metrics with their formula version and evidence window", () => {
   const workspace = readFileSync("src/components/desktop/LiveWorkspace.tsx", "utf8");
-  assert.match(workspace, /computeTalkMetrics\(segmentFeed\)/, "metrics come from the same segments the transcript shows");
+  assert.match(workspace, /computeTalkMetrics\(\s*segmentFeed\.map\(/, "metrics come from the same segments the transcript shows");
+  assert.match(workspace, /textLength: countSpokenCharacters\(segment\.text\)/, "the rate counts the text of those same segments");
+  assert.match(workspace, /talkMetrics\.mic\.charsPerMinute/, "the speech rate is visible");
+  assert.match(workspace, /talkMetrics\.silence\.totalMs/, "the silence is visible");
   assert.match(workspace, /talkMetrics\.formulaVersion/, "the formula version is visible");
   assert.match(workspace, /talkMetrics\.evidence\.segmentCount/, "the evidence window is visible");
 });
@@ -197,4 +200,99 @@ test("the workspace shows no share while any segment's channel is unknown", () =
 test("the module produces no score and reads no transcript text", () => {
   const source = readFileSync("src/lib/liveTalkMetrics.ts", "utf8");
   assert.doesNotMatch(source, /score|health|\.text\b/i);
+});
+
+// --- talk-metrics/2: speech rate and silence (FR-125) ---------------------
+
+import { MIN_RATE_TALK_MS, countSpokenCharacters } from "../src/lib/liveTalkMetrics.ts";
+
+const text = (channel, startMs, endMs, textLength) => ({ channel, startMs, endMs, textLength });
+
+test("the formula version names the rule that adds speech rate and silence", () => {
+  assert.equal(TALK_METRICS_FORMULA_VERSION, "talk-metrics/2");
+  assert.equal(computeTalkMetrics([]).formulaVersion, "talk-metrics/2");
+});
+
+test("characters are letters, digits and marks, so Thai counts without spaces or punctuation", () => {
+  assert.equal(countSpokenCharacters(""), 0);
+  assert.equal(countSpokenCharacters("  ,.!? "), 0);
+  assert.equal(countSpokenCharacters("hello, world 42"), 12);
+  // "สวัสดี" is 6 code points (consonants, vowels and a tone mark); marks count.
+  assert.equal(countSpokenCharacters("สวัสดี ครับ."), 10);
+  // A string with no spaces at all is not "one word": the unit is the character.
+  assert.equal(countSpokenCharacters("ไปกินข้าวกันเถอะ"), 16);
+});
+
+test("rate is counted characters over minutes of talk time, not clamped", () => {
+  const metrics = computeTalkMetrics([
+    text("mic", 0, 30000, 300),
+    text("mic", 30000, 60000, 300),
+    text("system", 0, 6000, 1),
+  ]);
+  assert.equal(metrics.mic.charCount, 600);
+  assert.equal(metrics.mic.charsPerMinute, 600);
+  // A very low value is shown as it is, not raised to a floor.
+  assert.equal(metrics.system.charsPerMinute, 10);
+});
+
+test("rate is no data below the minimum talk time", () => {
+  const metrics = computeTalkMetrics([text("mic", 0, MIN_RATE_TALK_MS - 1, 500)]);
+  assert.equal(metrics.mic.charCount, 500);
+  assert.equal(metrics.mic.charsPerMinute, null);
+  assert.equal(computeTalkMetrics([text("mic", 0, MIN_RATE_TALK_MS, 5)]).mic.charsPerMinute, 60);
+});
+
+test("rate is no data when any segment of the channel has no text length", () => {
+  const metrics = computeTalkMetrics([
+    text("mic", 0, 30000, 100),
+    seg("mic", 30000, 60000),
+    text("system", 0, 60000, 60),
+  ]);
+  assert.equal(metrics.mic.charCount, null);
+  assert.equal(metrics.mic.charsPerMinute, null);
+  assert.equal(metrics.system.charsPerMinute, 60);
+  // A bad length is treated as unknown, never as zero.
+  assert.equal(computeTalkMetrics([text("mic", 0, 60000, Number.NaN)]).mic.charsPerMinute, null);
+  assert.equal(computeTalkMetrics([text("mic", 0, 60000, -5)]).mic.charsPerMinute, null);
+});
+
+test("silence is the time between speech of both channels inside the observed span", () => {
+  const metrics = computeTalkMetrics([
+    seg("mic", 1000, 3000),
+    seg("system", 5000, 6000),
+    seg("mic", 6000, 7000),
+    seg("system", 10000, 12000),
+  ]);
+  // gaps: 3000-5000 (2000) and 7000-10000 (3000); span 1000-12000 is 11000.
+  assert.deepEqual(metrics.silence, { totalMs: 5000, longestGapMs: 3000, share: 5000 / 11000 });
+});
+
+test("overlapping speech on the two channels leaves no silence between them", () => {
+  const metrics = computeTalkMetrics([seg("mic", 0, 5000), seg("system", 2000, 8000), seg("mic", 7000, 9000)]);
+  assert.deepEqual(metrics.silence, { totalMs: 0, longestGapMs: 0, share: 0 });
+});
+
+test("a long segment hides the gap inside it and silence ignores segment order", () => {
+  const metrics = computeTalkMetrics([seg("system", 20000, 21000), seg("mic", 0, 10000), seg("mic", 2000, 3000)]);
+  assert.deepEqual(metrics.silence, { totalMs: 10000, longestGapMs: 10000, share: 10000 / 21000 });
+});
+
+test("no speech and a single segment have no silence", () => {
+  assert.deepEqual(computeTalkMetrics([]).silence, { totalMs: 0, longestGapMs: 0, share: null });
+  assert.deepEqual(computeTalkMetrics([seg("mic", 0, 4000)]).silence, { totalMs: 0, longestGapMs: 0, share: 0 });
+});
+
+test("segments left out do not create silence", () => {
+  const metrics = computeTalkMetrics([seg("mic", 0, 1000), seg("file", 50000, 60000), seg("mic", 500, 500)]);
+  assert.deepEqual(metrics.silence, { totalMs: 0, longestGapMs: 0, share: 0 });
+});
+
+test("the metrics carry no score: every field is a count, a duration, a share or a rate", () => {
+  const metrics = computeTalkMetrics([text("mic", 0, 6000, 30), text("system", 6000, 12000, 30)]);
+  const keys = (value) => Object.entries(value).flatMap(([key, inner]) =>
+    inner !== null && typeof inner === "object" ? [key, ...keys(inner)] : [key]);
+  const names = keys(metrics).join(" ").toLowerCase();
+  for (const forbidden of ["score", "health", "rating", "grade", "ideal"]) {
+    assert.equal(names.includes(forbidden), false, `no field named like "${forbidden}"`);
+  }
 });

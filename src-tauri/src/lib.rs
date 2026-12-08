@@ -122,6 +122,11 @@ pub(crate) const DEFAULT_VLLM_ENDPOINT: &str = "http://127.0.0.1:8000";
 /// a `model_providers` row's `config_json` has no `model` key.
 pub(crate) const DEFAULT_OLLAMA_MODEL: &str = "llama3.1:8b";
 
+/// OpenThai Edge: 33 M parameter Thai ASR (ONNX, CPU only). Unlike the Detailed
+/// candidates it is an operational profile: it can feed the committed transcript
+/// and the live worker, and it never takes GPU memory from a summary model.
+pub(crate) const OPENTHAI_PROFILE: &str = "openthai-edge";
+pub(crate) const OPENTHAI_MODEL: &str = "openthai-edge";
 pub(crate) const THAI_CANDIDATE_PROFILE: &str = "thai-large-candidate";
 pub(crate) const THAI_CANDIDATE_MODEL: &str = "whisper-th-large-combined";
 // Pins for the earlier Transformers Thai candidate. Detailed readiness now
@@ -774,13 +779,14 @@ fn whisper_model_name_from(configured: Option<&str>) -> Result<&'static str, Str
     match configured.unwrap_or("turbo") {
         "turbo" => Ok("large-v3-turbo"),
         "medium" => Ok("medium"),
+        OPENTHAI_PROFILE => Ok(OPENTHAI_MODEL),
         THAI_CANDIDATE_PROFILE => Ok(THAI_CANDIDATE_MODEL),
         QWEN_CANDIDATE_PROFILE => Ok(QWEN_CANDIDATE_MODEL),
         "large-v3" | "reference" => Err(
             "large-v3 is qualification-only; run the reference worker explicitly instead of selecting it in the desktop profile".to_string(),
         ),
         profile => Err(format!(
-            "invalid FUNG_WHISPER_MODEL_PROFILE '{profile}'; use 'turbo', 'medium', '{THAI_CANDIDATE_PROFILE}', or '{QWEN_CANDIDATE_PROFILE}'"
+            "invalid FUNG_WHISPER_MODEL_PROFILE '{profile}'; use 'turbo', 'medium', '{OPENTHAI_PROFILE}', '{THAI_CANDIDATE_PROFILE}', or '{QWEN_CANDIDATE_PROFILE}'"
         )),
     }
 }
@@ -790,11 +796,12 @@ fn whisper_model_backend_from(configured: Option<&str>) -> Result<&'static str, 
         THAI_CANDIDATE_PROFILE => Ok("transformers"),
         QWEN_CANDIDATE_PROFILE => Ok("transformers"),
         "turbo" | "medium" => Ok("faster-whisper"),
+        OPENTHAI_PROFILE => Ok("onnxruntime"),
         "large-v3" | "reference" => Err(
             "large-v3 is qualification-only; run the reference worker explicitly instead of selecting it in the desktop profile".to_string(),
         ),
         profile => Err(format!(
-            "invalid FUNG_WHISPER_MODEL_PROFILE '{profile}'; use 'turbo', 'medium', '{THAI_CANDIDATE_PROFILE}', or '{QWEN_CANDIDATE_PROFILE}'"
+            "invalid FUNG_WHISPER_MODEL_PROFILE '{profile}'; use 'turbo', 'medium', '{OPENTHAI_PROFILE}', '{THAI_CANDIDATE_PROFILE}', or '{QWEN_CANDIDATE_PROFILE}'"
         )),
     }
 }
@@ -816,6 +823,7 @@ fn general_transcription_profile_from(configured: Option<&str>) -> Result<&'stat
     match configured.unwrap_or("turbo") {
         "turbo" => Ok("turbo"),
         "medium" => Ok("medium"),
+        OPENTHAI_PROFILE => Ok(OPENTHAI_PROFILE),
         profile => {
             whisper_model_backend_from(Some(profile))?;
             unreachable!("only supported operational profiles reach this arm")
@@ -850,6 +858,17 @@ fn whisper_worker_script_for_profile(
             .parent()
             .ok_or_else(|| "scripts directory not found".to_string())?;
         return Ok(scripts_dir.join("transcribe_qwen_detailed.py"));
+    }
+    if profile == OPENTHAI_PROFILE {
+        let scripts_dir = runtime
+            .script
+            .parent()
+            .ok_or_else(|| "scripts directory not found".to_string())?;
+        return Ok(scripts_dir.join(if live {
+            "transcribe_openthai_live.py"
+        } else {
+            "transcribe_openthai.py"
+        }));
     }
     if live {
         let scripts_dir = runtime
@@ -913,6 +932,7 @@ pub(crate) fn require_bundled_whisper_model(runtime: &WhisperRuntime) -> Result<
         let staging_hint = match configured.as_deref() {
             Some(THAI_CANDIDATE_PROFILE) => "scripts/stage_whisper_transformers_candidate.ps1",
             Some(QWEN_CANDIDATE_PROFILE) => "scripts/stage_whisper_qwen_candidate.ps1",
+            Some(OPENTHAI_PROFILE) => "scripts/stage_openthai_edge.ps1",
             _ => "scripts/stage_whisper_runtime.ps1",
         };
         return Err(format!(
@@ -7567,7 +7587,10 @@ pub(crate) fn run_transcription(
     let profile = transcription_profile()?;
     let worker_script = whisper_worker_script(runtime, false)?;
 
-    let path_prefix = if profile == "gpu" {
+    // OpenThai Edge runs on the CPU only, so it never needs the CUDA bundle.
+    let engine_is_cpu_only =
+        env::var("FUNG_WHISPER_MODEL_PROFILE").ok().as_deref() == Some(OPENTHAI_PROFILE);
+    let path_prefix = if profile == "gpu" && !engine_is_cpu_only {
         let missing: Vec<&str> = REQUIRED_CUDA_DLLS
             .iter()
             .copied()
@@ -8854,8 +8877,49 @@ mod worker_tests {
             whisper_model_backend_from(Some(QWEN_CANDIDATE_PROFILE)).unwrap(),
             "transformers"
         );
+        assert_eq!(
+            whisper_model_name_from(Some(OPENTHAI_PROFILE)).unwrap(),
+            OPENTHAI_MODEL
+        );
+        assert_eq!(
+            whisper_model_backend_from(Some(OPENTHAI_PROFILE)).unwrap(),
+            "onnxruntime"
+        );
         assert!(whisper_model_name_from(Some("reference")).is_err());
         assert!(whisper_model_name_from(Some("small")).is_err());
+    }
+
+    #[test]
+    fn openthai_is_an_operational_profile_with_its_own_workers_in_the_shared_runtime() {
+        // Operational: allowed into the committed transcript, unlike the Detailed candidates.
+        assert_eq!(
+            general_transcription_profile_from(Some(OPENTHAI_PROFILE)).unwrap(),
+            OPENTHAI_PROFILE
+        );
+        let runtime = WhisperRuntime {
+            python: PathBuf::from(r"C:\Program Files\FUNG\.venv-whisper\Scripts\python.exe"),
+            script: PathBuf::from(r"C:\Program Files\FUNG\scripts\transcribe.py"),
+            cuda_bin: PathBuf::new(),
+        };
+        assert_eq!(
+            whisper_worker_script_for_profile(&runtime, OPENTHAI_PROFILE, false).unwrap(),
+            PathBuf::from(r"C:\Program Files\FUNG\scripts\transcribe_openthai.py")
+        );
+        assert_eq!(
+            whisper_worker_script_for_profile(&runtime, OPENTHAI_PROFILE, true).unwrap(),
+            PathBuf::from(r"C:\Program Files\FUNG\scripts\transcribe_openthai_live.py")
+        );
+        // Same Python as faster-whisper (numpy + onnxruntime ship there); model beside the others.
+        assert_eq!(
+            whisper_worker_interpreter_for_profile(&runtime, OPENTHAI_PROFILE).unwrap(),
+            runtime.python
+        );
+        assert_eq!(
+            bundled_whisper_model_for_profile(&runtime, OPENTHAI_PROFILE),
+            Some(PathBuf::from(
+                r"C:\Program Files\FUNG\.venv-whisper\models\openthai-edge"
+            ))
+        );
     }
 
     #[test]

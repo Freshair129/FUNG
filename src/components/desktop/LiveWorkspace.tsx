@@ -9,7 +9,7 @@ import {
 } from "../../tauri";
 import type { LiveSegmentEvent } from "../../tauri";
 import type { MeetingSummaries, SummaryRow } from "../../lib/meetingSummaries";
-import { computeTalkMetrics } from "../../lib/liveTalkMetrics";
+import { computeTalkMetrics, countSpokenCharacters } from "../../lib/liveTalkMetrics";
 import {
   canRestoreOver,
   labelAfterAppChange,
@@ -335,6 +335,10 @@ function newRequestId(): string {
   }
   requestSequence += 1;
   return "live-question-" + requestSequence;
+}
+
+function formatRate(charsPerMinute: number | null): string {
+  return charsPerMinute === null ? "ไม่มีข้อมูล" : String(Math.round(charsPerMinute)) + " ตัว/นาที";
 }
 
 function formatClock(ms: number): string {
@@ -968,7 +972,15 @@ export function LiveWorkspace({
   );
   const currentSummaryRows = summaryPresentation.currentRows;
   const topicData = topic.status === "ready" ? topic.data : null;
-  const talkMetrics = useMemo(() => computeTalkMetrics(segmentFeed), [segmentFeed]);
+  const talkMetrics = useMemo(
+    () => computeTalkMetrics(segmentFeed.map((segment) => ({
+      channel: segment.channel,
+      startMs: segment.startMs,
+      endMs: segment.endMs,
+      textLength: countSpokenCharacters(segment.text),
+    }))),
+    [segmentFeed],
+  );
   const micSharePercent = talkMetrics.micShare === null ? null : Math.round(talkMetrics.micShare * 100);
   const askData = ask.status === "ready" ? ask.data : null;
   const micOptions = captureDevices?.inputs ?? [];
@@ -1873,6 +1885,20 @@ export function LiveWorkspace({
                     <dt>ข้อความที่เริ่มขณะอีกช่องยังไม่จบ</dt>
                     <dd>{talkMetrics.overlapCount} ครั้ง</dd>
                   </div>
+                  <div>
+                    <dt>อัตราการพูด (ตัวอักษรต่อนาทีของเวลาพูด)</dt>
+                    <dd>
+                      ไมโครโฟน {formatRate(talkMetrics.mic.charsPerMinute)} · เสียงระบบ {formatRate(talkMetrics.system.charsPerMinute)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>ช่วงที่ไม่มีข้อความถอดเสียง</dt>
+                    <dd>
+                      {formatClock(talkMetrics.silence.totalMs)}
+                      {talkMetrics.silence.share === null ? "" : " (" + String(Math.round(talkMetrics.silence.share * 100)) + "%)"}
+                      {" · นานสุด " + formatClock(talkMetrics.silence.longestGapMs)}
+                    </dd>
+                  </div>
                 </dl>
                 <p className="live-workspace__muted">
                   สูตร {talkMetrics.formulaVersion} · จาก {talkMetrics.evidence.segmentCount} ข้อความ
@@ -1885,6 +1911,8 @@ export function LiveWorkspace({
                 </p>
                 <p className="live-workspace__muted">
                   เป็นค่าประมาณตามช่องเสียง ไม่ใช่ตัวบุคคล และไม่ใช่การประเมินผู้พูด — ไมโครโฟนอาจรับเสียงจากลำโพงได้
+                  อัตราการพูดนับตัวอักษรไม่ใช่คำ จึงเทียบได้เฉพาะระหว่างสองช่องของการบันทึกเดียวกัน
+                  ช่วงที่ไม่มีข้อความแยกไม่ออกว่าเงียบจริงหรือระบบถอดเสียงไม่ได้ยิน
                 </p>
               </>
             )}

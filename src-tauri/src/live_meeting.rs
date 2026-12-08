@@ -3512,6 +3512,7 @@ fn spawn_coordinator(
     })
 }
 
+// @req FR-124 (spec: docs/specs/2026-12-08-live-talk-metrics-spec.md)
 /// Maps a stored speaker key back to the capture channel live capture
 /// attributes to it: microphone chunks are written as `me`, system-audio
 /// chunks as `them`.

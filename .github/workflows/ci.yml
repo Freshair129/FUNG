@@ -70,6 +70,7 @@ jobs:
       - run: npm run test:job-actions
       - run: npm run test:summary-scoping
       - run: npm run test:live-talk-metrics
+      - run: npm run test:asr-models
       - run: npm run test:meeting-tasks
       - run: npm run test:task-dispatch
       - run: npm run test:task-export

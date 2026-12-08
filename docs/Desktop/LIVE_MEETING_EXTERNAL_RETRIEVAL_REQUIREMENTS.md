@@ -1,7 +1,7 @@
 ---
-version: "0.3.3b"
+version: "0.3.4b"
 created_at: "2026-08-11T10:37:54+07:00,Agent: ATHER"
-last_update: "2026-11-29,Agent: Claude"
+last_update: "2026-12-08,Agent: Claude"
 status: "candidate"
 superseded_by: null
 attributes:
@@ -117,6 +117,8 @@ When the network or connector is unavailable, FUNG explains the failure without 
 | FR-121 | FUNG shall send confirmed tasks to Zuri Mission Control through Zuri's `meeting-action-intake.v1` API. The person first sees a local preview of every field that leaves the machine, then a Zuri dry-run, and the commit is sent only after their confirmation. The request goes only to the registered https host. | Must | `task_dispatch.rs` (`HttpsTransport`, dry-run/commit), schema v19, `TaskDispatchSection`, behind `FUNG_TASK_DISPATCH=1` + `VITE_FUNG_TASK_DISPATCH=1`; Rust tests with a fake Zuri and `npm run test:task-dispatch`. No real-Zuri or installed-build UAT yet. |
 | FR-122 | FUNG shall send confirmed tasks to Trello (one card per task) and Notion (one database page per task) through each system's create API, after a local preview of every field and one approval of at most 20 tasks. Requests go only to `api.trello.com` / `api.notion.com` and their fixed endpoints; credentials stay in the OS keyring. A send whose outcome is unknown is not repeated until the person checks the destination and asks again. | Must | `task_trackers.rs` (`HttpsTrackerTransport`, endpoint allowlist, options/preview/send), `TrackerDispatchSection`, behind `FUNG_TASK_DISPATCH=1` plus `FUNG_TASK_DISPATCH_TRELLO=1` / `FUNG_TASK_DISPATCH_NOTION=1`; Rust tests with a fake tracker and `npm run test:task-trackers`. No real-account or installed-build UAT yet. Jira is not built. |
 | FR-123 | Each task shall show its send state (checked, sent, failed with reason). Sending the same tasks again shall not create duplicates in the destination. | Must | `meeting_task_dispatches` rows, `trace.idempotencyKey` derived from task revisions, Zuri `replay` handling; Rust tests cover timeout-then-replay and stale previews. Real-Zuri UAT open. |
+| FR-124 | A person shall see, for a recording's stored segments, how much time each capture channel (microphone, system audio) has speech, each channel's share, its longest unbroken stretch and the number of overlaps, computed only from segment timestamps and labelled by capture channel with the formula version and the evidence behind it. The card shows no data rather than an even split, and is not shown as the whole recording while any segment's channel is unknown. | Should | `src/lib/liveTalkMetrics.ts`, card in `LiveWorkspace.tsx`, `capture_channel_for_speaker_key` and `transcript_view` `captureChannel`; spec `docs/specs/2026-12-08-live-talk-metrics-spec.md`. Unit tests run; not seen in an installed build. |
+| FR-125 | The same card shall also show each channel's speech rate in text characters per minute of its talk time and the time without transcribed speech between the first and last segment (total, longest gap, share), with no score and no clamping. | Should | Proposed (`talk-metrics/2`); not built. Awaits owner approval and question Q1 of the spec (characters or syllables). |
 
 ## Non-Functional Requirements
 
@@ -145,6 +147,7 @@ When the network or connector is unavailable, FUNG explains the failure without 
 | BR-106 | External results are evidence with provenance, not verified truth; the UI must state source and retrieval time. |
 | BR-107 | Credentials are never stored in project export, Genesis payloads, logs, or the MCP result artifact. |
 | BR-108 | Full transcript/audio export to an external service requires a future separately approved egress design. |
+| BR-109 | Talk metrics are counts and durations with a named formula version and visible evidence. FUNG shows no hidden or composite score, no ideal band and no judgement of a person; a capture channel is never presented as a named speaker. |
 
 ## Acceptance Criteria
 
@@ -162,6 +165,7 @@ When the network or connector is unavailable, FUNG explains the failure without 
 | AC-110 | Result HTML/script/file URLs are neutralized and cannot execute or navigate automatically. |
 | AC-111 | Post-meeting overview, key points, actions, evidence refs, model provenance, and Markdown artifact remain reviewable after restart. |
 | AC-112 | Keyboard-only UAT can preview, approve, deny, revoke, inspect sources, and dismiss results at 1200 × 780. |
+| AC-113 | In an installed build the talk-metrics card shows the same numbers as a hand calculation from the transcript beside it, shows no data for an empty recording, and is hidden while any segment's channel is unknown. Not yet run. |
 
 ## Requirement Traceability Baseline
 
@@ -174,12 +178,14 @@ When the network or connector is unavailable, FUNG explains the failure without 
 | FR-118–FR-119 | `docs/specs/2026-11-27-meeting-task-assignment-and-dispatch.md` §4 | `meeting_tasks.rs`, `genesis_adapter.rs` schema v18, `lib.rs` commands, `src/lib/meetingTasks.ts`, `MeetingTasksPanel.tsx` | Rust module tests and `tests/meetingTasks.test.mjs` exist; installed-build visual/keyboard UAT remains open. |
 | FR-120 | spec §5 | `task_export.rs`, `lib.rs` `export_meeting_tasks`, `src/lib/taskExport.ts`, `MeetingTasksPanel.tsx` | Rust module tests and `tests/taskExport.test.mjs` exist; Excel check on an installed build remains open. |
 | FR-122, FR-123 | spec §6.1, §7.2a, §9; egress register §1.12 | `task_trackers.rs`, `task_dispatch.rs` (per-kind status), `lib.rs` tracker commands, `src/lib/taskTrackers.ts`, `TrackerDispatchSection.tsx` | Rust module tests and `tests/taskTrackers.test.mjs` exist; UAT with real Trello and Notion accounts remains open. |
+| FR-124, FR-125 | `docs/specs/2026-12-08-live-talk-metrics-spec.md` §4 | FR-124: `src/lib/liveTalkMetrics.ts`, `LiveWorkspace.tsx`, `live_meeting.rs` `capture_channel_for_speaker_key`, `lib.rs` `transcript_view` | `tests/liveTalkMetrics.test.mjs` and Rust tests exist for FR-124; FR-125 is not built; AC-113 installed-build check remains open. |
 | FR-121, FR-123 | spec §6.2, §7, §9; egress register §1.11 | `task_dispatch.rs`, `genesis_adapter.rs` schema v19, `lib.rs` commands, `src/lib/taskDispatch.ts`, `TaskDispatchSection.tsx` | Rust module tests and `tests/taskDispatch.test.mjs` exist; UAT against a real Zuri over HTTPS remains open. |
 
 ## Version Diff
 
 | Version | Change |
 |---|---|
+| 0.3.4b | Added FR-124 (talk time by capture channel, built), FR-125 (speech rate and silence, proposed), BR-109 and AC-113 for slice S3. |
 | 0.3.3b | Added FR-122 for sending confirmed tasks to Trello and Notion (P4). |
 | 0.3.2b | Added FR-120 for exporting confirmed tasks to `.csv` and a Minute of Note `.md` (P2). |
 | 0.3.1b | Added FR-121 and FR-123 for sending confirmed tasks to Zuri (P3). |
@@ -194,6 +200,7 @@ When the network or connector is unavailable, FUNG explains the failure without 
 
 | Version | Date | Status | Summary | Commit Hash | Agent |
 |---|---|---|---|---|---|
+| 0.3.4b | 2026-12-08 | candidate | Added FR-124, FR-125, BR-109, AC-113 for talk metrics (S3); owner approval pending. | pending | Claude |
 | 0.3.3b | 2026-11-29 | candidate | Added FR-122 (Trello and Notion dispatch) with code-level evidence; real-account UAT open. | pending | Claude |
 | 0.3.2b | 2026-11-29 | candidate | Added FR-120 (task file export) with code-level evidence; Excel check on an installed build open. | pending | Claude |
 | 0.3.1b | 2026-11-29 | candidate | Added FR-121 and FR-123 (Zuri dispatch) with code-level evidence; real-Zuri UAT open. | pending | Claude |

@@ -9,11 +9,10 @@
 //! it does not match. The request carries only the file URL and a
 //! `FUNG/<version>` user agent: no recording, transcript, account or device id.
 //!
-//! The catalogue ships with **no pinned files yet**. Pinning needs each file's
-//! real size and SHA-256, which needs a download that only the owner may allow
-//! (spec Q6), and the model licence must be read first (Q4). Until then a
-//! download request is refused with `NotPinned`, and the machinery below is
-//! covered by tests against a local server.
+//! `large-v3-turbo` is pinned (see `WHISPER_TURBO_BASE`). `openthai-edge` is not:
+//! it has no public download source we know of, so a request for it is refused
+//! with `NotPinned`. The machinery is covered by tests against a local server;
+//! a real download from Hugging Face has not been run.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -69,15 +68,37 @@ impl ModelSpec {
     }
 }
 
+/// Hugging Face repository the Whisper turbo files are pinned to, at one commit.
+/// The owner was `mobiuslabsgmbh` when the staging script was written; that name
+/// now redirects here (checked 2026-12-08 with HEAD requests, no file downloaded).
+/// Sizes and SHA-256 were computed from the copy already on the owner's machine
+/// and match the sizes and LFS hash the repository reports.
+const WHISPER_TURBO_BASE: &str = "https://huggingface.co/dropbox-dash/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/";
+
+fn pinned_file(name: &str, size: u64, sha256: &str) -> FileSpec {
+    FileSpec {
+        name: name.to_string(),
+        url: format!("{WHISPER_TURBO_BASE}{name}"),
+        size,
+        sha256: sha256.to_string(),
+    }
+}
+
 pub(crate) fn catalogue() -> Vec<ModelSpec> {
     vec![
         ModelSpec {
             id: "large-v3-turbo",
             display_name: "Whisper large-v3-turbo",
             needed_for: "นำเข้าไฟล์เสียง และประชุมสดที่ไม่ใช่ภาษาไทย",
-            licence_name: "to be read from the model card (spec Q4)",
-            licence_url: "",
-            files: Vec::new(),
+            licence_name: "MIT (CTranslate2 conversion of openai/whisper-large-v3-turbo)",
+            licence_url: "https://huggingface.co/dropbox-dash/faster-whisper-large-v3-turbo",
+            files: vec![
+                pinned_file("config.json", 2263, "b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e"),
+                pinned_file("model.bin", 1617884929, "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da"),
+                pinned_file("preprocessor_config.json", 340, "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711"),
+                pinned_file("tokenizer.json", 2710337, "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd"),
+                pinned_file("vocabulary.json", 1068114, "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1"),
+            ],
         },
         ModelSpec {
             id: "openthai-edge",
@@ -570,15 +591,30 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_downloadable_until_files_are_pinned() {
-        for spec in catalogue() {
-            assert!(!spec.pinned(), "{} has no verified hash yet", spec.id);
+    fn only_models_with_pinned_files_can_be_downloaded() {
+        let turbo = find("large-v3-turbo").unwrap();
+        assert!(turbo.pinned());
+        assert_eq!(turbo.files.len(), 5);
+        for file in &turbo.files {
+            assert_eq!(file.sha256.len(), 64, "{}", file.name);
+            assert!(file.sha256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()), "{}", file.name);
+            assert!(file.size > 0, "{}", file.name);
+            assert!(!file.name.contains(['/', '\\'])&& file.name != "..", "{}", file.name);
+            assert!(url_allowed(&file.url, ALLOWED_HOSTS, false), "{}", file.url);
+            assert!(file.url.contains("/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/"), "pinned to one commit");
         }
+        assert_eq!(turbo.total_bytes(), 2263 + 1_617_884_929 + 340 + 2_710_337 + 1_068_114);
+        // A CDN host the repository redirects to must be accepted for redirects.
+        assert!(url_allowed("https://us.aws.cdn.hf.co/xet-bridge-us/x", ALLOWED_HOSTS, false));
+
+        let thai = find("openthai-edge").unwrap();
+        assert!(!thai.pinned(), "no public source is known for OpenThai Edge");
         let root = temp_dir("unpinned");
-        let spec = find("large-v3-turbo").unwrap();
-        let result = run(&root, &spec, &AtomicBool::new(false));
+        let result = run(&root, &thai, &AtomicBool::new(false));
         assert!(matches!(result, Err(DownloadError::NotPinned)));
-        assert!(status(&root).iter().all(|row| row.state == ModelState::Unpinned));
+        let rows = status(&root);
+        assert_eq!(rows.iter().find(|r| r.id == "openthai-edge").unwrap().state, ModelState::Unpinned);
+        assert_eq!(rows.iter().find(|r| r.id == "large-v3-turbo").unwrap().state, ModelState::NotInstalled);
         assert!(!models_root(&root).exists(), "a refused request touches nothing");
     }
 

@@ -62,6 +62,7 @@ jobs:
       - run: npm run test:transcribe-live-window
       - run: npm run test:transcribe-transformers-candidate
       - run: npm run test:transcribe-qwen-candidate
+      - run: npm run test:transcribe-openthai
       - run: npm run test:thai-ctc-alignment
       - run: npm run test:external-tools
       - run: npm run test:traceability
@@ -70,6 +71,7 @@ jobs:
       - run: npm run test:summary-scoping
       - run: npm run test:live-talk-metrics
       - run: npm run test:meet-link
+      - run: npm run test:asr-models
       - run: npm run test:meeting-tasks
       - run: npm run test:task-dispatch
       - run: npm run test:task-export

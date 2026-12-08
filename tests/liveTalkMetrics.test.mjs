@@ -1,3 +1,4 @@
+// @req FR-124 (spec: docs/specs/2026-12-08-live-talk-metrics-spec.md)
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

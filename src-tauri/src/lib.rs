@@ -33,6 +33,8 @@ use tauri_plugin_dialog::DialogExt;
 use thiserror::Error;
 use uuid::Uuid;
 
+mod asr_model_download;
+mod asr_model_setup;
 mod audio_custody;
 mod audio_export;
 mod auth_session;
@@ -8479,6 +8481,10 @@ pub fn run() {
             zoom_sync::zoom_import_recording,
             graph_build::graph_build_start,
             diarization::diarization_status,
+            asr_model_setup::asr_models_status,
+            asr_model_setup::asr_model_download,
+            asr_model_setup::asr_model_cancel,
+            asr_model_setup::asr_model_remove,
             diarization_setup::diarization_addon_install,
             diarization_setup::diarization_addon_cancel,
             diarization_setup::diarization_addon_remove,

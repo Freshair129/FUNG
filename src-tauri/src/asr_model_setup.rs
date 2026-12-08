@@ -1,0 +1,150 @@
+//! Tauri commands behind the speech-model download card in Settings.
+//!
+//! Spec: docs/specs/2026-12-08-asr-model-download-spec.md. A download starts
+//! only from `asr_model_download`, which the UI calls after the user accepts a
+//! consent dialog; nothing is fetched on app start. The download runs on its own
+//! thread and reports through events, like the diarization add-on.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, State};
+
+use crate::asr_model_download::{self as download, DownloadProgress, ModelStatus};
+use crate::AppState;
+
+pub(crate) const PROGRESS_EVENT: &str = "asr-model-progress";
+pub(crate) const FINISHED_EVENT: &str = "asr-model-finished";
+
+/// Id and cancel flag of the download in flight. One at a time: two would race
+/// on the same disk and bandwidth.
+static RUNNING: Mutex<Option<(String, Arc<AtomicBool>)>> = Mutex::new(None);
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DownloadFinished {
+    pub(crate) id: String,
+    pub(crate) ok: bool,
+    pub(crate) code: Option<String>,
+    pub(crate) detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ModelsOverview {
+    pub(crate) models: Vec<ModelStatus>,
+    /// Id of the model being downloaded now, if any.
+    pub(crate) downloading: Option<String>,
+}
+
+fn running_id() -> Option<String> {
+    RUNNING
+        .lock()
+        .ok()
+        .and_then(|slot| slot.as_ref().map(|(id, _)| id.clone()))
+}
+
+#[tauri::command]
+pub(crate) fn asr_models_status(state: State<'_, AppState>) -> ModelsOverview {
+    ModelsOverview {
+        models: download::status(&state.data_root),
+        downloading: running_id(),
+    }
+}
+
+/// Starts downloading one model in the background and returns at once.
+#[tauri::command]
+pub(crate) fn asr_model_download(
+    id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let spec = download::find(&id).ok_or_else(|| "ไม่รู้จักโมเดลนี้".to_string())?;
+    if !spec.pinned() {
+        return Err(download::DownloadError::NotPinned.detail());
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut slot = RUNNING
+            .lock()
+            .map_err(|_| "download state is unavailable".to_string())?;
+        if slot.is_some() {
+            return Err("กำลังดาวน์โหลดโมเดลอื่นอยู่".to_string());
+        }
+        *slot = Some((id.clone(), Arc::clone(&cancel)));
+    }
+
+    let data_root = state.data_root.clone();
+    std::thread::spawn(move || {
+        let progress_app = app.clone();
+        let on_progress = move |progress: DownloadProgress| {
+            let _ = progress_app.emit(PROGRESS_EVENT, progress);
+        };
+        let free = crate::live_meeting::free_disk_bytes(&download::models_root(&data_root))
+            .or_else(|| crate::live_meeting::free_disk_bytes(&data_root));
+        let result = download::build_client(download::ALLOWED_HOSTS, false).and_then(|client| {
+            download::install(
+                &data_root,
+                &spec,
+                &client,
+                download::ALLOWED_HOSTS,
+                false,
+                free,
+                &cancel,
+                &on_progress,
+            )
+        });
+        if let Ok(mut slot) = RUNNING.lock() {
+            *slot = None;
+        }
+        let finished = match result {
+            Ok(()) => DownloadFinished {
+                id: spec.id.to_string(),
+                ok: true,
+                code: None,
+                detail: None,
+            },
+            Err(error) => {
+                eprintln!(
+                    "[asr-model] download of {} stopped: {}",
+                    spec.id,
+                    error.code()
+                );
+                DownloadFinished {
+                    id: spec.id.to_string(),
+                    ok: false,
+                    code: Some(error.code().to_string()),
+                    detail: Some(error.detail()),
+                }
+            }
+        };
+        let _ = app.emit(FINISHED_EVENT, finished);
+    });
+    Ok(())
+}
+
+/// Asks the running download to stop. The partial file is kept so it can resume.
+#[tauri::command]
+pub(crate) fn asr_model_cancel() -> Result<(), String> {
+    if let Some((_, cancel)) = RUNNING
+        .lock()
+        .map_err(|_| "download state is unavailable".to_string())?
+        .as_ref()
+    {
+        cancel.store(true, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+/// Deletes a downloaded model and any partial download of it.
+#[tauri::command]
+pub(crate) fn asr_model_remove(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    if download::find(&id).is_none() {
+        return Err("ไม่รู้จักโมเดลนี้".to_string());
+    }
+    if running_id().as_deref() == Some(id.as_str()) {
+        return Err("กำลังดาวน์โหลดอยู่ ยกเลิกก่อนแล้วค่อยลบ".to_string());
+    }
+    download::remove(&state.data_root, &id).map_err(|error| error.to_string())
+}

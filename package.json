@@ -43,6 +43,7 @@
     "test:traceability": "node --test tests/traceabilityAnnotations.test.mjs",
     "test:job-actions": "node --test --experimental-strip-types tests/jobActions.test.mjs tests/jobPolling.test.mjs",
     "test:summary-scoping": "node --test --experimental-strip-types tests/summaryScoping.test.mjs",
+    "test:meet-link": "node --test --experimental-strip-types tests/meetLink.test.mjs",
     "test:asr-models": "node --test --experimental-strip-types tests/asrModels.test.mjs",
     "test:live-talk-metrics": "node --test --experimental-strip-types tests/liveTalkMetrics.test.mjs",
     "test:meeting-tasks": "node --test --experimental-strip-types tests/meetingTasks.test.mjs",

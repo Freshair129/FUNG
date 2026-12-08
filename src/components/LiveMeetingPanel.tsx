@@ -1135,6 +1135,7 @@ export function LiveMeetingPanel({
       micDeviceId?: string;
       systemDeviceId?: string;
       applicationProcessId?: number;
+      meetLink?: string;
     },
     closePlayer: CloseReviewPlayer,
   ): Promise<LiveStartOutput> => {
@@ -1151,6 +1152,7 @@ export function LiveMeetingPanel({
           micDeviceId: options.micDeviceId,
           systemDeviceId: options.systemDeviceId,
           applicationProcessId: options.applicationProcessId,
+          meetLink: options.meetLink,
         }),
       );
       const key = { projectId: output.projectId, recordingId: output.recordingId };

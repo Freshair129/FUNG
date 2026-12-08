@@ -1504,6 +1504,7 @@ export async function liveMeetingStart(options?: {
   micDeviceId?: string;
   systemDeviceId?: string;
   applicationProcessId?: number;
+  meetLink?: string;
 }): Promise<LiveStartOutput> {
   if (!canInvoke()) throw new Error("Live Meeting ต้องรันในแอปเดสก์ท็อป");
   return invoke<LiveStartOutput>("live_meeting_start", {
@@ -1515,6 +1516,7 @@ export async function liveMeetingStart(options?: {
     micDeviceId: options?.micDeviceId ?? null,
     systemDeviceId: options?.systemDeviceId ?? null,
     applicationProcessId: options?.applicationProcessId ?? null,
+    meetLink: options?.meetLink ?? null,
   });
 }
 

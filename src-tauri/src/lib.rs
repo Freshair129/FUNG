@@ -73,6 +73,7 @@ mod live_transcript;
 mod local_api;
 mod local_diarization;
 mod media_fetch;
+mod meet_link;
 mod meeting_adapter;
 mod meeting_agent;
 mod meeting_agent_model;

@@ -1,0 +1,954 @@
+//! In-app download of speech-recognition models (Whisper turbo, OpenThai Edge).
+//!
+//! Spec: docs/specs/2026-12-08-asr-model-download-spec.md (candidate; owner
+//! answers Q1 to Q6 are recorded there, the spec is not formally approved).
+//!
+//! Nothing here runs on its own. A download starts only from the command the
+//! user triggers after a consent dialog; the app never downloads at start-up.
+//! Every file is pinned by size and SHA-256 in the catalogue and is deleted if
+//! it does not match. The request carries only the file URL and a
+//! `FUNG/<version>` user agent: no recording, transcript, account or device id.
+//!
+//! Both models are pinned to one Hugging Face commit each (`WHISPER_TURBO_BASE`,
+//! `OPENTHAI_BASE`); a model with no files is refused with `NotPinned`. The
+//! machinery is covered by tests against a local server; a real download from
+//! Hugging Face has not been run.
+
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+/// Hosts the catalogue may contact (and be redirected to). Each must also be in
+/// the egress register (docs/appendices/E-egress-register.md §1.8). To be
+/// re-checked against the real download URLs when the files are pinned.
+pub(crate) const ALLOWED_HOSTS: &[&str] = &["huggingface.co", "hf.co"];
+
+const INSTALLED_MARKER: &str = "INSTALLED.json";
+/// Free space required on top of the files themselves.
+const DISK_MARGIN_BYTES: u64 = 256 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct FileSpec {
+    pub(crate) name: String,
+    pub(crate) url: String,
+    pub(crate) size: u64,
+    pub(crate) sha256: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ModelSpec {
+    pub(crate) id: &'static str,
+    pub(crate) display_name: &'static str,
+    pub(crate) needed_for: &'static str,
+    pub(crate) licence_name: &'static str,
+    pub(crate) licence_url: &'static str,
+    /// Empty means "not pinned yet": the model cannot be downloaded.
+    pub(crate) files: Vec<FileSpec>,
+}
+
+impl ModelSpec {
+    pub(crate) fn pinned(&self) -> bool {
+        !self.files.is_empty()
+    }
+
+    pub(crate) fn total_bytes(&self) -> u64 {
+        self.files.iter().map(|file| file.size).sum()
+    }
+
+    /// Identifies exactly what a ready install contains.
+    fn lock(&self) -> Vec<(String, String)> {
+        self.files
+            .iter()
+            .map(|file| (file.name.clone(), file.sha256.clone()))
+            .collect()
+    }
+}
+
+/// Hugging Face repository the Whisper turbo files are pinned to, at one commit.
+/// The owner was `mobiuslabsgmbh` when the staging script was written; that name
+/// now redirects here (checked 2026-12-08 with HEAD requests, no file downloaded).
+/// Sizes and SHA-256 were computed from the copy already on the owner's machine
+/// and match the sizes and LFS hash the repository reports.
+const WHISPER_TURBO_BASE: &str = "https://huggingface.co/dropbox-dash/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/";
+
+fn pinned_file(name: &str, size: u64, sha256: &str) -> FileSpec {
+    FileSpec {
+        name: name.to_string(),
+        url: format!("{WHISPER_TURBO_BASE}{name}"),
+        size,
+        sha256: sha256.to_string(),
+    }
+}
+
+/// OpenThai Edge (iApp), pinned to one commit. Not gated; checked 2026-12-08 from
+/// repository metadata only. The model files live under `onnx/` upstream but are
+/// installed flat, so `name` (local) and the URL path differ.
+const OPENTHAI_BASE: &str = "https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205/resolve/c4124d6ff6e0df7b82b0199b3098726691b710f6/";
+
+fn openthai_file(remote_path: &str, size: u64, sha256: &str) -> FileSpec {
+    let name = remote_path.rsplit('/').next().unwrap_or(remote_path);
+    FileSpec {
+        name: name.to_string(),
+        url: format!("{OPENTHAI_BASE}{remote_path}"),
+        size,
+        sha256: sha256.to_string(),
+    }
+}
+
+pub(crate) fn catalogue() -> Vec<ModelSpec> {
+    vec![
+        ModelSpec {
+            id: "large-v3-turbo",
+            display_name: "Whisper large-v3-turbo",
+            needed_for: "นำเข้าไฟล์เสียง และประชุมสดที่ไม่ใช่ภาษาไทย",
+            licence_name: "MIT (CTranslate2 conversion of openai/whisper-large-v3-turbo)",
+            licence_url: "https://huggingface.co/dropbox-dash/faster-whisper-large-v3-turbo",
+            files: vec![
+                pinned_file(
+                    "config.json",
+                    2263,
+                    "b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e",
+                ),
+                pinned_file(
+                    "model.bin",
+                    1617884929,
+                    "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da",
+                ),
+                pinned_file(
+                    "preprocessor_config.json",
+                    340,
+                    "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
+                ),
+                pinned_file(
+                    "tokenizer.json",
+                    2710337,
+                    "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd",
+                ),
+                pinned_file(
+                    "vocabulary.json",
+                    1068114,
+                    "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1",
+                ),
+            ],
+        },
+        ModelSpec {
+            id: "openthai-edge",
+            display_name: "OpenThai Edge",
+            needed_for: "ประชุมสดภาษาไทย",
+            licence_name: "OpenThai Community License 1.0",
+            licence_url: "https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205",
+            files: vec![
+                openthai_file(
+                    "onnx/encoder.onnx",
+                    115_283_854,
+                    "8a0ea0e3d1b840b69cbc2feeabbf00e11a7c15ca9acc5928b88788cdaa7917e1",
+                ),
+                openthai_file(
+                    "onnx/decoder_joint.onnx",
+                    25_941_828,
+                    "e6639872668e2707c9af28f59abca759940e5b5d308972df3fa077d25456c9e2",
+                ),
+                openthai_file(
+                    "onnx/frontend.npz",
+                    84_342,
+                    "905b756e42cb3209653588a3f2a35e0f54e7382dfc37c81154526c905742020a",
+                ),
+                openthai_file(
+                    "onnx/tokenizer.model",
+                    41_929,
+                    "c822212df292d1f21ed12733a45e5c6dc646e9cb566026f88f47ec7827b6f3a6",
+                ),
+                openthai_file(
+                    "onnx/meta.json",
+                    441,
+                    "22a041ce7206149c640053c78f77f450bf4eea01fe0b26c244e3e8d884fa143c",
+                ),
+                openthai_file(
+                    "LICENSE",
+                    8_308,
+                    "ca77173c071044fa3b827c105e55da74207a28c4ff393795a1e5a908ee993462",
+                ),
+                openthai_file(
+                    "NOTICE",
+                    1_430,
+                    "259104b007d67cde08eba9b3a18472202083025eb6947d23f5f6f4c00d38d0b8",
+                ),
+            ],
+        },
+    ]
+}
+
+pub(crate) fn find(id: &str) -> Option<ModelSpec> {
+    catalogue().into_iter().find(|spec| spec.id == id)
+}
+
+/// Payloads feed `detail()`/`Debug` and logs; some are not read yet.
+#[derive(Debug)]
+#[allow(dead_code)]
+pub(crate) enum DownloadError {
+    /// The catalogue has no pinned files for this model yet.
+    NotPinned,
+    /// URL is not https on an allowed host, or redirected somewhere else.
+    HostNotAllowed(String),
+    InsufficientDisk {
+        needed: u64,
+        free: u64,
+    },
+    Network(String),
+    /// Size or SHA-256 did not match; the file was deleted.
+    Integrity(String),
+    Cancelled,
+    Io(io::Error),
+}
+
+impl From<io::Error> for DownloadError {
+    fn from(error: io::Error) -> Self {
+        DownloadError::Io(error)
+    }
+}
+
+impl DownloadError {
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            DownloadError::NotPinned => "not_pinned",
+            DownloadError::HostNotAllowed(_) => "host_not_allowed",
+            DownloadError::InsufficientDisk { .. } => "insufficient_disk",
+            DownloadError::Network(_) => "network",
+            DownloadError::Integrity(_) => "integrity",
+            DownloadError::Cancelled => "cancelled",
+            DownloadError::Io(_) => "io",
+        }
+    }
+
+    /// Plain-language text for the user; contains no path or URL.
+    pub(crate) fn detail(&self) -> String {
+        match self {
+            DownloadError::NotPinned => {
+                "โมเดลนี้ยังไม่พร้อมให้ดาวน์โหลดในแอป (ยังไม่ได้ระบุไฟล์และค่าตรวจสอบ)".to_string()
+            }
+            DownloadError::HostNotAllowed(_) => {
+                "แหล่งดาวน์โหลดไม่อยู่ในรายการที่อนุญาต จึงไม่ได้ดาวน์โหลด".to_string()
+            }
+            DownloadError::InsufficientDisk { needed, free } => format!(
+                "พื้นที่ดิสก์ไม่พอ ต้องการประมาณ {} MB แต่เหลือ {} MB",
+                needed / 1_048_576,
+                free / 1_048_576
+            ),
+            DownloadError::Network(_) => {
+                "การดาวน์โหลดสะดุด ลองใหม่ได้ ระบบจะดาวน์โหลดต่อจากที่ค้างไว้".to_string()
+            }
+            DownloadError::Integrity(_) => "ไฟล์ที่ได้ไม่ตรงกับค่าตรวจสอบ จึงลบทิ้งและไม่นำมาใช้".to_string(),
+            DownloadError::Cancelled => "ยกเลิกการดาวน์โหลดแล้ว".to_string(),
+            DownloadError::Io(_) => "เขียนไฟล์ไม่สำเร็จ ตรวจสอบพื้นที่และสิทธิ์ของโฟลเดอร์".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DownloadProgress {
+    pub(crate) done_bytes: u64,
+    pub(crate) total_bytes: u64,
+    pub(crate) done_files: usize,
+    pub(crate) total_files: usize,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ModelState {
+    NotInstalled,
+    Ready,
+    /// No pinned files yet: cannot be downloaded.
+    Unpinned,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ModelStatus {
+    pub(crate) id: &'static str,
+    pub(crate) display_name: &'static str,
+    pub(crate) needed_for: &'static str,
+    pub(crate) licence_name: &'static str,
+    pub(crate) licence_url: &'static str,
+    pub(crate) state: ModelState,
+    pub(crate) total_bytes: u64,
+    pub(crate) file_names: Vec<String>,
+}
+
+pub(crate) fn models_root(data_root: &Path) -> PathBuf {
+    data_root.join("models")
+}
+
+pub(crate) fn model_dir(data_root: &Path, id: &str) -> PathBuf {
+    models_root(data_root).join(id)
+}
+
+fn staging_dir(data_root: &Path, id: &str) -> PathBuf {
+    models_root(data_root).join(format!(".{id}.staging"))
+}
+
+/// True when the folder holds a finished install of exactly this catalogue lock.
+pub(crate) fn installed(data_root: &Path, spec: &ModelSpec) -> bool {
+    if !spec.pinned() {
+        return false;
+    }
+    let marker = model_dir(data_root, spec.id).join(INSTALLED_MARKER);
+    let Ok(text) = fs::read_to_string(marker) else {
+        return false;
+    };
+    let Ok(stored) = serde_json::from_str::<Vec<(String, String)>>(&text) else {
+        return false;
+    };
+    stored == spec.lock()
+        && spec
+            .files
+            .iter()
+            .all(|file| model_dir(data_root, spec.id).join(&file.name).is_file())
+}
+
+pub(crate) fn status(data_root: &Path) -> Vec<ModelStatus> {
+    catalogue()
+        .into_iter()
+        .map(|spec| {
+            let state = if !spec.pinned() {
+                ModelState::Unpinned
+            } else if installed(data_root, &spec) {
+                ModelState::Ready
+            } else {
+                ModelState::NotInstalled
+            };
+            ModelStatus {
+                id: spec.id,
+                display_name: spec.display_name,
+                needed_for: spec.needed_for,
+                licence_name: spec.licence_name,
+                licence_url: spec.licence_url,
+                state,
+                total_bytes: spec.total_bytes(),
+                file_names: spec.files.iter().map(|file| file.name.clone()).collect(),
+            }
+        })
+        .collect()
+}
+
+/// Folder to hand to the speech worker when the model was downloaded, else `None`.
+/// Not called yet: wiring into the Whisper/OpenThai model lookup waits for #194/#195.
+#[allow(dead_code)]
+pub(crate) fn downloaded_model_dir(data_root: &Path, id: &str) -> Option<PathBuf> {
+    let spec = find(id)?;
+    installed(data_root, &spec).then(|| model_dir(data_root, id))
+}
+
+/// Deletes a downloaded model and any partial download of it.
+pub(crate) fn remove(data_root: &Path, id: &str) -> io::Result<()> {
+    for path in [model_dir(data_root, id), staging_dir(data_root, id)] {
+        if path.exists() {
+            fs::remove_dir_all(path)?;
+        }
+    }
+    Ok(())
+}
+
+/// `https` on an allowed host (exact or a subdomain). `allow_loopback_http` is
+/// for tests against a local server only; production passes `false`.
+pub(crate) fn url_allowed(url: &str, hosts: &[&str], allow_loopback_http: bool) -> bool {
+    let (scheme, rest) = match url.split_once("://") {
+        Some(parts) => parts,
+        None => return false,
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    let host = authority
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if scheme.eq_ignore_ascii_case("http") {
+        return allow_loopback_http && (host == "127.0.0.1" || host == "localhost");
+    }
+    if !scheme.eq_ignore_ascii_case("https") || authority.contains(':') {
+        return false;
+    }
+    hosts
+        .iter()
+        .any(|allowed| host == *allowed || host.ends_with(&format!(".{allowed}")))
+}
+
+pub(crate) fn check_disk(needed: u64, free: Option<u64>) -> Result<(), DownloadError> {
+    match free {
+        Some(free) if free < needed => Err(DownloadError::InsufficientDisk { needed, free }),
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn build_client(
+    hosts: &'static [&'static str],
+    allow_loopback_http: bool,
+) -> Result<reqwest::blocking::Client, DownloadError> {
+    reqwest::blocking::Client::builder()
+        .user_agent(concat!("FUNG/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(30))
+        .timeout(None)
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= 5 {
+                attempt.error("too many redirects")
+            } else if url_allowed(attempt.url().as_str(), hosts, allow_loopback_http) {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
+        .build()
+        .map_err(|error| DownloadError::Network(error.to_string()))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn hash_prefix(path: &Path) -> io::Result<(Sha256, u64)> {
+    let mut hasher = Sha256::new();
+    let mut file = fs::File::open(path)?;
+    let mut buffer = vec![0u8; 256 * 1024];
+    let mut length = 0u64;
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            return Ok((hasher, length));
+        }
+        hasher.update(&buffer[..read]);
+        length += read as u64;
+    }
+}
+
+/// Downloads one file into `staging`, resuming a partial one, and verifies it.
+fn fetch_file(
+    client: &reqwest::blocking::Client,
+    file: &FileSpec,
+    staging: &Path,
+    hosts: &[&str],
+    allow_loopback_http: bool,
+    cancel: &AtomicBool,
+    on_bytes: &mut dyn FnMut(u64),
+) -> Result<(), DownloadError> {
+    if !url_allowed(&file.url, hosts, allow_loopback_http) {
+        return Err(DownloadError::HostNotAllowed(file.name.clone()));
+    }
+    let target = staging.join(&file.name);
+    let partial = staging.join(format!("{}.partial", file.name));
+
+    // A finished file from an interrupted earlier attempt is reused if it verifies.
+    if target.is_file() {
+        let (hasher, length) = hash_prefix(&target)?;
+        if length == file.size && hex(&hasher.finalize()) == file.sha256 {
+            on_bytes(file.size);
+            return Ok(());
+        }
+        fs::remove_file(&target)?;
+    }
+
+    let (mut hasher, mut received) = if partial.is_file() {
+        let (hasher, length) = hash_prefix(&partial)?;
+        if length > file.size {
+            fs::remove_file(&partial)?;
+            (Sha256::new(), 0)
+        } else {
+            (hasher, length)
+        }
+    } else {
+        (Sha256::new(), 0)
+    };
+
+    if received < file.size {
+        let mut request = client.get(&file.url);
+        if received > 0 {
+            request = request.header(reqwest::header::RANGE, format!("bytes={received}-"));
+        }
+        let mut response = request
+            .send()
+            .map_err(|error| DownloadError::Network(error.to_string()))?;
+        if !url_allowed(response.url().as_str(), hosts, allow_loopback_http) {
+            return Err(DownloadError::HostNotAllowed(file.name.clone()));
+        }
+        let status = response.status();
+        let append = if status == reqwest::StatusCode::PARTIAL_CONTENT {
+            true
+        } else if status.is_success() {
+            // The server ignored the range: start this file again from zero.
+            hasher = Sha256::new();
+            received = 0;
+            false
+        } else {
+            return Err(DownloadError::Network(format!("HTTP {status}")));
+        };
+
+        let mut out = if append {
+            fs::OpenOptions::new().append(true).open(&partial)?
+        } else {
+            fs::File::create(&partial)?
+        };
+        let mut buffer = vec![0u8; 256 * 1024];
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                // Keep the partial file so the next attempt can resume.
+                out.sync_all()?;
+                return Err(DownloadError::Cancelled);
+            }
+            let read = response
+                .read(&mut buffer)
+                .map_err(|error| DownloadError::Network(error.to_string()))?;
+            if read == 0 {
+                break;
+            }
+            received += read as u64;
+            if received > file.size {
+                drop(out);
+                let _ = fs::remove_file(&partial);
+                return Err(DownloadError::Integrity(file.name.clone()));
+            }
+            hasher.update(&buffer[..read]);
+            out.write_all(&buffer[..read])?;
+            on_bytes(received);
+        }
+        out.sync_all()?;
+    }
+
+    if received != file.size || hex(&hasher.finalize()) != file.sha256 {
+        let _ = fs::remove_file(&partial);
+        return Err(DownloadError::Integrity(file.name.clone()));
+    }
+    fs::rename(&partial, &target)?;
+    Ok(())
+}
+
+/// Downloads and installs one model. Idempotent: a ready model returns at once,
+/// and verified or partial files from an interrupted attempt are reused.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn install(
+    data_root: &Path,
+    spec: &ModelSpec,
+    client: &reqwest::blocking::Client,
+    hosts: &[&str],
+    allow_loopback_http: bool,
+    free_bytes: Option<u64>,
+    cancel: &AtomicBool,
+    on_progress: &dyn Fn(DownloadProgress),
+) -> Result<(), DownloadError> {
+    if !spec.pinned() {
+        return Err(DownloadError::NotPinned);
+    }
+    if installed(data_root, spec) {
+        return Ok(());
+    }
+    check_disk(
+        spec.total_bytes().saturating_add(DISK_MARGIN_BYTES),
+        free_bytes,
+    )?;
+
+    let staging = staging_dir(data_root, spec.id);
+    fs::create_dir_all(&staging)?;
+
+    let total_bytes = spec.total_bytes();
+    let mut base = 0u64;
+    for (index, file) in spec.files.iter().enumerate() {
+        fetch_file(
+            client,
+            file,
+            &staging,
+            hosts,
+            allow_loopback_http,
+            cancel,
+            &mut |bytes| {
+                on_progress(DownloadProgress {
+                    done_bytes: base + bytes,
+                    total_bytes,
+                    done_files: index,
+                    total_files: spec.files.len(),
+                });
+            },
+        )?;
+        base += file.size;
+        on_progress(DownloadProgress {
+            done_bytes: base,
+            total_bytes,
+            done_files: index + 1,
+            total_files: spec.files.len(),
+        });
+    }
+
+    fs::write(
+        staging.join(INSTALLED_MARKER),
+        serde_json::to_vec(&spec.lock()).map_err(io::Error::other)?,
+    )?;
+    let destination = model_dir(data_root, spec.id);
+    if destination.exists() {
+        fs::remove_dir_all(&destination)?;
+    }
+    fs::rename(&staging, &destination)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("fung-asr-dl-{tag}-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn sha(bytes: &[u8]) -> String {
+        hex(&Sha256::digest(bytes))
+    }
+
+    struct TestServer {
+        url: String,
+        ranges: Arc<Mutex<Vec<Option<String>>>>,
+    }
+
+    /// Serves `body` on `/file`; honours `Range: bytes=N-` unless `ignore_range`.
+    fn serve(body: Vec<u8>, ignore_range: bool) -> TestServer {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let ranges = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&ranges);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut range = None;
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                        range = Some(value.trim().trim_end_matches('-').to_string());
+                    }
+                    line.clear();
+                }
+                seen.lock().unwrap().push(range.clone());
+                let start = if ignore_range {
+                    0
+                } else {
+                    range
+                        .as_deref()
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(0)
+                };
+                let head = if start > 0 {
+                    format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nConnection: close\r\n\r\n",
+                        body.len() - start, start, body.len() - 1, body.len()
+                    )
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                };
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body[start..]);
+            }
+        });
+        TestServer {
+            url: format!("http://127.0.0.1:{port}/file"),
+            ranges,
+        }
+    }
+
+    fn spec_for(server: &TestServer, body: &[u8]) -> ModelSpec {
+        ModelSpec {
+            id: "test-model",
+            display_name: "Test",
+            needed_for: "test",
+            licence_name: "test",
+            licence_url: "",
+            files: vec![FileSpec {
+                name: "model.bin".to_string(),
+                url: server.url.clone(),
+                size: body.len() as u64,
+                sha256: sha(body),
+            }],
+        }
+    }
+
+    fn client() -> reqwest::blocking::Client {
+        build_client(&[], true).unwrap()
+    }
+
+    fn run(root: &Path, spec: &ModelSpec, cancel: &AtomicBool) -> Result<(), DownloadError> {
+        install(root, spec, &client(), &[], true, None, cancel, &|_| {})
+    }
+
+    #[test]
+    fn only_models_with_pinned_files_can_be_downloaded() {
+        let turbo = find("large-v3-turbo").unwrap();
+        assert!(turbo.pinned());
+        assert_eq!(turbo.files.len(), 5);
+        for file in &turbo.files {
+            assert_eq!(file.sha256.len(), 64, "{}", file.name);
+            assert!(
+                file.sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+                "{}",
+                file.name
+            );
+            assert!(file.size > 0, "{}", file.name);
+            assert!(
+                !file.name.contains(['/', '\\']) && file.name != "..",
+                "{}",
+                file.name
+            );
+            assert!(url_allowed(&file.url, ALLOWED_HOSTS, false), "{}", file.url);
+            assert!(
+                file.url
+                    .contains("/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/"),
+                "pinned to one commit"
+            );
+        }
+        assert_eq!(
+            turbo.total_bytes(),
+            2263 + 1_617_884_929 + 340 + 2_710_337 + 1_068_114
+        );
+        // A CDN host the repository redirects to must be accepted for redirects.
+        assert!(url_allowed(
+            "https://us.aws.cdn.hf.co/xet-bridge-us/x",
+            ALLOWED_HOSTS,
+            false
+        ));
+
+        let thai = find("openthai-edge").unwrap();
+        assert!(thai.pinned());
+        assert_eq!(thai.files.len(), 7);
+        for file in &thai.files {
+            assert_eq!(file.sha256.len(), 64, "{}", file.name);
+            assert!(
+                file.sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+                "{}",
+                file.name
+            );
+            assert!(
+                !file.name.contains(['/', '\\']) && file.name != "..",
+                "{}",
+                file.name
+            );
+            assert!(url_allowed(&file.url, ALLOWED_HOSTS, false), "{}", file.url);
+            assert!(
+                file.url
+                    .contains("/resolve/c4124d6ff6e0df7b82b0199b3098726691b710f6/"),
+                "pinned to one commit"
+            );
+        }
+        assert_eq!(
+            thai.total_bytes(),
+            115_283_854 + 25_941_828 + 84_342 + 41_929 + 441 + 8_308 + 1_430
+        );
+        assert!(
+            thai.files.iter().any(|f| f.name == "LICENSE")
+                && thai.files.iter().any(|f| f.name == "NOTICE")
+        );
+
+        // A model with no files is refused and touches nothing.
+        let unpinned = ModelSpec {
+            files: Vec::new(),
+            ..thai
+        };
+        let root = temp_dir("unpinned");
+        let result = run(&root, &unpinned, &AtomicBool::new(false));
+        assert!(matches!(result, Err(DownloadError::NotPinned)));
+        let rows = status(&root);
+        assert_eq!(
+            rows.iter()
+                .find(|r| r.id == "large-v3-turbo")
+                .unwrap()
+                .state,
+            ModelState::NotInstalled
+        );
+        assert!(
+            !models_root(&root).exists(),
+            "a refused request touches nothing"
+        );
+    }
+
+    #[test]
+    fn a_matching_file_is_installed_and_reported_ready() {
+        let body = vec![7u8; 600_000];
+        let server = serve(body.clone(), false);
+        let root = temp_dir("ok");
+        let spec = spec_for(&server, &body);
+        run(&root, &spec, &AtomicBool::new(false)).unwrap();
+        assert!(installed(&root, &spec));
+        assert_eq!(
+            fs::read(model_dir(&root, "test-model").join("model.bin")).unwrap(),
+            body
+        );
+        assert!(!staging_dir(&root, "test-model").exists());
+        // Idempotent: a second call does not contact the server again.
+        let calls = server.ranges.lock().unwrap().len();
+        run(&root, &spec, &AtomicBool::new(false)).unwrap();
+        assert_eq!(server.ranges.lock().unwrap().len(), calls);
+    }
+
+    #[test]
+    fn a_hash_mismatch_deletes_the_file_and_installs_nothing() {
+        let body = vec![1u8; 4096];
+        let server = serve(body.clone(), false);
+        let root = temp_dir("bad-hash");
+        let mut spec = spec_for(&server, &body);
+        spec.files[0].sha256 = sha(b"something else");
+        let result = run(&root, &spec, &AtomicBool::new(false));
+        assert!(matches!(result, Err(DownloadError::Integrity(_))));
+        assert!(!model_dir(&root, "test-model").exists());
+        assert!(!staging_dir(&root, "test-model")
+            .join("model.bin.partial")
+            .exists());
+        assert!(!installed(&root, &spec));
+    }
+
+    #[test]
+    fn a_partial_file_resumes_with_a_range_request() {
+        let body: Vec<u8> = (0..200_000u32).map(|n| (n % 251) as u8).collect();
+        let server = serve(body.clone(), false);
+        let root = temp_dir("resume");
+        let spec = spec_for(&server, &body);
+        let staging = staging_dir(&root, "test-model");
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join("model.bin.partial"), &body[..70_000]).unwrap();
+        run(&root, &spec, &AtomicBool::new(false)).unwrap();
+        assert_eq!(server.ranges.lock().unwrap()[0].as_deref(), Some("70000"));
+        assert!(installed(&root, &spec));
+    }
+
+    #[test]
+    fn a_server_that_ignores_the_range_restarts_the_file() {
+        let body: Vec<u8> = (0..150_000u32).map(|n| (n % 241) as u8).collect();
+        let server = serve(body.clone(), true);
+        let root = temp_dir("no-range");
+        let spec = spec_for(&server, &body);
+        let staging = staging_dir(&root, "test-model");
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join("model.bin.partial"), &body[..50_000]).unwrap();
+        run(&root, &spec, &AtomicBool::new(false)).unwrap();
+        assert!(installed(&root, &spec));
+    }
+
+    #[test]
+    fn cancelling_keeps_the_partial_file_and_installs_nothing() {
+        let body = vec![9u8; 2_000_000];
+        let server = serve(body.clone(), false);
+        let root = temp_dir("cancel");
+        let spec = spec_for(&server, &body);
+        let result = run(&root, &spec, &AtomicBool::new(true));
+        assert!(matches!(result, Err(DownloadError::Cancelled)));
+        assert!(!model_dir(&root, "test-model").exists());
+        assert!(staging_dir(&root, "test-model")
+            .join("model.bin.partial")
+            .exists());
+    }
+
+    #[test]
+    fn only_https_on_allowed_hosts_is_accepted_and_nothing_is_contacted_otherwise() {
+        let hosts = ["huggingface.co"];
+        assert!(url_allowed("https://huggingface.co/a/b", &hosts, false));
+        assert!(url_allowed("https://cdn.huggingface.co/a", &hosts, false));
+        for bad in [
+            "http://huggingface.co/a",
+            "https://huggingface.co.evil.example/a",
+            "https://evil.example/huggingface.co",
+            "https://user@huggingface.co/a",
+            "https://huggingface.co:8443/a",
+            "ftp://huggingface.co/a",
+            "huggingface.co/a",
+            "http://127.0.0.1:1/a",
+        ] {
+            assert!(!url_allowed(bad, &hosts, false), "{bad}");
+        }
+        assert!(
+            url_allowed("http://127.0.0.1:1/a", &hosts, true),
+            "loopback http only when a test asks for it"
+        );
+
+        let root = temp_dir("host");
+        let spec = ModelSpec {
+            files: vec![FileSpec {
+                name: "m.bin".into(),
+                url: "https://evil.example/m.bin".into(),
+                size: 1,
+                sha256: sha(b"x"),
+            }],
+            ..find("openthai-edge").unwrap()
+        };
+        let result = install(
+            &root,
+            &spec,
+            &client(),
+            &hosts,
+            false,
+            None,
+            &AtomicBool::new(false),
+            &|_| {},
+        );
+        assert!(matches!(result, Err(DownloadError::HostNotAllowed(_))));
+    }
+
+    #[test]
+    fn too_little_disk_space_refuses_before_any_request() {
+        assert!(matches!(
+            check_disk(10_000, Some(9_999)),
+            Err(DownloadError::InsufficientDisk {
+                needed: 10_000,
+                free: 9_999
+            })
+        ));
+        assert!(check_disk(10_000, Some(10_000)).is_ok());
+        assert!(
+            check_disk(10_000, None).is_ok(),
+            "an unknown answer is not a refusal"
+        );
+
+        let body = vec![1u8; 100];
+        let server = serve(body.clone(), false);
+        let root = temp_dir("disk");
+        let spec = spec_for(&server, &body);
+        let result = install(
+            &root,
+            &spec,
+            &client(),
+            &[],
+            true,
+            Some(10),
+            &AtomicBool::new(false),
+            &|_| {},
+        );
+        assert!(matches!(
+            result,
+            Err(DownloadError::InsufficientDisk { .. })
+        ));
+        assert!(server.ranges.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn removing_deletes_the_model_and_its_partial_download() {
+        let root = temp_dir("remove");
+        fs::create_dir_all(model_dir(&root, "x")).unwrap();
+        fs::create_dir_all(staging_dir(&root, "x")).unwrap();
+        remove(&root, "x").unwrap();
+        assert!(!model_dir(&root, "x").exists());
+        assert!(!staging_dir(&root, "x").exists());
+        remove(&root, "x").unwrap();
+    }
+}

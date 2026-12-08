@@ -71,3 +71,4 @@ Specifications refine requirements into observable behavior, technical boundarie
 - [OpenThai2.1 ASR Edge candidate lane](2026-12-06-openthai-edge-asr-candidate.md) — `candidate`; draft, owner questions Q1–Q8 must be answered before implementation.
 - [In-app ASR model download](2026-12-08-asr-model-download-spec.md) — `candidate`; proposal only, owner questions Q1–Q6 must be answered before implementation.
 - [Google Meet through local capture](2026-12-08-google-meet-local-capture-spec.md) — `candidate`; proposal only, owner questions Q1–Q4 must be answered before implementation.
+- [Talk metrics (S3)](2026-12-08-live-talk-metrics-spec.md) — `candidate`; contract for the built talk-time card (FR-124) and proposed speech rate and silence (FR-125); owner questions Q1–Q3.

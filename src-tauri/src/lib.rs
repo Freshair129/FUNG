@@ -8746,6 +8746,71 @@ mod transcript_view_tests {
     }
 
     #[test]
+    fn a_routed_source_segment_reports_no_capture_channel_and_a_speaker_needs_a_key() {
+        // A routed source is stored under the key `route:<id>`. Its audio did
+        // come from some capture, but the store cannot say which of the two
+        // channels, so the segment reports none and the metrics count it as
+        // unknown rather than as microphone or system audio.
+        let (path, storage) = open_storage();
+        seed(&storage, 1, 0);
+        let route_key = "route:source-1";
+        let route_speaker_id = live_meeting::speaker_id_for("p1", route_key);
+        genesis_adapter::commit_rows(
+            &storage,
+            vec![
+                genesis_adapter::upsert(
+                    "speakers",
+                    serde_json::json!({
+                        "id": route_speaker_id, "project_id": "p1",
+                        "key": route_key, "display_name": "Headset", "confidence": null,
+                        "created_at": "t", "updated_at": "t",
+                    }),
+                ),
+                genesis_adapter::upsert(
+                    "transcript_segments",
+                    serde_json::json!({
+                        "id": "s-route", "project_id": "p1", "recording_id": "r0",
+                        "speaker_id": route_speaker_id, "start_ms": 0, "end_ms": 900,
+                        "text": "ข้อความ", "confidence": 0.9, "created_at": "t", "updated_at": "t",
+                    }),
+                ),
+            ],
+        )
+        .unwrap();
+
+        let view = transcript_view(&storage, "p1", "r0").unwrap();
+        let routed = view
+            .segments
+            .iter()
+            .find(|segment| segment.id == "s-route")
+            .expect("the routed segment is in the view");
+        assert_eq!(routed.capture_channel, None);
+        assert_eq!(routed.speaker_name.as_deref(), Some("Headset"));
+
+        // The speaker key is required, so a null key cannot be stored. That is
+        // why `transcript_view` only has to handle a missing speaker id (above
+        // test) and never a speaker row without a key.
+        let null_key = genesis_adapter::commit_rows(
+            &storage,
+            vec![genesis_adapter::upsert(
+                "speakers",
+                serde_json::json!({
+                    "id": "speaker-null-key", "project_id": "p1",
+                    "key": null, "display_name": "No key", "confidence": null,
+                    "created_at": "t", "updated_at": "t",
+                }),
+            )],
+        );
+        assert!(
+            null_key.is_err(),
+            "a speaker with a null key must be rejected"
+        );
+
+        drop(storage);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
     fn a_stored_segment_reports_the_channel_it_was_captured_on() {
         // Live capture attributes microphone chunks to the `me` speaker and
         // system-audio chunks to `them`. A segment whose speaker is anyone

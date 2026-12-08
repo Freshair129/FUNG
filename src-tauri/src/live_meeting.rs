@@ -5675,6 +5675,35 @@ pub(crate) fn live_meeting_status(state: State<'_, AppState>) -> AppResult<LiveS
 #[cfg(test)]
 mod tests {
     #[test]
+    fn only_the_me_and_them_speaker_keys_name_a_capture_channel() {
+        assert_eq!(
+            super::capture_channel_for_speaker_key("me"),
+            Some(super::CHANNEL_MIC)
+        );
+        assert_eq!(
+            super::capture_channel_for_speaker_key("them"),
+            Some(super::CHANNEL_SYSTEM)
+        );
+        // A routed source is keyed `route:<id>`; the store keeps no channel for it.
+        for key in [
+            "route:source-1",
+            "route:",
+            "route:me",
+            "",
+            "ME",
+            "Them",
+            " me",
+            "SPEAKER_00",
+        ] {
+            assert_eq!(
+                super::capture_channel_for_speaker_key(key),
+                None,
+                "key {key:?} must not name a channel"
+            );
+        }
+    }
+
+    #[test]
     fn routed_unknown_source_kind_cannot_be_transcribed() {
         let source = crate::completed_source_media::CompletedSource {
             id: "source".into(),

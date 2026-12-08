@@ -1,5 +1,5 @@
 ---
-version: "0.2.1"
+version: "0.2.2"
 created_at: "2026-08-23T01:15:22+07:00,ATHER"
 last_update: "2026-11-01"
 status: "candidate"
@@ -46,9 +46,13 @@ decision or replace newer implementation/recovery evidence in platform status.
 - [Endpoint-first release; PID experimental](2026-11-07-endpoint-first-release-pid-experimental.md) — approved 2026-11-07;
   dedicated-endpoint mode is the per-app release gate, and PID capture stays available as experimental.
 
+- [Local summary model: bring your own model, GPU-first](2026-12-07-local-summary-bring-your-own-model-gpu-first.md) — `candidate`; owner direction stated in chat 2026-12-07
+  (BYOM, target GPUs with 4 to 8 GB VRAM, chunked summary merged in code). Not a formal approval; evidence is in the linked spec.
+
 ## CHANGELOG
 
 | Version | Date | Status | Summary | Commit Hash | Agent |
 |---|---|---|---|---|---|
+| 0.2.2b | 2026-12-07 | candidate | Indexed the local summary BYOM and GPU-first record. | working-tree | Claude |
 | 0.2.0b | 2026-10-16 | candidate | Indexed all four existing records with their recorded status and scope limits. | working-tree | Codex |
 | 0.1.0b | 2026-08-23 | candidate | Added decision-record index and status rules. | pending | ATHER |

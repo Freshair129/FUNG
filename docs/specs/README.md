@@ -69,3 +69,4 @@ Specifications refine requirements into observable behavior, technical boundarie
 - [Dedicated endpoint routing design](2026-10-25-dedicated-endpoint-routing-design.md) — `candidate`; existing-device inventory and native feasibility before product integration or release.
 - [Recording and project delete, rename and retention](2026-12-03-recording-delete-rename-and-retention.md) — `candidate`; owner decisions in §10 must be answered before implementation.
 - [OpenThai2.1 ASR Edge candidate lane](2026-12-06-openthai-edge-asr-candidate.md) — `candidate`; draft, owner questions Q1–Q8 must be answered before implementation.
+- [In-app local summary model download](2026-12-07-local-summary-model-download-spec.md) — `candidate`; draft with probe evidence (§5.1–5.2). Owner direction (bring-your-own-model, GPU-first) is in the [decision record](../decisions/2026-12-07-local-summary-bring-your-own-model-gpu-first.md); owner questions Q1–Q8 are still open where marked.

@@ -1112,10 +1112,11 @@ fn initialize_capture_decoder<T>(
 
 impl LiveWorker {
     pub(crate) fn spawn(runtime: &WhisperRuntime, language: Option<&str>) -> Result<Self, String> {
-        crate::require_general_transcription_profile()?;
-        crate::require_bundled_whisper_model(runtime)?;
+        let model_profile = crate::live_whisper_profile(runtime, language);
+        crate::require_general_transcription_profile_for(&model_profile)?;
+        crate::require_bundled_whisper_model_for(runtime, &model_profile)?;
         let profile = crate::transcription_profile()?;
-        let script = crate::whisper_worker_script(runtime, true)?;
+        let script = crate::whisper_worker_script_for(runtime, true, &model_profile)?;
 
         // GPU profile needs the staged CUDA DLLs on PATH, same as the batch
         // path. If they are missing we degrade to CPU instead of refusing to
@@ -1151,7 +1152,7 @@ impl LiveWorker {
             .arg(&script)
             .arg("--profile")
             .arg(&effective_profile);
-        if let Some(model) = crate::worker_whisper_model_env_path(runtime) {
+        if let Some(model) = crate::worker_whisper_model_env_path_for(runtime, &model_profile) {
             command.env("FUNG_WHISPER_MODEL", model);
         }
         command.env("HF_HUB_OFFLINE", "1");

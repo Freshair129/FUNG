@@ -9,10 +9,10 @@
 //! it does not match. The request carries only the file URL and a
 //! `FUNG/<version>` user agent: no recording, transcript, account or device id.
 //!
-//! `large-v3-turbo` is pinned (see `WHISPER_TURBO_BASE`). `openthai-edge` is not:
-//! it has no public download source we know of, so a request for it is refused
-//! with `NotPinned`. The machinery is covered by tests against a local server;
-//! a real download from Hugging Face has not been run.
+//! Both models are pinned to one Hugging Face commit each (`WHISPER_TURBO_BASE`,
+//! `OPENTHAI_BASE`); a model with no files is refused with `NotPinned`. The
+//! machinery is covered by tests against a local server; a real download from
+//! Hugging Face has not been run.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -84,6 +84,21 @@ fn pinned_file(name: &str, size: u64, sha256: &str) -> FileSpec {
     }
 }
 
+/// OpenThai Edge (iApp), pinned to one commit. Not gated; checked 2026-12-08 from
+/// repository metadata only. The model files live under `onnx/` upstream but are
+/// installed flat, so `name` (local) and the URL path differ.
+const OPENTHAI_BASE: &str = "https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205/resolve/c4124d6ff6e0df7b82b0199b3098726691b710f6/";
+
+fn openthai_file(remote_path: &str, size: u64, sha256: &str) -> FileSpec {
+    let name = remote_path.rsplit('/').next().unwrap_or(remote_path);
+    FileSpec {
+        name: name.to_string(),
+        url: format!("{OPENTHAI_BASE}{remote_path}"),
+        size,
+        sha256: sha256.to_string(),
+    }
+}
+
 pub(crate) fn catalogue() -> Vec<ModelSpec> {
     vec![
         ModelSpec {
@@ -105,8 +120,16 @@ pub(crate) fn catalogue() -> Vec<ModelSpec> {
             display_name: "OpenThai Edge",
             needed_for: "ประชุมสดภาษาไทย",
             licence_name: "OpenThai Community License 1.0",
-            licence_url: "",
-            files: Vec::new(),
+            licence_url: "https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205",
+            files: vec![
+                openthai_file("onnx/encoder.onnx", 115_283_854, "8a0ea0e3d1b840b69cbc2feeabbf00e11a7c15ca9acc5928b88788cdaa7917e1"),
+                openthai_file("onnx/decoder_joint.onnx", 25_941_828, "e6639872668e2707c9af28f59abca759940e5b5d308972df3fa077d25456c9e2"),
+                openthai_file("onnx/frontend.npz", 84_342, "905b756e42cb3209653588a3f2a35e0f54e7382dfc37c81154526c905742020a"),
+                openthai_file("onnx/tokenizer.model", 41_929, "c822212df292d1f21ed12733a45e5c6dc646e9cb566026f88f47ec7827b6f3a6"),
+                openthai_file("onnx/meta.json", 441, "22a041ce7206149c640053c78f77f450bf4eea01fe0b26c244e3e8d884fa143c"),
+                openthai_file("LICENSE", 8_308, "ca77173c071044fa3b827c105e55da74207a28c4ff393795a1e5a908ee993462"),
+                openthai_file("NOTICE", 1_430, "259104b007d67cde08eba9b3a18472202083025eb6947d23f5f6f4c00d38d0b8"),
+            ],
         },
     ]
 }
@@ -608,12 +631,24 @@ mod tests {
         assert!(url_allowed("https://us.aws.cdn.hf.co/xet-bridge-us/x", ALLOWED_HOSTS, false));
 
         let thai = find("openthai-edge").unwrap();
-        assert!(!thai.pinned(), "no public source is known for OpenThai Edge");
+        assert!(thai.pinned());
+        assert_eq!(thai.files.len(), 7);
+        for file in &thai.files {
+            assert_eq!(file.sha256.len(), 64, "{}", file.name);
+            assert!(file.sha256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()), "{}", file.name);
+            assert!(!file.name.contains(['/', '\\']) && file.name != "..", "{}", file.name);
+            assert!(url_allowed(&file.url, ALLOWED_HOSTS, false), "{}", file.url);
+            assert!(file.url.contains("/resolve/c4124d6ff6e0df7b82b0199b3098726691b710f6/"), "pinned to one commit");
+        }
+        assert_eq!(thai.total_bytes(), 115_283_854 + 25_941_828 + 84_342 + 41_929 + 441 + 8_308 + 1_430);
+        assert!(thai.files.iter().any(|f| f.name == "LICENSE") && thai.files.iter().any(|f| f.name == "NOTICE"));
+
+        // A model with no files is refused and touches nothing.
+        let unpinned = ModelSpec { files: Vec::new(), ..thai };
         let root = temp_dir("unpinned");
-        let result = run(&root, &thai, &AtomicBool::new(false));
+        let result = run(&root, &unpinned, &AtomicBool::new(false));
         assert!(matches!(result, Err(DownloadError::NotPinned)));
         let rows = status(&root);
-        assert_eq!(rows.iter().find(|r| r.id == "openthai-edge").unwrap().state, ModelState::Unpinned);
         assert_eq!(rows.iter().find(|r| r.id == "large-v3-turbo").unwrap().state, ModelState::NotInstalled);
         assert!(!models_root(&root).exists(), "a refused request touches nothing");
     }

@@ -65,6 +65,10 @@ Dropped on purpose, with the reason:
 
 ## 5. Behaviour to avoid, from the Call.md study (traps, not copied code)
 
+Call.md code status (candidate, from owner chat 2026-12-08, not an approval record): nothing
+from Call.md is copied. Its repository has no licence file, so this design and any code are
+written natively from the formulas and traps listed here.
+
 - A suppressed high-priority nudge must not block lower ones; priority is only an ordering
   for which one to show.
 - A rule must not depend on being checked at an exact moment; evaluate on every metrics

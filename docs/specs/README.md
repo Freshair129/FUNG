@@ -70,3 +70,4 @@ Specifications refine requirements into observable behavior, technical boundarie
 - [Recording and project delete, rename and retention](2026-12-03-recording-delete-rename-and-retention.md) — `candidate`; owner decisions in §10 must be answered before implementation.
 - [OpenThai2.1 ASR Edge candidate lane](2026-12-06-openthai-edge-asr-candidate.md) — `candidate`; draft, owner questions Q1–Q8 must be answered before implementation.
 - [Live nudges design proposal (S4)](2026-12-08-live-nudges-design-proposal.md) — `candidate`; proposal only, no code until the owner answers Q1–Q5.
+- [Talk metrics (S3)](2026-12-08-live-talk-metrics-spec.md) — `candidate`; contract for the built talk-time card (FR-124) and proposed speech rate and silence (FR-125); owner questions Q1–Q3.

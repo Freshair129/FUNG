@@ -49,6 +49,8 @@ mod cloud_executor;
 mod desktop_playback;
 mod device_identity;
 mod diarization;
+mod asr_model_download;
+mod asr_model_setup;
 mod diarization_addon;
 mod diarization_setup;
 /// Trusted in-process private PCM seam; no capture IPC is registered.
@@ -8479,6 +8481,10 @@ pub fn run() {
             zoom_sync::zoom_import_recording,
             graph_build::graph_build_start,
             diarization::diarization_status,
+            asr_model_setup::asr_models_status,
+            asr_model_setup::asr_model_download,
+            asr_model_setup::asr_model_cancel,
+            asr_model_setup::asr_model_remove,
             diarization_setup::diarization_addon_install,
             diarization_setup::diarization_addon_cancel,
             diarization_setup::diarization_addon_remove,

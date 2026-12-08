@@ -1,0 +1,145 @@
+// Spec: docs/specs/2026-12-08-asr-model-download-spec.md (candidate; no requirement id assigned yet)
+import { useCallback, useEffect, useState } from "react";
+import {
+  asrModelCancel,
+  asrModelDownload,
+  asrModelRemove,
+  asrModelsStatus,
+  onAsrModelFinished,
+  onAsrModelProgress,
+  type AsrModelProgressEvent,
+  type AsrModelsOverview,
+  type AsrModelStatus,
+} from "../tauri";
+import { canDownload, describeModelState, formatBytes, progressPercent } from "../lib/asrModels";
+import "./AsrModelPanel.css";
+
+/**
+ * Speech-model downloads. Nothing is fetched until the user presses the button
+ * and confirms; the confirmation lists what will be fetched. The official
+ * consent and licence wording is owned by the owner (spec Q3) and is not
+ * written here: this card only states facts the catalogue holds.
+ */
+export function AsrModelPanel() {
+  const [overview, setOverview] = useState<AsrModelsOverview | null>(null);
+  const [progress, setProgress] = useState<AsrModelProgressEvent | null>(null);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      setOverview(await asrModelsStatus());
+    } catch (err) {
+      setError(String(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    let disposed = false;
+    const disposers: Array<() => void> = [];
+    void (async () => {
+      const offProgress = await onAsrModelProgress(setProgress);
+      const offFinished = await onAsrModelFinished((finished) => {
+        setProgress(null);
+        if (!finished.ok && finished.code !== "cancelled") {
+          setError(finished.detail ?? finished.code ?? "ดาวน์โหลดไม่สำเร็จ");
+        }
+        void refresh();
+      });
+      if (disposed) {
+        offProgress();
+        offFinished();
+      } else {
+        disposers.push(offProgress, offFinished);
+      }
+    })();
+    return () => {
+      disposed = true;
+      for (const dispose of disposers) dispose();
+    };
+  }, [refresh]);
+
+  if (!overview) return null;
+  const anyDownloading = overview.downloading !== null;
+
+  const start = async (id: string) => {
+    setError(null);
+    setConfirmId(null);
+    try {
+      await asrModelDownload(id);
+      await refresh();
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const remove = async (id: string) => {
+    setError(null);
+    try {
+      await asrModelRemove(id);
+      await refresh();
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const row = (model: AsrModelStatus) => {
+    const downloading = overview.downloading === model.id;
+    return (
+      <div className="asr-models__row" key={model.id}>
+        <div className="asr-models__row-head">
+          <strong>{model.displayName}</strong>
+          <span className="asr-models__badge">{describeModelState(model.state, downloading)}</span>
+        </div>
+        <p className="asr-models__note">ใช้สำหรับ: {model.neededFor}</p>
+        {model.state !== "unpinned" ? (
+          <p className="asr-models__note">ขนาดดาวน์โหลด {formatBytes(model.totalBytes)} · ไฟล์ {model.fileNames.length} ไฟล์</p>
+        ) : null}
+        {downloading ? (
+          <>
+            <progress max={100} value={progressPercent(progress)} aria-label={"ความคืบหน้า " + model.displayName} />
+            <div className="asr-models__actions">
+              <button type="button" onClick={() => void asrModelCancel()}>ยกเลิก</button>
+            </div>
+          </>
+        ) : null}
+        {confirmId === model.id ? (
+          <div role="group" aria-label={"ยืนยันการดาวน์โหลด " + model.displayName}>
+            <p className="asr-models__note">
+              จะดาวน์โหลด {model.fileNames.join(", ")} ({formatBytes(model.totalBytes)}) ครั้งเดียว ข้อมูลการประชุมไม่ถูกส่งออก
+              ไฟล์จะถูกตรวจค่า SHA-256 และลบทิ้งถ้าไม่ตรง ใบอนุญาต: {model.licenceName}
+            </p>
+            <div className="asr-models__actions">
+              <button type="button" className="asr-models__primary" onClick={() => void start(model.id)}>ยืนยันดาวน์โหลด</button>
+              <button type="button" onClick={() => setConfirmId(null)}>ไม่ดาวน์โหลด</button>
+            </div>
+          </div>
+        ) : (
+          <div className="asr-models__actions">
+            {canDownload(model.state, anyDownloading) ? (
+              <button type="button" className="asr-models__primary" onClick={() => setConfirmId(model.id)}>ดาวน์โหลด</button>
+            ) : null}
+            {model.state === "ready" && !downloading ? (
+              <button type="button" onClick={() => void remove(model.id)}>ลบโมเดลที่ดาวน์โหลด</button>
+            ) : null}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <section className="asr-models" aria-label="โมเดลถอดเสียง">
+      <h3>โมเดลถอดเสียง</h3>
+      <p className="asr-models__lede">
+        โมเดลที่ไม่ได้มาพร้อมตัวติดตั้งดาวน์โหลดได้จากที่นี่ แอปจะไม่ดาวน์โหลดเองโดยไม่ได้กดยืนยัน
+      </p>
+      {overview.models.map(row)}
+      {error ? <p className="asr-models__error" role="alert">{error}</p> : null}
+    </section>
+  );
+}

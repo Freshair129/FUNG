@@ -658,6 +658,64 @@ export async function onDiarizationAddonFinished(
   return listen<DiarizationAddonFinished>("diarization-addon-finished", (event) => handler(event.payload));
 }
 
+/** See `src-tauri/src/asr_model_download.rs` and `asr_model_setup.rs`. */
+export type AsrModelStatus = {
+  id: string;
+  displayName: string;
+  neededFor: string;
+  licenceName: string;
+  licenceUrl: string;
+  state: "notInstalled" | "ready" | "unpinned";
+  totalBytes: number;
+  fileNames: string[];
+};
+
+export type AsrModelsOverview = { models: AsrModelStatus[]; downloading: string | null };
+
+export type AsrModelProgressEvent = {
+  doneBytes: number;
+  totalBytes: number;
+  doneFiles: number;
+  totalFiles: number;
+};
+
+export type AsrModelFinished = {
+  id: string;
+  ok: boolean;
+  /** not_pinned | host_not_allowed | insufficient_disk | network | integrity | cancelled | io */
+  code: string | null;
+  detail: string | null;
+};
+
+export async function asrModelsStatus(): Promise<AsrModelsOverview | null> {
+  if (!canInvoke()) return null;
+  return invoke<AsrModelsOverview>("asr_models_status");
+}
+
+export async function asrModelDownload(id: string): Promise<void> {
+  await invoke<void>("asr_model_download", { id });
+}
+
+export async function asrModelCancel(): Promise<void> {
+  await invoke<void>("asr_model_cancel");
+}
+
+export async function asrModelRemove(id: string): Promise<void> {
+  await invoke<void>("asr_model_remove", { id });
+}
+
+export async function onAsrModelProgress(
+  handler: (progress: AsrModelProgressEvent) => void,
+): Promise<() => void> {
+  return listen<AsrModelProgressEvent>("asr-model-progress", (event) => handler(event.payload));
+}
+
+export async function onAsrModelFinished(
+  handler: (finished: AsrModelFinished) => void,
+): Promise<() => void> {
+  return listen<AsrModelFinished>("asr-model-finished", (event) => handler(event.payload));
+}
+
 /**
  * Whether this installation may fetch media from a URL, and what is missing
  * when it may not. See `src-tauri/src/media_fetch.rs`.

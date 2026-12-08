@@ -3,6 +3,7 @@ dist/
 .target-mobile/
 .toolchains/
 .venv-whisper/
+.venv-whisper-slim/
 .knowledge-parser-runtime/
 .venv-whisper-transformers-candidate/
 .venv-whisper-qwen-candidate/

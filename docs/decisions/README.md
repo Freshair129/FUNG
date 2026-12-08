@@ -36,6 +36,7 @@ Use [`TEMPLATE.md`](TEMPLATE.md) for new records.
 | [Google Drive cancellation](2026-09-17-google-drive-scope-cancellation.md) | `beta`; active Drive work removed; historical migration provenance retained |
 | [Genesis schema-limit remediation](2026-09-21-genesis-local-schema-limit-remediation.md) | Front matter `need review`, body `candidate`; historical preparation selection, not current recovery evidence |
 | [Google Meet API-first strategy](2026-09-21-google-meet-agent-api-strategy.md) | `candidate`; proposed strategy and approval boundaries |
+| [OpenThai Edge default for Thai live meetings](2026-12-08-openthai-edge-default-thai-live-engine.md) | `candidate`; from the owner's chat statement, not a formal approval; licence caveats listed |
 
 Read the scope and approval inside each record. This index does not promote a
 decision or replace newer implementation/recovery evidence in platform status.

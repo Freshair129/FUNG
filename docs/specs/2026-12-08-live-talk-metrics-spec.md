@@ -58,8 +58,8 @@ committed segment is counted once: the card reads stored segments, not draft rev
 | Share | `mic.talkMs / (mic.talkMs + system.talkMs)`; no data when both are zero | built |
 | Longest stretch (per channel) | Longest run of segments where every pause is under 2 s | built |
 | Overlap count | Segments that start while the other channel's speech has not ended | built |
-| Speech rate (per channel) | Counted text characters per minute of that channel's talk time; no data when talk time is under 5 s | proposed (`talk-metrics/2`) |
-| Silence | Time inside `[first start, last end]` that no channel covers: total, longest single gap, and share of the observed span | proposed (`talk-metrics/2`) |
+| Speech rate (per channel) | Counted text characters per minute of that channel's talk time; no data when talk time is under 5 s | built in the change after this spec, awaiting approval (`talk-metrics/2`) |
+| Silence | Time inside `[first start, last end]` that no channel covers: total, longest single gap, and share of the observed span | built in the change after this spec, awaiting approval (`talk-metrics/2`) |
 
 Speech rate unit. Thai has no spaces between words, so a word count by whitespace is wrong
 for Thai text and would look plausible. Rate is therefore counted in characters: Unicode
@@ -95,7 +95,7 @@ decoding, so the card fills after the meeting stops; that behaviour is unchanged
 ## 7. Verification
 
 - `tests/liveTalkMetrics.test.mjs` pins every formula and the no-data cases (built for
-  FR-124; extended for FR-125 in its own change).
+  FR-124; extended for FR-125).
 - Rust tests pin how a stored segment gets its channel: `capture_channel_for_speaker_key`
   and `transcript_view`, including a routed-source key and a missing key.
 - AC-113: the card is checked once in an installed build. Not done yet.

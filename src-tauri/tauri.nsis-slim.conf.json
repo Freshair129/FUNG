@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "resources": {
+      "../.venv-whisper": null,
+      "../.venv-whisper-slim": ".venv-whisper"
+    }
+  }
+}

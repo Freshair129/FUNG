@@ -43,7 +43,9 @@ fn is_meet_code(code: &str) -> bool {
 }
 
 /// Validates the optional link from the start request. `None` and blank mean no link.
-pub(crate) fn normalize_optional(input: Option<String>) -> Result<Option<(String, String)>, String> {
+pub(crate) fn normalize_optional(
+    input: Option<String>,
+) -> Result<Option<(String, String)>, String> {
     match input {
         Some(text) if !text.trim().is_empty() => parse_meet_link(&text).map(Some),
         _ => Ok(None),
@@ -63,7 +65,10 @@ pub(crate) fn write_meet_source(
         "code": code,
         "recordedAt": recorded_at,
     });
-    std::fs::write(session_dir.join(MEET_SOURCE_FILE), serde_json::to_vec_pretty(&body)?)
+    std::fs::write(
+        session_dir.join(MEET_SOURCE_FILE),
+        serde_json::to_vec_pretty(&body)?,
+    )
 }
 
 #[cfg(test)]
@@ -113,16 +118,24 @@ mod tests {
         assert_eq!(normalize_optional(None), Ok(None));
         assert_eq!(normalize_optional(Some("   ".into())), Ok(None));
         assert!(normalize_optional(Some("https://example.com".into())).is_err());
-        assert!(normalize_optional(Some("meet.google.com/abc-defg-hij".into()))
-            .unwrap()
-            .is_some());
+        assert!(
+            normalize_optional(Some("meet.google.com/abc-defg-hij".into()))
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
     fn the_link_is_stored_in_the_session_folder_and_goes_with_it() {
         let dir = std::env::temp_dir().join(format!("fung-meet-link-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        write_meet_source(&dir, "https://meet.google.com/abc-defg-hij", "abc-defg-hij", "t").unwrap();
+        write_meet_source(
+            &dir,
+            "https://meet.google.com/abc-defg-hij",
+            "abc-defg-hij",
+            "t",
+        )
+        .unwrap();
         let stored: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.join(MEET_SOURCE_FILE)).unwrap()).unwrap();
         assert_eq!(stored["url"], "https://meet.google.com/abc-defg-hij");

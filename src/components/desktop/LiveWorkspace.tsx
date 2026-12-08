@@ -10,6 +10,7 @@ import {
 import type { LiveSegmentEvent } from "../../tauri";
 import type { MeetingSummaries, SummaryRow } from "../../lib/meetingSummaries";
 import { computeTalkMetrics } from "../../lib/liveTalkMetrics";
+import { channelLabelForMeeting, parseMeetLink } from "../../lib/meetLink";
 import {
   canRestoreOver,
   labelAfterAppChange,
@@ -522,6 +523,8 @@ export function LiveWorkspace({
   const [activeTab, setActiveTab] = useState<"capture" | "transcript" | "insights">("capture");
   const [captureSourceMode, setCaptureSourceMode] = useState<CaptureSourceMode>("mic");
   const [applicationProcessId, setApplicationProcessId] = useState<number | null>(null);
+  const [meetLinkInput, setMeetLinkInput] = useState("");
+  const [activeMeetUrl, setActiveMeetUrl] = useState<string | null>(null);
   const [routeDrafts, setRouteDrafts] = useState<RoutedRouteDraft[]>([]);
   const [routedMicrophone, setRoutedMicrophone] = useState<RoutedMicrophoneDraft>({
     endpointId: "",
@@ -851,7 +854,7 @@ export function LiveWorkspace({
   };
 
   const handleStart = async () => {
-    if (captureSourceMode === "routed" || captureBusy || !privacyAcknowledged || !captureCapability.available || !canStartSelectedSource) return;
+    if (meetLinkInvalid || captureSourceMode === "routed" || captureBusy || !privacyAcknowledged || !captureCapability.available || !canStartSelectedSource) return;
     try {
       await actions.start(
         {
@@ -861,9 +864,11 @@ export function LiveWorkspace({
           micDeviceId: micDeviceId || undefined,
           systemDeviceId: systemDeviceId || undefined,
           applicationProcessId: captureSourceMode === "application" ? applicationProcessId ?? undefined : undefined,
+          meetLink: meetLinkParse.ok ? meetLinkParse.link.url : undefined,
       },
         closeReviewPlayer ?? (async () => ({ closed: false })),
       );
+      setActiveMeetUrl(meetLinkParse.ok ? meetLinkParse.link.url : null);
       setActiveTab("transcript");
     } catch {
       // The panel owns the safe error state. Keep the form and question intact.
@@ -984,6 +989,8 @@ export function LiveWorkspace({
     (application) => application.processId === applicationProcessId,
   );
   const applicationCaptureAvailable = captureDevices?.applicationCaptureAvailable ?? false;
+  const meetLinkParse = parseMeetLink(captureSourceMode === "mic" || captureSourceMode === "routed" ? "" : meetLinkInput);
+  const meetLinkInvalid = !meetLinkParse.ok && meetLinkParse.reason === "not_meet_link";
   const canStartSelectedSource = captureSourceMode !== "application" || (
     applicationCaptureAvailable && applicationProcessId !== null && !applicationSelectionUnavailable
   );
@@ -1374,6 +1381,26 @@ export function LiveWorkspace({
                     ))}
                   </select>
                 </label> : null}
+                {captureSourceMode === "system" || captureSourceMode === "application" ? (
+                  <label className="live-workspace__field live-workspace__field--stacked">
+                    <span>ลิงก์ Google Meet (ไม่บังคับ)</span>
+                    <input
+                      type="text"
+                      inputMode="url"
+                      aria-label="ลิงก์ Google Meet"
+                      aria-invalid={meetLinkInvalid}
+                      placeholder="meet.google.com/abc-defg-hij"
+                      value={meetLinkInput}
+                      onChange={(event) => setMeetLinkInput(event.target.value)}
+                      disabled={captureBusy}
+                    />
+                    <small className={meetLinkInvalid ? "live-workspace__error" : "live-workspace__muted"}>
+                      {meetLinkInvalid
+                        ? "ลิงก์ไม่ถูกต้อง — ต้องเป็นรูปแบบ meet.google.com/xxx-xxxx-xxx"
+                        : "ใช้ระบุที่มาของการบันทึกเท่านั้น FUNG ไม่เข้าร่วมและไม่เชื่อมต่อกับลิงก์นี้"}
+                    </small>
+                  </label>
+                ) : null}
                 <div
                   id="live-source-route-options"
                   role="tabpanel"
@@ -1645,7 +1672,7 @@ export function LiveWorkspace({
                   <button
                     type="button"
                     className="live-btn live-btn-primary"
-                    disabled={captureBusy || !privacyAcknowledged || !captureCapability.available || !canStartSelectedSource}
+                    disabled={captureBusy || meetLinkInvalid || !privacyAcknowledged || !captureCapability.available || !canStartSelectedSource}
                     onClick={() => void handleStart()}
                   >
                     ● เริ่มประชุม
@@ -1749,6 +1776,9 @@ export function LiveWorkspace({
               ข้อความสดบางส่วนมาเร็วเกินขอบเขตที่เก็บไว้ — ข้อมูลที่แสดงอาจไม่ครบ
             </p>
           ) : null}
+          {activeMeetUrl ? (
+            <p className="live-workspace__muted" data-testid="live-meet-badge">Google Meet · {activeMeetUrl}</p>
+          ) : null}
           <div
             className="live-workspace__feed"
             ref={feedRef}
@@ -1769,7 +1799,7 @@ export function LiveWorkspace({
                   className="live-workspace__segment"
                 >
                   <div className="live-workspace__segment-meta">
-                    <span>{formatClock(segment.startMs)} · {channelLabel(segment.channel)}</span>
+                    <span>{formatClock(segment.startMs)} · {channelLabelForMeeting(segment.channel, activeMeetUrl !== null) ?? channelLabel(segment.channel)}</span>
                     <span>{segment.speaker || "ไม่ระบุชื่อ"}</span>
                   </div>
                   <p>{segment.text}</p>

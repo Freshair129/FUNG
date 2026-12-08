@@ -5205,9 +5205,12 @@ pub(crate) fn live_meeting_start(
     mic_device_id: Option<String>,
     system_device_id: Option<String>,
     application_process_id: Option<u32>,
+    meet_link: Option<String>,
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<LiveStartOutput> {
+    // A Meet link only names the meeting; nothing contacts it. Reject a bad one before capture starts.
+    let meet_link = crate::meet_link::normalize_optional(meet_link).map_err(AppError::InvalidInput)?;
     let inputs =
         CaptureInputs::requested(capture_microphone, capture_system, application_process_id)
             .map_err(AppError::InvalidInput)?;
@@ -5320,6 +5323,9 @@ pub(crate) fn live_meeting_start(
     let session_dir = storage_root.join("live").join(&recording_id);
     let chunks_dir = session_dir.join("chunks");
     std::fs::create_dir_all(&chunks_dir)?;
+    if let Some((url, code)) = &meet_link {
+        crate::meet_link::write_meet_source(&session_dir, url, code, &now())?;
+    }
 
     // Refuse rather than start a session the volume cannot hold. An unknown
     // answer is not a refusal — see `free_disk_bytes`.

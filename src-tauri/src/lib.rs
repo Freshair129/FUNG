@@ -64,6 +64,7 @@ mod genesis_adapter;
 mod graph_build;
 mod job_engine;
 mod live_application_audio;
+mod meet_link;
 mod live_meeting;
 #[cfg(windows)]
 mod live_system_audio;

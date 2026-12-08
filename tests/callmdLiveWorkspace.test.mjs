@@ -100,6 +100,13 @@ const liveTalkMetrics = runCommonJs(
   {},
 );
 
+const meetLinkPath = fileURLToPath(new URL("../src/lib/meetLink.ts", import.meta.url));
+const meetLink = runCommonJs(
+  transpile(await readFile(meetLinkPath, "utf8"), meetLinkPath),
+  meetLinkPath,
+  {},
+);
+
 const reactStub = {
   useCallback: (callback) => callback,
   useEffect: () => undefined,
@@ -142,6 +149,7 @@ const workspace = runCommonJs(
     "../../lib/meetingSummaries": {},
     "../../lib/routedPlanMemory": routedPlanMemory,
     "../../lib/liveTalkMetrics": liveTalkMetrics,
+    "../../lib/meetLink": meetLink,
     "./contracts": contracts,
   },
 );
@@ -525,7 +533,7 @@ test("routed stop reports the final status and queued transcription job", async 
 
 test("participant notice acknowledgement starts checked for each live session", () => {
   assert.match(workspaceSource, /const \[privacyAcknowledged, setPrivacyAcknowledged\] = useState\(true\)/);
-  assert.match(workspaceSource, /disabled=\{captureBusy \|\| !privacyAcknowledged \|\| !captureCapability\.available \|\| !canStartSelectedSource\}/);
+  assert.match(workspaceSource, /disabled=\{captureBusy \|\| meetLinkInvalid \|\| !privacyAcknowledged \|\| !captureCapability\.available \|\| !canStartSelectedSource\}/);
 });
 
 test("native channel failure detail remains visible instead of only a generic degraded label", () => {

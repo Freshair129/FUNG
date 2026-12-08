@@ -331,6 +331,8 @@ export type LiveStartOptions = {
   micDeviceId?: string;
   systemDeviceId?: string;
   applicationProcessId?: number;
+  /** Google Meet link naming the meeting; text only, never contacted. */
+  meetLink?: string;
 };
 
 /** Native Observation<T> is tagged with `status` and carries its payload in `value`. */

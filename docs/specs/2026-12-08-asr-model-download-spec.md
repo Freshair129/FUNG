@@ -1,5 +1,5 @@
 ---
-version: "0.1.0"
+version: "0.1.1"
 created_at: "2026-12-08"
 last_update: "2026-12-08"
 status: "candidate"
@@ -98,10 +98,10 @@ verification; a model missing at use time returns a typed error the UI turns int
 |---|---|---|
 | Q1 | Ship the NSIS installer slim (no Whisper turbo) and rely on this download? | Yes, MSI stays full |
 | Q2 | Source of `large-v3-turbo`: upstream Hugging Face (answered 2026-12-08 in chat: upstream; candidate) or a FUNG-hosted copy? | Upstream |
-| Q3 | Who writes the consent and licence wording? | Owner |
-| Q4 | Confirm the licence of the exact Whisper turbo files that will be pinned. | Not shipped until read |
-| Q5 | Gated models and user tokens: allowed or out of scope? | Out of scope |
-| Q6 | May an agent download each file once to compute hashes? (names, sources, sizes to be listed) | No |
+| Q3 | Who writes the consent and licence wording? | Answered 2026-12-08 in chat (candidate, not an approval): follow the recommended default. Default: Owner. |
+| Q4 | Confirm the licence of the exact Whisper turbo files that will be pinned. | Answered 2026-12-08 in chat (candidate, not an approval): follow the recommended default. Default: Not shipped until read. |
+| Q5 | Gated models and user tokens: allowed or out of scope? | Answered 2026-12-08 in chat (candidate, not an approval): follow the recommended default. Default: Out of scope. |
+| Q6 | May an agent download each file once to compute hashes? (names, sources, sizes to be listed) | Answered 2026-12-08 in chat (candidate, not an approval): follow the recommended default. Default: No. |
 
 ## 9. Acceptance criteria
 
@@ -115,9 +115,11 @@ uninstall offers to remove downloaded models.
 | Version | Change |
 | --- | --- |
 | 0.1.0 | First proposal. |
+| 0.1.1 | Q1 to Q6 answered in chat (candidate). |
 
 ## CHANGELOG
 
 | Version | Date | Status | Summary | Commit Hash | Agent |
 | --- | --- | --- | --- | --- | --- |
 | 0.1.0 | 2026-12-08 | candidate | ASR model download design for owner review; no code authorized. | pending | Claude |
+| 0.1.1 | 2026-12-08 | candidate | Owner chat answers to Q1-Q6 recorded; still not approved for implementation. | pending | Claude |

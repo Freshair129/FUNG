@@ -19,6 +19,7 @@ if /i "%~1"=="--check" goto :check_only
 call :check_tools || goto :fail
 call :ensure_deps || goto :fail
 call :stage_gpu_runtime || goto :fail
+call :stage_openthai_edge || goto :fail
 
 echo.
 echo Building FUNG desktop release...
@@ -64,6 +65,19 @@ exit /b 0
 :stage_gpu_runtime
 echo Staging FUNG-owned CUDA runtime...
 powershell -NoProfile -ExecutionPolicy Bypass -File "%_ROOT%scripts\stage_gpu_runtime.ps1" || exit /b 1
+exit /b 0
+
+REM Optional: set FUNG_OPENTHAI_SOURCE to the folder that holds the OpenThai Edge
+REM model files (encoder.onnx, decoder_joint.onnx, frontend.npz, meta.json,
+REM tokenizer.model) with LICENSE and NOTICE in its parent folder. Without it the
+REM installer ships without the model and Thai live meetings use Whisper.
+:stage_openthai_edge
+if "%FUNG_OPENTHAI_SOURCE%"=="" (
+  echo Skipping OpenThai Edge model: FUNG_OPENTHAI_SOURCE is not set.
+  exit /b 0
+)
+echo Staging OpenThai Edge model from "%FUNG_OPENTHAI_SOURCE%"...
+powershell -NoProfile -ExecutionPolicy Bypass -File "%_ROOT%scripts\stage_openthai_edge.ps1" -Source "%FUNG_OPENTHAI_SOURCE%" || exit /b 1
 exit /b 0
 
 :fail_with_code

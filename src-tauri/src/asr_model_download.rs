@@ -108,11 +108,31 @@ pub(crate) fn catalogue() -> Vec<ModelSpec> {
             licence_name: "MIT (CTranslate2 conversion of openai/whisper-large-v3-turbo)",
             licence_url: "https://huggingface.co/dropbox-dash/faster-whisper-large-v3-turbo",
             files: vec![
-                pinned_file("config.json", 2263, "b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e"),
-                pinned_file("model.bin", 1617884929, "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da"),
-                pinned_file("preprocessor_config.json", 340, "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711"),
-                pinned_file("tokenizer.json", 2710337, "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd"),
-                pinned_file("vocabulary.json", 1068114, "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1"),
+                pinned_file(
+                    "config.json",
+                    2263,
+                    "b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e",
+                ),
+                pinned_file(
+                    "model.bin",
+                    1617884929,
+                    "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da",
+                ),
+                pinned_file(
+                    "preprocessor_config.json",
+                    340,
+                    "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
+                ),
+                pinned_file(
+                    "tokenizer.json",
+                    2710337,
+                    "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd",
+                ),
+                pinned_file(
+                    "vocabulary.json",
+                    1068114,
+                    "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1",
+                ),
             ],
         },
         ModelSpec {
@@ -122,13 +142,41 @@ pub(crate) fn catalogue() -> Vec<ModelSpec> {
             licence_name: "OpenThai Community License 1.0",
             licence_url: "https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205",
             files: vec![
-                openthai_file("onnx/encoder.onnx", 115_283_854, "8a0ea0e3d1b840b69cbc2feeabbf00e11a7c15ca9acc5928b88788cdaa7917e1"),
-                openthai_file("onnx/decoder_joint.onnx", 25_941_828, "e6639872668e2707c9af28f59abca759940e5b5d308972df3fa077d25456c9e2"),
-                openthai_file("onnx/frontend.npz", 84_342, "905b756e42cb3209653588a3f2a35e0f54e7382dfc37c81154526c905742020a"),
-                openthai_file("onnx/tokenizer.model", 41_929, "c822212df292d1f21ed12733a45e5c6dc646e9cb566026f88f47ec7827b6f3a6"),
-                openthai_file("onnx/meta.json", 441, "22a041ce7206149c640053c78f77f450bf4eea01fe0b26c244e3e8d884fa143c"),
-                openthai_file("LICENSE", 8_308, "ca77173c071044fa3b827c105e55da74207a28c4ff393795a1e5a908ee993462"),
-                openthai_file("NOTICE", 1_430, "259104b007d67cde08eba9b3a18472202083025eb6947d23f5f6f4c00d38d0b8"),
+                openthai_file(
+                    "onnx/encoder.onnx",
+                    115_283_854,
+                    "8a0ea0e3d1b840b69cbc2feeabbf00e11a7c15ca9acc5928b88788cdaa7917e1",
+                ),
+                openthai_file(
+                    "onnx/decoder_joint.onnx",
+                    25_941_828,
+                    "e6639872668e2707c9af28f59abca759940e5b5d308972df3fa077d25456c9e2",
+                ),
+                openthai_file(
+                    "onnx/frontend.npz",
+                    84_342,
+                    "905b756e42cb3209653588a3f2a35e0f54e7382dfc37c81154526c905742020a",
+                ),
+                openthai_file(
+                    "onnx/tokenizer.model",
+                    41_929,
+                    "c822212df292d1f21ed12733a45e5c6dc646e9cb566026f88f47ec7827b6f3a6",
+                ),
+                openthai_file(
+                    "onnx/meta.json",
+                    441,
+                    "22a041ce7206149c640053c78f77f450bf4eea01fe0b26c244e3e8d884fa143c",
+                ),
+                openthai_file(
+                    "LICENSE",
+                    8_308,
+                    "ca77173c071044fa3b827c105e55da74207a28c4ff393795a1e5a908ee993462",
+                ),
+                openthai_file(
+                    "NOTICE",
+                    1_430,
+                    "259104b007d67cde08eba9b3a18472202083025eb6947d23f5f6f4c00d38d0b8",
+                ),
             ],
         },
     ]
@@ -144,7 +192,10 @@ pub(crate) enum DownloadError {
     NotPinned,
     /// URL is not https on an allowed host, or redirected somewhere else.
     HostNotAllowed(String),
-    InsufficientDisk { needed: u64, free: u64 },
+    InsufficientDisk {
+        needed: u64,
+        free: u64,
+    },
     Network(String),
     /// Size or SHA-256 did not match; the file was deleted.
     Integrity(String),
@@ -188,9 +239,7 @@ impl DownloadError {
             DownloadError::Network(_) => {
                 "การดาวน์โหลดสะดุด ลองใหม่ได้ ระบบจะดาวน์โหลดต่อจากที่ค้างไว้".to_string()
             }
-            DownloadError::Integrity(_) => {
-                "ไฟล์ที่ได้ไม่ตรงกับค่าตรวจสอบ จึงลบทิ้งและไม่นำมาใช้".to_string()
-            }
+            DownloadError::Integrity(_) => "ไฟล์ที่ได้ไม่ตรงกับค่าตรวจสอบ จึงลบทิ้งและไม่นำมาใช้".to_string(),
             DownloadError::Cancelled => "ยกเลิกการดาวน์โหลดแล้ว".to_string(),
             DownloadError::Io(_) => "เขียนไฟล์ไม่สำเร็จ ตรวจสอบพื้นที่และสิทธิ์ของโฟลเดอร์".to_string(),
         }
@@ -311,7 +360,11 @@ pub(crate) fn url_allowed(url: &str, hosts: &[&str], allow_loopback_http: bool) 
     if authority.contains('@') {
         return false;
     }
-    let host = authority.split(':').next().unwrap_or("").to_ascii_lowercase();
+    let host = authority
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
     if scheme.eq_ignore_ascii_case("http") {
         return allow_loopback_http && (host == "127.0.0.1" || host == "localhost");
     }
@@ -488,7 +541,10 @@ pub(crate) fn install(
     if installed(data_root, spec) {
         return Ok(());
     }
-    check_disk(spec.total_bytes().saturating_add(DISK_MARGIN_BYTES), free_bytes)?;
+    check_disk(
+        spec.total_bytes().saturating_add(DISK_MARGIN_BYTES),
+        free_bytes,
+    )?;
 
     let staging = staging_dir(data_root, spec.id);
     fs::create_dir_all(&staging)?;
@@ -496,14 +552,22 @@ pub(crate) fn install(
     let total_bytes = spec.total_bytes();
     let mut base = 0u64;
     for (index, file) in spec.files.iter().enumerate() {
-        fetch_file(client, file, &staging, hosts, allow_loopback_http, cancel, &mut |bytes| {
-            on_progress(DownloadProgress {
-                done_bytes: base + bytes,
-                total_bytes,
-                done_files: index,
-                total_files: spec.files.len(),
-            });
-        })?;
+        fetch_file(
+            client,
+            file,
+            &staging,
+            hosts,
+            allow_loopback_http,
+            cancel,
+            &mut |bytes| {
+                on_progress(DownloadProgress {
+                    done_bytes: base + bytes,
+                    total_bytes,
+                    done_files: index,
+                    total_files: spec.files.len(),
+                });
+            },
+        )?;
         base += file.size;
         on_progress(DownloadProgress {
             done_bytes: base,
@@ -572,7 +636,10 @@ mod tests {
                 let start = if ignore_range {
                     0
                 } else {
-                    range.as_deref().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0)
+                    range
+                        .as_deref()
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(0)
                 };
                 let head = if start > 0 {
                     format!(
@@ -580,13 +647,19 @@ mod tests {
                         body.len() - start, start, body.len() - 1, body.len()
                     )
                 } else {
-                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
                 };
                 let _ = stream.write_all(head.as_bytes());
                 let _ = stream.write_all(&body[start..]);
             }
         });
-        TestServer { url: format!("http://127.0.0.1:{port}/file"), ranges }
+        TestServer {
+            url: format!("http://127.0.0.1:{port}/file"),
+            ranges,
+        }
     }
 
     fn spec_for(server: &TestServer, body: &[u8]) -> ModelSpec {
@@ -620,37 +693,90 @@ mod tests {
         assert_eq!(turbo.files.len(), 5);
         for file in &turbo.files {
             assert_eq!(file.sha256.len(), 64, "{}", file.name);
-            assert!(file.sha256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()), "{}", file.name);
+            assert!(
+                file.sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+                "{}",
+                file.name
+            );
             assert!(file.size > 0, "{}", file.name);
-            assert!(!file.name.contains(['/', '\\'])&& file.name != "..", "{}", file.name);
+            assert!(
+                !file.name.contains(['/', '\\']) && file.name != "..",
+                "{}",
+                file.name
+            );
             assert!(url_allowed(&file.url, ALLOWED_HOSTS, false), "{}", file.url);
-            assert!(file.url.contains("/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/"), "pinned to one commit");
+            assert!(
+                file.url
+                    .contains("/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/"),
+                "pinned to one commit"
+            );
         }
-        assert_eq!(turbo.total_bytes(), 2263 + 1_617_884_929 + 340 + 2_710_337 + 1_068_114);
+        assert_eq!(
+            turbo.total_bytes(),
+            2263 + 1_617_884_929 + 340 + 2_710_337 + 1_068_114
+        );
         // A CDN host the repository redirects to must be accepted for redirects.
-        assert!(url_allowed("https://us.aws.cdn.hf.co/xet-bridge-us/x", ALLOWED_HOSTS, false));
+        assert!(url_allowed(
+            "https://us.aws.cdn.hf.co/xet-bridge-us/x",
+            ALLOWED_HOSTS,
+            false
+        ));
 
         let thai = find("openthai-edge").unwrap();
         assert!(thai.pinned());
         assert_eq!(thai.files.len(), 7);
         for file in &thai.files {
             assert_eq!(file.sha256.len(), 64, "{}", file.name);
-            assert!(file.sha256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()), "{}", file.name);
-            assert!(!file.name.contains(['/', '\\']) && file.name != "..", "{}", file.name);
+            assert!(
+                file.sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+                "{}",
+                file.name
+            );
+            assert!(
+                !file.name.contains(['/', '\\']) && file.name != "..",
+                "{}",
+                file.name
+            );
             assert!(url_allowed(&file.url, ALLOWED_HOSTS, false), "{}", file.url);
-            assert!(file.url.contains("/resolve/c4124d6ff6e0df7b82b0199b3098726691b710f6/"), "pinned to one commit");
+            assert!(
+                file.url
+                    .contains("/resolve/c4124d6ff6e0df7b82b0199b3098726691b710f6/"),
+                "pinned to one commit"
+            );
         }
-        assert_eq!(thai.total_bytes(), 115_283_854 + 25_941_828 + 84_342 + 41_929 + 441 + 8_308 + 1_430);
-        assert!(thai.files.iter().any(|f| f.name == "LICENSE") && thai.files.iter().any(|f| f.name == "NOTICE"));
+        assert_eq!(
+            thai.total_bytes(),
+            115_283_854 + 25_941_828 + 84_342 + 41_929 + 441 + 8_308 + 1_430
+        );
+        assert!(
+            thai.files.iter().any(|f| f.name == "LICENSE")
+                && thai.files.iter().any(|f| f.name == "NOTICE")
+        );
 
         // A model with no files is refused and touches nothing.
-        let unpinned = ModelSpec { files: Vec::new(), ..thai };
+        let unpinned = ModelSpec {
+            files: Vec::new(),
+            ..thai
+        };
         let root = temp_dir("unpinned");
         let result = run(&root, &unpinned, &AtomicBool::new(false));
         assert!(matches!(result, Err(DownloadError::NotPinned)));
         let rows = status(&root);
-        assert_eq!(rows.iter().find(|r| r.id == "large-v3-turbo").unwrap().state, ModelState::NotInstalled);
-        assert!(!models_root(&root).exists(), "a refused request touches nothing");
+        assert_eq!(
+            rows.iter()
+                .find(|r| r.id == "large-v3-turbo")
+                .unwrap()
+                .state,
+            ModelState::NotInstalled
+        );
+        assert!(
+            !models_root(&root).exists(),
+            "a refused request touches nothing"
+        );
     }
 
     #[test]
@@ -661,7 +787,10 @@ mod tests {
         let spec = spec_for(&server, &body);
         run(&root, &spec, &AtomicBool::new(false)).unwrap();
         assert!(installed(&root, &spec));
-        assert_eq!(fs::read(model_dir(&root, "test-model").join("model.bin")).unwrap(), body);
+        assert_eq!(
+            fs::read(model_dir(&root, "test-model").join("model.bin")).unwrap(),
+            body
+        );
         assert!(!staging_dir(&root, "test-model").exists());
         // Idempotent: a second call does not contact the server again.
         let calls = server.ranges.lock().unwrap().len();
@@ -679,7 +808,9 @@ mod tests {
         let result = run(&root, &spec, &AtomicBool::new(false));
         assert!(matches!(result, Err(DownloadError::Integrity(_))));
         assert!(!model_dir(&root, "test-model").exists());
-        assert!(!staging_dir(&root, "test-model").join("model.bin.partial").exists());
+        assert!(!staging_dir(&root, "test-model")
+            .join("model.bin.partial")
+            .exists());
         assert!(!installed(&root, &spec));
     }
 
@@ -719,7 +850,9 @@ mod tests {
         let result = run(&root, &spec, &AtomicBool::new(true));
         assert!(matches!(result, Err(DownloadError::Cancelled)));
         assert!(!model_dir(&root, "test-model").exists());
-        assert!(staging_dir(&root, "test-model").join("model.bin.partial").exists());
+        assert!(staging_dir(&root, "test-model")
+            .join("model.bin.partial")
+            .exists());
     }
 
     #[test]
@@ -739,7 +872,10 @@ mod tests {
         ] {
             assert!(!url_allowed(bad, &hosts, false), "{bad}");
         }
-        assert!(url_allowed("http://127.0.0.1:1/a", &hosts, true), "loopback http only when a test asks for it");
+        assert!(
+            url_allowed("http://127.0.0.1:1/a", &hosts, true),
+            "loopback http only when a test asks for it"
+        );
 
         let root = temp_dir("host");
         let spec = ModelSpec {
@@ -751,7 +887,16 @@ mod tests {
             }],
             ..find("openthai-edge").unwrap()
         };
-        let result = install(&root, &spec, &client(), &hosts, false, None, &AtomicBool::new(false), &|_| {});
+        let result = install(
+            &root,
+            &spec,
+            &client(),
+            &hosts,
+            false,
+            None,
+            &AtomicBool::new(false),
+            &|_| {},
+        );
         assert!(matches!(result, Err(DownloadError::HostNotAllowed(_))));
     }
 
@@ -759,17 +904,35 @@ mod tests {
     fn too_little_disk_space_refuses_before_any_request() {
         assert!(matches!(
             check_disk(10_000, Some(9_999)),
-            Err(DownloadError::InsufficientDisk { needed: 10_000, free: 9_999 })
+            Err(DownloadError::InsufficientDisk {
+                needed: 10_000,
+                free: 9_999
+            })
         ));
         assert!(check_disk(10_000, Some(10_000)).is_ok());
-        assert!(check_disk(10_000, None).is_ok(), "an unknown answer is not a refusal");
+        assert!(
+            check_disk(10_000, None).is_ok(),
+            "an unknown answer is not a refusal"
+        );
 
         let body = vec![1u8; 100];
         let server = serve(body.clone(), false);
         let root = temp_dir("disk");
         let spec = spec_for(&server, &body);
-        let result = install(&root, &spec, &client(), &[], true, Some(10), &AtomicBool::new(false), &|_| {});
-        assert!(matches!(result, Err(DownloadError::InsufficientDisk { .. })));
+        let result = install(
+            &root,
+            &spec,
+            &client(),
+            &[],
+            true,
+            Some(10),
+            &AtomicBool::new(false),
+            &|_| {},
+        );
+        assert!(matches!(
+            result,
+            Err(DownloadError::InsufficientDisk { .. })
+        ));
         assert!(server.ranges.lock().unwrap().is_empty());
     }
 

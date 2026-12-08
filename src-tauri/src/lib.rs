@@ -33,6 +33,8 @@ use tauri_plugin_dialog::DialogExt;
 use thiserror::Error;
 use uuid::Uuid;
 
+mod asr_model_download;
+mod asr_model_setup;
 mod audio_custody;
 mod audio_export;
 mod auth_session;
@@ -49,8 +51,6 @@ mod cloud_executor;
 mod desktop_playback;
 mod device_identity;
 mod diarization;
-mod asr_model_download;
-mod asr_model_setup;
 mod diarization_addon;
 mod diarization_setup;
 /// Trusted in-process private PCM seam; no capture IPC is registered.

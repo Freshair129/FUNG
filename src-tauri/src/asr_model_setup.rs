@@ -99,9 +99,18 @@ pub(crate) fn asr_model_download(
             *slot = None;
         }
         let finished = match result {
-            Ok(()) => DownloadFinished { id: spec.id.to_string(), ok: true, code: None, detail: None },
+            Ok(()) => DownloadFinished {
+                id: spec.id.to_string(),
+                ok: true,
+                code: None,
+                detail: None,
+            },
             Err(error) => {
-                eprintln!("[asr-model] download of {} stopped: {}", spec.id, error.code());
+                eprintln!(
+                    "[asr-model] download of {} stopped: {}",
+                    spec.id,
+                    error.code()
+                );
                 DownloadFinished {
                     id: spec.id.to_string(),
                     ok: false,

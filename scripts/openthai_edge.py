@@ -15,6 +15,8 @@ The model is licensed under the OpenThai Community License 1.0 (see the LICENSE
 and NOTICE files that the stage script copies next to the model).
 """
 
+from __future__ import annotations
+
 import json
 import os
 

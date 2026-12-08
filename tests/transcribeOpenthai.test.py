@@ -2,7 +2,7 @@
 
 Model-independent tests build a tiny SentencePiece protobuf by hand. Tests that
 need the real model run only when a staged model directory exists (set
-FUNG_OPENTHAI_TEST_MODEL, or place it at runtime/models/openthai-edge).
+FUNG_OPENTHAI_TEST_MODEL, or stage it with scripts/stage_openthai_edge.ps1).
 """
 
 import importlib.util
@@ -12,10 +12,17 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import types
 import wave
 from pathlib import Path
 
-import numpy as np
+# CI has no numpy: the tokenizer and model-folder tests do not need it, so a stub lets the
+# module import. Tests that run the engine need the real package and a staged model.
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover - depends on the interpreter
+    np = None
+    sys.modules.setdefault("numpy", types.ModuleType("numpy"))
 
 ROOT = Path(__file__).parents[1]
 SCRIPTS = ROOT / "scripts"
@@ -43,7 +50,9 @@ def _piece(text, ptype):
 
 
 def _model_dir():
-    for candidate in (os.environ.get("FUNG_OPENTHAI_TEST_MODEL"), str(ROOT / "runtime" / "models" / "openthai-edge")):
+    if np is None:
+        return None
+    for candidate in (os.environ.get("FUNG_OPENTHAI_TEST_MODEL"), str(ROOT / ".venv-whisper" / "models" / "openthai-edge")):
         if candidate and (Path(candidate) / "encoder.onnx").is_file():
             return candidate
     return None

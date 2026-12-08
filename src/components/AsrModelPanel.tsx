@@ -37,13 +37,14 @@ export function AsrModelPanel() {
   const [overview, setOverview] = useState<AsrModelsOverview | null>(null);
   const [progress, setProgress] = useState<AsrModelProgressEvent | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [removeId, setRemoveId] = useState<string | null>(null);
+  const [error, setError] = useState<{ id: string | null; message: string } | null>(null);
 
   const refresh = useCallback(async () => {
     try {
       setOverview(await asrModelsStatus());
     } catch (err) {
-      setError(String(err));
+      setError({ id: null, message: String(err) });
     }
   }, []);
 
@@ -59,7 +60,7 @@ export function AsrModelPanel() {
       const offFinished = await onAsrModelFinished((finished) => {
         setProgress(null);
         if (!finished.ok && finished.code !== "cancelled") {
-          setError(finished.detail ?? finished.code ?? "ดาวน์โหลดไม่สำเร็จ");
+          setError({ id: finished.id, message: finished.detail ?? finished.code ?? "ดาวน์โหลดไม่สำเร็จ" });
         }
         void refresh();
       });
@@ -76,7 +77,13 @@ export function AsrModelPanel() {
     };
   }, [refresh]);
 
-  if (!overview) return null;
+  if (!overview) {
+    return (
+      <section className="asr-models" aria-label="โมเดลถอดเสียง">
+        <p className="asr-models__note">กำลังตรวจสอบโมเดล…</p>
+      </section>
+    );
+  }
   const anyDownloading = overview.downloading !== null;
 
   const start = async (id: string) => {
@@ -86,17 +93,18 @@ export function AsrModelPanel() {
       await asrModelDownload(id);
       await refresh();
     } catch (err) {
-      setError(String(err));
+      setError({ id, message: String(err) });
     }
   };
 
   const remove = async (id: string) => {
     setError(null);
+    setRemoveId(null);
     try {
       await asrModelRemove(id);
       await refresh();
     } catch (err) {
-      setError(String(err));
+      setError({ id, message: String(err) });
     }
   };
 
@@ -115,18 +123,35 @@ export function AsrModelPanel() {
         {downloading ? (
           <>
             <progress max={100} value={progressPercent(progress)} aria-label={"ความคืบหน้า " + model.displayName} />
+            {progress ? (
+              <p className="asr-models__note" role="status">
+                {formatBytes(progress.doneBytes)} จาก {formatBytes(progress.totalBytes)} · ไฟล์ {progress.doneFiles}/{progress.totalFiles}
+              </p>
+            ) : null}
             <div className="asr-models__actions">
               <button type="button" onClick={() => void asrModelCancel()}>ยกเลิก</button>
             </div>
           </>
         ) : null}
-        {confirmId === model.id ? (
+        {error && error.id === model.id ? <p className="asr-models__error" role="alert">{error.message}</p> : null}
+        {removeId === model.id ? (
+          <div role="group" aria-label={"ยืนยันการลบ " + model.displayName}>
+            <p className="asr-models__note">
+              ลบ {model.displayName} ({formatBytes(model.totalBytes)}) ออกจากเครื่อง? ฟีเจอร์ที่ต้องใช้ ({model.neededFor}) จะใช้ไม่ได้จนกว่าจะดาวน์โหลดใหม่
+            </p>
+            <div className="asr-models__actions">
+              <button type="button" className="asr-models__primary" onClick={() => void remove(model.id)}>ยืนยันลบ</button>
+              <button type="button" onClick={() => setRemoveId(null)}>ไม่ลบ</button>
+            </div>
+          </div>
+        ) : confirmId === model.id ? (
           <div role="group" aria-label={"ยืนยันการดาวน์โหลด " + model.displayName}>
             <p className="asr-models__note">
-              จะดาวน์โหลด {model.fileNames.join(", ")} ({formatBytes(model.totalBytes)}) ครั้งเดียวจาก Hugging Face
+              จะดาวน์โหลด {model.fileNames.join(", ")} ({formatBytes(model.totalBytes)}) ครั้งเดียวจาก huggingface.co
               ข้อมูลการประชุมและเสียงของคุณไม่ถูกส่งออก ไฟล์จะถูกตรวจค่า SHA-256 และลบทิ้งถ้าไม่ตรง
               ใบอนุญาตของโมเดล: {model.licenceName}
             </p>
+            {model.licenceUrl ? <p className="asr-models__note">หน้าใบอนุญาต: {model.licenceUrl}</p> : null}
             {LICENCE_NOTES[model.id] ? <p className="asr-models__note">{LICENCE_NOTES[model.id]}</p> : null}
             <p className="asr-models__note">การกดยืนยันหมายความว่าคุณรับทราบเงื่อนไขใบอนุญาตของโมเดลข้างต้น</p>
             <div className="asr-models__actions">
@@ -140,7 +165,7 @@ export function AsrModelPanel() {
               <button type="button" className="asr-models__primary" onClick={() => setConfirmId(model.id)}>ดาวน์โหลด</button>
             ) : null}
             {model.state === "ready" && !downloading ? (
-              <button type="button" onClick={() => void remove(model.id)}>ลบโมเดลที่ดาวน์โหลด</button>
+              <button type="button" onClick={() => setRemoveId(model.id)}>ลบโมเดลที่ดาวน์โหลด</button>
             ) : null}
           </div>
         )}
@@ -155,7 +180,7 @@ export function AsrModelPanel() {
         โมเดลที่ไม่ได้มาพร้อมตัวติดตั้งดาวน์โหลดได้จากที่นี่ แอปจะไม่ดาวน์โหลดเองโดยไม่ได้กดยืนยัน
       </p>
       {overview.models.map(row)}
-      {error ? <p className="asr-models__error" role="alert">{error}</p> : null}
+      {error && error.id === null ? <p className="asr-models__error" role="alert">{error.message}</p> : null}
     </section>
   );
 }

@@ -435,6 +435,17 @@ system-audio preflight message specific to Meet.
 10. **Badge:** should the link in the badge be copyable text only (today) or never
     shown in full on screen during screen sharing?
 
+## 8a. Owner chat decision (2026-12-09) — candidate, not a formal approval
+
+Owner wrote "approve all and start imp" in chat. Recorded as a `candidate`
+decision covering this document's wireframes and the DRAFT wording. Implemented
+in the model card from section 7: G1 (loading line), G2 (bytes and file count),
+G4 (remove confirmation, with Q4's consequence sentence), G5 (error shown on the
+row it belongs to), G6 (licence page shown as text), G7 (hosts and file names).
+Not implemented: G3 (partial-download badge, needs a native status field), G8/G9
+(Meet field, lives in the Meet PR), G10 (verifying/removing states), the
+missing-model prompt, and any tick box (Q2 default: pressing confirm is enough).
+
 ## 9. Not read, not verified
 
 - No app run, no screenshot, no test run; every "built" claim is from reading source.

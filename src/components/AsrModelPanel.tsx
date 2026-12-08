@@ -15,10 +15,23 @@ import { canDownload, describeModelState, formatBytes, progressPercent } from ".
 import "./AsrModelPanel.css";
 
 /**
+ * Per-model licence reminder shown in the confirmation. DRAFT wording written by
+ * an agent at the owner's request (2026-12-08); it is not approved until the
+ * owner approves it (spec Q3). Facts come from the model's own licence page.
+ */
+const LICENCE_NOTES: Record<string, string> = {
+  "openthai-edge":
+    "OpenThai Edge ใช้ได้ฟรีสำหรับกลุ่มธุรกิจที่มีรายได้รวมไม่เกิน 10 ล้านดอลลาร์สหรัฐต่อปี " +
+    "หากองค์กรของคุณใหญ่กว่านี้ ต้องซื้อ Enterprise License จากผู้พัฒนา (iApp, sale@iapp.co.th) ก่อนใช้งาน " +
+    "ไฟล์ LICENSE และ NOTICE จะถูกเก็บไว้คู่กับโมเดล",
+  "large-v3-turbo":
+    "Whisper large-v3-turbo เป็นโมเดลของ OpenAI ภายใต้ใบอนุญาต MIT ไฟล์ที่ดาวน์โหลดเป็นการแปลงรูปแบบโดยบุคคลที่สาม",
+};
+
+/**
  * Speech-model downloads. Nothing is fetched until the user presses the button
- * and confirms; the confirmation lists what will be fetched. The official
- * consent and licence wording is owned by the owner (spec Q3) and is not
- * written here: this card only states facts the catalogue holds.
+ * and confirms; the confirmation lists what will be fetched and shows the
+ * licence reminder above (draft, owner approval pending).
  */
 export function AsrModelPanel() {
   const [overview, setOverview] = useState<AsrModelsOverview | null>(null);
@@ -110,9 +123,12 @@ export function AsrModelPanel() {
         {confirmId === model.id ? (
           <div role="group" aria-label={"ยืนยันการดาวน์โหลด " + model.displayName}>
             <p className="asr-models__note">
-              จะดาวน์โหลด {model.fileNames.join(", ")} ({formatBytes(model.totalBytes)}) ครั้งเดียว ข้อมูลการประชุมไม่ถูกส่งออก
-              ไฟล์จะถูกตรวจค่า SHA-256 และลบทิ้งถ้าไม่ตรง ใบอนุญาต: {model.licenceName}
+              จะดาวน์โหลด {model.fileNames.join(", ")} ({formatBytes(model.totalBytes)}) ครั้งเดียวจาก Hugging Face
+              ข้อมูลการประชุมและเสียงของคุณไม่ถูกส่งออก ไฟล์จะถูกตรวจค่า SHA-256 และลบทิ้งถ้าไม่ตรง
+              ใบอนุญาตของโมเดล: {model.licenceName}
             </p>
+            {LICENCE_NOTES[model.id] ? <p className="asr-models__note">{LICENCE_NOTES[model.id]}</p> : null}
+            <p className="asr-models__note">การกดยืนยันหมายความว่าคุณรับทราบเงื่อนไขใบอนุญาตของโมเดลข้างต้น</p>
             <div className="asr-models__actions">
               <button type="button" className="asr-models__primary" onClick={() => void start(model.id)}>ยืนยันดาวน์โหลด</button>
               <button type="button" onClick={() => setConfirmId(null)}>ไม่ดาวน์โหลด</button>

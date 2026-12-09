@@ -336,11 +336,23 @@ pub(crate) fn status(data_root: &Path) -> Vec<ModelStatus> {
 }
 
 /// Folder to hand to the speech worker when the model was downloaded, else `None`.
-/// Not called yet: wiring into the Whisper/OpenThai model lookup waits for #194/#195.
-#[allow(dead_code)]
 pub(crate) fn downloaded_model_dir(data_root: &Path, id: &str) -> Option<PathBuf> {
     let spec = find(id)?;
     installed(data_root, &spec).then(|| model_dir(data_root, id))
+}
+
+static DATA_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Remembers the app data folder once at start-up so the Whisper model lookup,
+/// which has no `AppState`, can see downloaded models. Later calls are ignored.
+pub(crate) fn register_data_root(data_root: &Path) {
+    let _ = DATA_ROOT.set(data_root.to_path_buf());
+}
+
+/// Downloaded copy of the model with this catalogue id, if the registered data
+/// folder holds a complete verified install of it.
+pub(crate) fn registered_model_dir(id: &str) -> Option<PathBuf> {
+    downloaded_model_dir(DATA_ROOT.get()?, id)
 }
 
 /// Deletes a downloaded model and any partial download of it.
@@ -609,6 +621,50 @@ mod tests {
 
     fn sha(bytes: &[u8]) -> String {
         hex(&Sha256::digest(bytes))
+    }
+
+    /// Real network download of OpenThai Edge from Hugging Face. Ignored by
+    /// default; run by hand with `FUNG_REAL_DOWNLOAD_DIR` set to an empty folder:
+    /// `cargo test --lib real_download_openthai -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_download_openthai_edge_from_huggingface() {
+        let root = PathBuf::from(
+            std::env::var("FUNG_REAL_DOWNLOAD_DIR").expect("set FUNG_REAL_DOWNLOAD_DIR"),
+        );
+        fs::create_dir_all(&root).unwrap();
+        let spec = find("openthai-edge").unwrap();
+        let client = build_client(ALLOWED_HOSTS, false).unwrap();
+        let last = std::sync::atomic::AtomicU64::new(0);
+        let result = install(
+            &root,
+            &spec,
+            &client,
+            ALLOWED_HOSTS,
+            false,
+            None,
+            &AtomicBool::new(false),
+            &|p| {
+                let mb = p.done_bytes / 1_048_576;
+                if mb >= last.load(Ordering::Relaxed) + 20 {
+                    last.store(mb, Ordering::Relaxed);
+                    println!(
+                        "progress {} / {} MB, files {}/{}",
+                        mb,
+                        p.total_bytes / 1_048_576,
+                        p.done_files,
+                        p.total_files
+                    );
+                }
+            },
+        );
+        println!(
+            "install result: {:?}",
+            result.as_ref().map_err(|e| e.code())
+        );
+        result.unwrap();
+        assert!(installed(&root, &spec));
+        assert!(downloaded_model_dir(&root, "openthai-edge").is_some());
     }
 
     struct TestServer {

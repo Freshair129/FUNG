@@ -1692,6 +1692,14 @@ export function LiveWorkspace({
                   {!canStartSelectedSource && captureSourceMode === "application" ? (
                     <p className="live-workspace__disabled-reason">เลือกแอปที่กำลังส่งเสียงและรองรับการจับเสียงรายแอปก่อนเริ่ม</p>
                   ) : null}
+                  {meetLinkInvalid ? (
+                    <p className="live-workspace__disabled-reason" id="live-start-blocked-meet">
+                      แก้ลิงก์ Google Meet ให้ถูกรูปแบบ หรือเว้นช่องไว้ให้ว่าง ก่อนเริ่มประชุม
+                    </p>
+                  ) : null}
+                  {!privacyAcknowledged ? (
+                    <p className="live-workspace__disabled-reason">ติ๊กยืนยันว่าจะแจ้งผู้ร่วมประชุมก่อนบันทึกเสียง แล้วจึงเริ่มได้</p>
+                  ) : null}
                   <CapabilityNotice capability={captureCapability}>
                     เริ่มบันทึกไม่ได้ในสถานะนี้
                   </CapabilityNotice>

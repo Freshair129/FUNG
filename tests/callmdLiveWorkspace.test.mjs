@@ -536,6 +536,11 @@ test("participant notice acknowledgement starts checked for each live session", 
   assert.match(workspaceSource, /disabled=\{captureBusy \|\| meetLinkInvalid \|\| !privacyAcknowledged \|\| !captureCapability\.available \|\| !canStartSelectedSource\}/);
 });
 
+test("a disabled Start button says why when the Meet link or the notice tick blocks it", () => {
+  assert.match(workspaceSource, /\{meetLinkInvalid \? \(\s*<p className="live-workspace__disabled-reason"[^>]*>\s*แก้ลิงก์ Google Meet/);
+  assert.match(workspaceSource, /\{!privacyAcknowledged \? \(\s*<p className="live-workspace__disabled-reason">ติ๊กยืนยัน/);
+});
+
 test("native channel failure detail remains visible instead of only a generic degraded label", () => {
   const event = { state: "degraded", detail: "สตรีมเสียงช่อง system ผิดพลาด", recordingId: "capture", micDevice: null, systemDevice: null };
   assert.equal(panel.resolveLiveStatusError(event)?.message, event.detail);

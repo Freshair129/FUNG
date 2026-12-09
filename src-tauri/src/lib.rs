@@ -947,14 +947,38 @@ pub(crate) fn bundled_whisper_model_for_profile(
     if profile == QWEN_CANDIDATE_PROFILE {
         return qwen_candidate_model(runtime, model);
     }
-    Some(
-        runtime
-            .python
-            .parent()?
-            .parent()?
-            .join("models")
-            .join(model),
-    )
+    let bundled = runtime
+        .python
+        .parent()?
+        .parent()?
+        .join("models")
+        .join(model);
+    Some(prefer_installed_model(bundled, profile, || {
+        asr_model_download::registered_model_dir(model)
+    }))
+}
+
+/// The installer's copy wins; a model downloaded from Settings is the fallback.
+fn prefer_installed_model(
+    bundled: PathBuf,
+    profile: &str,
+    downloaded: impl FnOnce() -> Option<PathBuf>,
+) -> PathBuf {
+    if !bundled.is_dir() && matches!(profile, "turbo" | OPENTHAI_PROFILE) {
+        if let Some(found) = downloaded() {
+            return found;
+        }
+    }
+    bundled
+}
+
+/// Plain-language text for a missing downloadable model, naming where to get it.
+fn missing_downloadable_model_message(profile: &str, model: &str) -> Option<String> {
+    matches!(profile, "turbo" | OPENTHAI_PROFILE).then(|| {
+        format!(
+            "ยังไม่มีโมเดลถอดเสียง '{model}' ในเครื่องนี้ ไปที่ ตั้งค่า > โมเดลถอดเสียง แล้วกดดาวน์โหลด จากนั้นลองใหม่อีกครั้ง"
+        )
+    })
 }
 
 fn bundled_whisper_model(runtime: &WhisperRuntime) -> Option<PathBuf> {
@@ -978,6 +1002,9 @@ pub(crate) fn require_bundled_whisper_model_for(
             .to_string()
     })?;
     if !model_path.is_dir() {
+        if let Some(message) = missing_downloadable_model_message(profile, model) {
+            return Err(message);
+        }
         let staging_hint = match configured.as_deref() {
             Some(THAI_CANDIDATE_PROFILE) => "scripts/stage_whisper_transformers_candidate.ps1",
             Some(QWEN_CANDIDATE_PROFILE) => "scripts/stage_whisper_qwen_candidate.ps1",
@@ -2026,6 +2053,7 @@ fn app_state(app: &tauri::App) -> AppResult<AppState> {
     seed_default_model_providers(&genesis, &now()).map_err(AppError::Genesis)?;
     let product_mcp_workspace_id = product_mcp::workspace_id(&app_data_dir)?;
     let genesis = Arc::new(genesis);
+    asr_model_download::register_data_root(&app_data_dir);
     Ok(AppState {
         data_root: app_data_dir,
         recording_output: Arc::new(Mutex::new(recording_output)),
@@ -9091,6 +9119,42 @@ mod worker_tests {
                 r"C:\Program Files\FUNG\.venv-whisper\models\openthai-edge"
             ))
         );
+    }
+
+    #[test]
+    fn a_downloaded_model_is_used_only_when_the_bundled_copy_is_missing() {
+        let missing = PathBuf::from(r"C:\no\such\bundled\openthai-edge");
+        let downloaded = PathBuf::from(r"C:\data\models\openthai-edge");
+        assert_eq!(
+            prefer_installed_model(missing.clone(), OPENTHAI_PROFILE, || Some(
+                downloaded.clone()
+            )),
+            downloaded
+        );
+        assert_eq!(
+            prefer_installed_model(missing.clone(), "turbo", || None),
+            missing,
+            "nothing downloaded: keep the bundled path so the error names it"
+        );
+        // Profiles the catalogue does not cover never look at downloads.
+        assert_eq!(
+            prefer_installed_model(missing.clone(), "medium", || Some(downloaded.clone())),
+            missing
+        );
+        // An existing bundled folder wins and the lookup is not even called.
+        let here = std::env::temp_dir();
+        assert_eq!(
+            prefer_installed_model(here.clone(), "turbo", || panic!("must not look")),
+            here
+        );
+    }
+
+    #[test]
+    fn a_missing_downloadable_model_points_the_user_to_settings() {
+        let text = missing_downloadable_model_message("turbo", "large-v3-turbo").unwrap();
+        assert!(text.contains("ตั้งค่า") && text.contains("large-v3-turbo"));
+        assert!(missing_downloadable_model_message(OPENTHAI_PROFILE, "openthai-edge").is_some());
+        assert!(missing_downloadable_model_message("medium", "medium").is_none());
     }
 
     #[test]

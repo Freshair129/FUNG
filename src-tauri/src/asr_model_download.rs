@@ -336,11 +336,23 @@ pub(crate) fn status(data_root: &Path) -> Vec<ModelStatus> {
 }
 
 /// Folder to hand to the speech worker when the model was downloaded, else `None`.
-/// Not called yet: wiring into the Whisper/OpenThai model lookup waits for #194/#195.
-#[allow(dead_code)]
 pub(crate) fn downloaded_model_dir(data_root: &Path, id: &str) -> Option<PathBuf> {
     let spec = find(id)?;
     installed(data_root, &spec).then(|| model_dir(data_root, id))
+}
+
+static DATA_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Remembers the app data folder once at start-up so the Whisper model lookup,
+/// which has no `AppState`, can see downloaded models. Later calls are ignored.
+pub(crate) fn register_data_root(data_root: &Path) {
+    let _ = DATA_ROOT.set(data_root.to_path_buf());
+}
+
+/// Downloaded copy of the model with this catalogue id, if the registered data
+/// folder holds a complete verified install of it.
+pub(crate) fn registered_model_dir(id: &str) -> Option<PathBuf> {
+    downloaded_model_dir(DATA_ROOT.get()?, id)
 }
 
 /// Deletes a downloaded model and any partial download of it.

@@ -114,7 +114,7 @@ export function AsrModelPanel() {
       <div className="asr-models__row" key={model.id}>
         <div className="asr-models__row-head">
           <strong>{model.displayName}</strong>
-          <span className="asr-models__badge">{describeModelState(model.state, downloading)}</span>
+          <span className="asr-models__badge">{model.bundled && model.state === "notInstalled" && !downloading ? "มากับตัวติดตั้ง" : describeModelState(model.state, downloading)}</span>
         </div>
         <p className="asr-models__note">ใช้สำหรับ: {model.neededFor}</p>
         {model.state !== "unpinned" ? (

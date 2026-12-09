@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { ExternalMeetingToolsPanel } from "../ExternalMeetingToolsPanel";
 import {
+  asrModelsStatus,
   captureRouteInventory,
   captureRouteStart,
   captureRouteStatus,
@@ -9,6 +10,7 @@ import {
 } from "../../tauri";
 import type { LiveSegmentEvent } from "../../tauri";
 import type { MeetingSummaries, SummaryRow } from "../../lib/meetingSummaries";
+import { liveModelNotice, type AsrModelAvailability } from "../../lib/asrModels";
 import { computeTalkMetrics, countSpokenCharacters } from "../../lib/liveTalkMetrics";
 import { channelLabelForMeeting, parseMeetLink } from "../../lib/meetLink";
 import {
@@ -564,6 +566,18 @@ export function LiveWorkspace({
   const [micDeviceId, setMicDeviceId] = useState("");
   const [systemDeviceId, setSystemDeviceId] = useState("");
   const [language, setLanguage] = useState("auto");
+  const [asrModels, setAsrModels] = useState<AsrModelAvailability[] | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void asrModelsStatus()
+      .then((overview) => {
+        if (!cancelled && overview) setAsrModels(overview.models);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [transcriptProfile, setTranscriptProfile] = useState<"chunked" | "revisioned">("chunked");
   const [privacyAcknowledged, setPrivacyAcknowledged] = useState(true);
   const [question, setQuestion] = useState("");
@@ -1659,6 +1673,11 @@ export function LiveWorkspace({
                   <option value="en">อังกฤษ</option>
                 </select>
               </label>
+              {liveModelNotice(asrModels, language) ? (
+                <p className="live-workspace__device-issue" role="status" id="live-model-notice">
+                  {liveModelNotice(asrModels, language)}
+                </p>
+              ) : null}
               {captureSourceMode !== "routed" ? (
                 <>
                   <label className="live-workspace__field">

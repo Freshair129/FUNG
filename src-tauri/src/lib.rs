@@ -958,6 +958,15 @@ pub(crate) fn bundled_whisper_model_for_profile(
     }))
 }
 
+/// Whether the installer shipped a model folder with this catalogue id.
+pub(crate) fn bundled_model_folder_exists(runtime: &WhisperRuntime, id: &str) -> bool {
+    runtime
+        .python
+        .parent()
+        .and_then(|scripts| scripts.parent())
+        .is_some_and(|venv| venv.join("models").join(id).is_dir())
+}
+
 /// The installer's copy wins; a model downloaded from Settings is the fallback.
 fn prefer_installed_model(
     bundled: PathBuf,

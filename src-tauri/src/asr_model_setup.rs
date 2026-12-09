@@ -47,8 +47,13 @@ fn running_id() -> Option<String> {
 
 #[tauri::command]
 pub(crate) fn asr_models_status(state: State<'_, AppState>) -> ModelsOverview {
+    let runtime = state.whisper_runtime_clone();
+    let mut models = download::status(&state.data_root);
+    for model in &mut models {
+        model.bundled = crate::bundled_model_folder_exists(&runtime, model.id);
+    }
     ModelsOverview {
-        models: download::status(&state.data_root),
+        models,
         downloading: running_id(),
     }
 }

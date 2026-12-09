@@ -107,6 +107,13 @@ const meetLink = runCommonJs(
   {},
 );
 
+const asrModelsPath = fileURLToPath(new URL("../src/lib/asrModels.ts", import.meta.url));
+const asrModels = runCommonJs(
+  transpile(await readFile(asrModelsPath, "utf8"), asrModelsPath),
+  asrModelsPath,
+  {},
+);
+
 const reactStub = {
   useCallback: (callback) => callback,
   useEffect: () => undefined,
@@ -150,6 +157,7 @@ const workspace = runCommonJs(
     "../../lib/routedPlanMemory": routedPlanMemory,
     "../../lib/liveTalkMetrics": liveTalkMetrics,
     "../../lib/meetLink": meetLink,
+    "../../lib/asrModels": asrModels,
     "./contracts": contracts,
   },
 );
@@ -539,6 +547,11 @@ test("participant notice acknowledgement starts checked for each live session", 
 test("a disabled Start button says why when the Meet link or the notice tick blocks it", () => {
   assert.match(workspaceSource, /\{meetLinkInvalid \? \(\s*<p className="live-workspace__disabled-reason"[^>]*>\s*แก้ลิงก์ Google Meet/);
   assert.match(workspaceSource, /\{!privacyAcknowledged \? \(\s*<p className="live-workspace__disabled-reason">ติ๊กยืนยัน/);
+});
+
+test("the live setup tab shows a missing-model notice for the chosen language", () => {
+  assert.match(workspaceSource, /liveModelNotice\(asrModels, language\)/);
+  assert.match(workspaceSource, /id="live-model-notice"/);
 });
 
 test("native channel failure detail remains visible instead of only a generic degraded label", () => {

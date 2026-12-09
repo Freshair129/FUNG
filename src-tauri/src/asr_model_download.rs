@@ -275,6 +275,9 @@ pub(crate) struct ModelStatus {
     pub(crate) licence_name: &'static str,
     pub(crate) licence_url: &'static str,
     pub(crate) state: ModelState,
+    /// A copy shipped with the installer exists (set by the command layer, which
+    /// knows the runtime folder; `status` itself only sees downloads).
+    pub(crate) bundled: bool,
     pub(crate) total_bytes: u64,
     pub(crate) file_names: Vec<String>,
 }
@@ -328,6 +331,7 @@ pub(crate) fn status(data_root: &Path) -> Vec<ModelStatus> {
                 licence_name: spec.licence_name,
                 licence_url: spec.licence_url,
                 state,
+                bundled: false,
                 total_bytes: spec.total_bytes(),
                 file_names: spec.files.iter().map(|file| file.name.clone()).collect(),
             }

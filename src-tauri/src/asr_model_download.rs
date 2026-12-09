@@ -623,6 +623,50 @@ mod tests {
         hex(&Sha256::digest(bytes))
     }
 
+    /// Real network download of OpenThai Edge from Hugging Face. Ignored by
+    /// default; run by hand with `FUNG_REAL_DOWNLOAD_DIR` set to an empty folder:
+    /// `cargo test --lib real_download_openthai -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_download_openthai_edge_from_huggingface() {
+        let root = PathBuf::from(
+            std::env::var("FUNG_REAL_DOWNLOAD_DIR").expect("set FUNG_REAL_DOWNLOAD_DIR"),
+        );
+        fs::create_dir_all(&root).unwrap();
+        let spec = find("openthai-edge").unwrap();
+        let client = build_client(ALLOWED_HOSTS, false).unwrap();
+        let last = std::sync::atomic::AtomicU64::new(0);
+        let result = install(
+            &root,
+            &spec,
+            &client,
+            ALLOWED_HOSTS,
+            false,
+            None,
+            &AtomicBool::new(false),
+            &|p| {
+                let mb = p.done_bytes / 1_048_576;
+                if mb >= last.load(Ordering::Relaxed) + 20 {
+                    last.store(mb, Ordering::Relaxed);
+                    println!(
+                        "progress {} / {} MB, files {}/{}",
+                        mb,
+                        p.total_bytes / 1_048_576,
+                        p.done_files,
+                        p.total_files
+                    );
+                }
+            },
+        );
+        println!(
+            "install result: {:?}",
+            result.as_ref().map_err(|e| e.code())
+        );
+        result.unwrap();
+        assert!(installed(&root, &spec));
+        assert!(downloaded_model_dir(&root, "openthai-edge").is_some());
+    }
+
     struct TestServer {
         url: String,
         ranges: Arc<Mutex<Vec<Option<String>>>>,

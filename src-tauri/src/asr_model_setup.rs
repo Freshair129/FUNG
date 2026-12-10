@@ -17,6 +17,18 @@ use crate::AppState;
 pub(crate) const PROGRESS_EVENT: &str = "asr-model-progress";
 pub(crate) const FINISHED_EVENT: &str = "asr-model-finished";
 
+/// Whether a progress update is worth an event: at most one per 200 ms, but a
+/// finished file or the last byte always goes out.
+fn should_emit_progress(
+    progress: &DownloadProgress,
+    since_last: std::time::Duration,
+    last_done_files: usize,
+) -> bool {
+    progress.done_files != last_done_files
+        || progress.done_bytes >= progress.total_bytes
+        || since_last >= std::time::Duration::from_millis(200)
+}
+
 /// Id and cancel flag of the download in flight. One at a time: two would race
 /// on the same disk and bandwidth.
 static RUNNING: Mutex<Option<(String, Arc<AtomicBool>)>> = Mutex::new(None);
@@ -97,7 +109,17 @@ pub(crate) fn asr_model_download(
         // Frees the single download slot even if the download thread panics.
         let slot_guard = RunningSlotGuard;
         let progress_app = app.clone();
+        // A fast link would otherwise emit one event per 256 KiB chunk. Send at most
+        // one every 200 ms, but never drop a file boundary or the final update.
+        let last_emit = Mutex::new((std::time::Instant::now(), 0usize));
         let on_progress = move |progress: DownloadProgress| {
+            let mut last = last_emit
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !should_emit_progress(&progress, last.0.elapsed(), last.1) {
+                return;
+            }
+            *last = (std::time::Instant::now(), progress.done_files);
             let _ = progress_app.emit(PROGRESS_EVENT, progress);
         };
         let free = crate::live_meeting::free_disk_bytes(&download::models_root(&data_root))
@@ -164,4 +186,40 @@ pub(crate) fn asr_model_remove(id: String, state: State<'_, AppState>) -> Result
         return Err("กำลังดาวน์โหลดอยู่ ยกเลิกก่อนแล้วค่อยลบ".to_string());
     }
     download::remove(&state.data_root, &id).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn progress_events_are_throttled_but_boundaries_always_go_out() {
+        let at = |done_bytes, done_files| DownloadProgress {
+            done_bytes,
+            total_bytes: 100,
+            done_files,
+            total_files: 2,
+        };
+        assert!(!should_emit_progress(
+            &at(10, 0),
+            Duration::from_millis(50),
+            0
+        ));
+        assert!(should_emit_progress(
+            &at(10, 0),
+            Duration::from_millis(250),
+            0
+        ));
+        assert!(should_emit_progress(
+            &at(50, 1),
+            Duration::from_millis(1),
+            0
+        ));
+        assert!(should_emit_progress(
+            &at(100, 1),
+            Duration::from_millis(1),
+            1
+        ));
+    }
 }

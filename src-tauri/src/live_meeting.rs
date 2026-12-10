@@ -5334,10 +5334,6 @@ pub(crate) fn live_meeting_start(
     let session_dir = storage_root.join("live").join(&recording_id);
     let chunks_dir = session_dir.join("chunks");
     std::fs::create_dir_all(&chunks_dir)?;
-    if let Some((url, code)) = &meet_link {
-        crate::meet_link::write_meet_source(&session_dir, url, code, &now())?;
-    }
-
     // Refuse rather than start a session the volume cannot hold. An unknown
     // answer is not a refusal — see `free_disk_bytes`.
     if let Some(free) = free_disk_bytes(&chunks_dir) {
@@ -5348,6 +5344,11 @@ pub(crate) fn live_meeting_start(
                 human_gib(MIN_FREE_BYTES_TO_START)
             )));
         }
+    }
+
+    // Written only after the disk check so a refused start leaves no stray file.
+    if let Some((url, code)) = &meet_link {
+        crate::meet_link::write_meet_source(&session_dir, url, code, &now())?;
     }
 
     // Channel provenance speakers (editable labels, not identities).

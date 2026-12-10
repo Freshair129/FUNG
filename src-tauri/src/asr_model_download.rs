@@ -497,9 +497,34 @@ fn fetch_file(
         if received > 0 {
             request = request.header(reqwest::header::RANGE, format!("bytes={received}-"));
         }
-        let mut response = request
-            .send()
-            .map_err(|error| DownloadError::Network(error.to_string()))?;
+        // The wait for response headers is guarded the same way as the body.
+        let stall = STALL_TIMEOUT.with(|cell| cell.get());
+        let (head_sender, head) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let _ = head_sender.send(request.send().map_err(|error| error.to_string()));
+        });
+        let waiting_since = std::time::Instant::now();
+        let mut response = loop {
+            if cancel.load(Ordering::Relaxed) {
+                // Keep (or start) the partial file so the next attempt can resume.
+                fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&partial)?;
+                return Err(DownloadError::Cancelled);
+            }
+            match head.recv_timeout(Duration::from_millis(250)) {
+                Ok(result) => break result.map_err(DownloadError::Network)?,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if waiting_since.elapsed() >= stall {
+                        return Err(DownloadError::Network("download stalled".to_string()));
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(DownloadError::Network("connection closed".to_string()));
+                }
+            }
+        };
         if !url_allowed(response.url().as_str(), hosts, allow_loopback_http) {
             return Err(DownloadError::HostNotAllowed(file.name.clone()));
         }
@@ -524,7 +549,6 @@ fn fetch_file(
         // loop waits for chunks with a short tick and checks the cancel flag and
         // the stall deadline on every tick. A reader stuck in the socket is left
         // to die with the connection once we drop the channel.
-        let stall = STALL_TIMEOUT.with(|cell| cell.get());
         let (sender, chunks) = std::sync::mpsc::sync_channel::<Result<Vec<u8>, String>>(4);
         std::thread::spawn(move || {
             let mut buffer = vec![0u8; 256 * 1024];
@@ -802,11 +826,7 @@ mod tests {
             if let Ok((mut stream, _)) = listener.accept() {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut line = String::new();
-                while reader.read_line(&mut line).unwrap_or(0) > 0
-                    && line
-                        != "
-"
-                {
+                while reader.read_line(&mut line).unwrap_or(0) > 0 && !line.trim().is_empty() {
                     line.clear();
                 }
                 let _ = stream.write_all(

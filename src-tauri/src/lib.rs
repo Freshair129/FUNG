@@ -958,13 +958,40 @@ pub(crate) fn bundled_whisper_model_for_profile(
     }))
 }
 
-/// The installer's copy wins; a model downloaded from Settings is the fallback.
+/// Whether the installer shipped a complete copy of the model with this catalogue id.
+pub(crate) fn bundled_model_folder_exists(runtime: &WhisperRuntime, id: &str) -> bool {
+    runtime
+        .python
+        .parent()
+        .and_then(|scripts| scripts.parent())
+        .is_some_and(|venv| bundled_model_complete(&venv.join("models").join(id), id))
+}
+
+/// The file every complete copy of the model has. A folder without it is a failed
+/// or interrupted staging, not a usable model, and must not shadow a download.
+fn model_key_file(profile: &str) -> Option<&'static str> {
+    match profile {
+        "turbo" | "large-v3-turbo" => Some("model.bin"),
+        OPENTHAI_PROFILE => Some("encoder.onnx"),
+        _ => None,
+    }
+}
+
+fn bundled_model_complete(dir: &std::path::Path, profile: &str) -> bool {
+    match model_key_file(profile) {
+        Some(key) => dir.join(key).is_file(),
+        None => dir.is_dir(),
+    }
+}
+
+/// The installer's complete copy wins; a model downloaded from Settings is the
+/// fallback when the bundled folder is missing or incomplete.
 fn prefer_installed_model(
     bundled: PathBuf,
     profile: &str,
     downloaded: impl FnOnce() -> Option<PathBuf>,
 ) -> PathBuf {
-    if !bundled.is_dir() && matches!(profile, "turbo" | OPENTHAI_PROFILE) {
+    if !bundled_model_complete(&bundled, profile) && matches!(profile, "turbo" | OPENTHAI_PROFILE) {
         if let Some(found) = downloaded() {
             return found;
         }
@@ -1001,7 +1028,7 @@ pub(crate) fn require_bundled_whisper_model_for(
         "FUNG Whisper runtime layout is invalid; the bundled Python path has no runtime root"
             .to_string()
     })?;
-    if !model_path.is_dir() {
+    if !bundled_model_complete(&model_path, profile) {
         if let Some(message) = missing_downloadable_model_message(profile, model) {
             return Err(message);
         }
@@ -9141,12 +9168,23 @@ mod worker_tests {
             prefer_installed_model(missing.clone(), "medium", || Some(downloaded.clone())),
             missing
         );
-        // An existing bundled folder wins and the lookup is not even called.
-        let here = std::env::temp_dir();
+        // A complete bundled copy wins and the lookup is not even called.
+        let here = std::env::temp_dir().join(format!("fung-bundled-{}", std::process::id()));
+        std::fs::create_dir_all(&here).unwrap();
+        std::fs::write(here.join("model.bin"), b"x").unwrap();
         assert_eq!(
             prefer_installed_model(here.clone(), "turbo", || panic!("must not look")),
             here
         );
+        // An empty or half-staged bundled folder does not shadow a verified download.
+        std::fs::remove_file(here.join("model.bin")).unwrap();
+        assert_eq!(
+            prefer_installed_model(here.clone(), "turbo", || Some(downloaded.clone())),
+            downloaded
+        );
+        assert!(!bundled_model_complete(&here, "turbo"));
+        assert!(!bundled_model_complete(&here, OPENTHAI_PROFILE));
+        let _ = std::fs::remove_dir_all(&here);
     }
 
     #[test]

@@ -29,3 +29,16 @@ test("an unpinned model says it is not ready and offers no download", () => {
   assert.equal(describeModelState("notInstalled", true), "กำลังดาวน์โหลด");
   assert.equal(describeModelState("ready", false), "ติดตั้งแล้ว");
 });
+
+test("live setup notice names the missing model for the chosen language", async () => {
+  const { liveModelNotice } = await import("../src/lib/asrModels.ts");
+  const have = (id, bundled = false, ready = false) => ({ id, state: ready ? "ready" : "notInstalled", bundled });
+  const none = [have("large-v3-turbo"), have("openthai-edge")];
+  assert.equal(liveModelNotice(null, "th"), null, "unknown status says nothing");
+  assert.equal(liveModelNotice([have("large-v3-turbo", true), have("openthai-edge", false, true)], "th"), null);
+  assert.match(liveModelNotice([have("large-v3-turbo", true), have("openthai-edge")], "th"), /Whisper ซึ่งช้ากว่า/);
+  assert.match(liveModelNotice(none, "th"), /OpenThai Edge/);
+  assert.equal(liveModelNotice([have("large-v3-turbo", false, true)], "auto"), null);
+  assert.match(liveModelNotice(none, "auto"), /โมเดล Whisper/);
+  assert.match(liveModelNotice(none, "en"), /ตั้งค่า > ระบบและประสิทธิภาพ/);
+});

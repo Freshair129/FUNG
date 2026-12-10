@@ -21,6 +21,18 @@ pub(crate) const FINISHED_EVENT: &str = "asr-model-finished";
 /// on the same disk and bandwidth.
 static RUNNING: Mutex<Option<(String, Arc<AtomicBool>)>> = Mutex::new(None);
 
+struct RunningSlotGuard;
+
+impl Drop for RunningSlotGuard {
+    fn drop(&mut self) {
+        // A poisoned lock still holds the data; clear it so later downloads can start.
+        let mut slot = RUNNING
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *slot = None;
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DownloadFinished {
@@ -47,8 +59,13 @@ fn running_id() -> Option<String> {
 
 #[tauri::command]
 pub(crate) fn asr_models_status(state: State<'_, AppState>) -> ModelsOverview {
+    let runtime = state.whisper_runtime_clone();
+    let mut models = download::status(&state.data_root);
+    for model in &mut models {
+        model.bundled = crate::bundled_model_folder_exists(&runtime, model.id);
+    }
     ModelsOverview {
-        models: download::status(&state.data_root),
+        models,
         downloading: running_id(),
     }
 }
@@ -77,6 +94,8 @@ pub(crate) fn asr_model_download(
 
     let data_root = state.data_root.clone();
     std::thread::spawn(move || {
+        // Frees the single download slot even if the download thread panics.
+        let slot_guard = RunningSlotGuard;
         let progress_app = app.clone();
         let on_progress = move |progress: DownloadProgress| {
             let _ = progress_app.emit(PROGRESS_EVENT, progress);
@@ -95,9 +114,7 @@ pub(crate) fn asr_model_download(
                 &on_progress,
             )
         });
-        if let Ok(mut slot) = RUNNING.lock() {
-            *slot = None;
-        }
+        drop(slot_guard);
         let finished = match result {
             Ok(()) => DownloadFinished {
                 id: spec.id.to_string(),

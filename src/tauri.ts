@@ -666,6 +666,8 @@ export type AsrModelStatus = {
   licenceName: string;
   licenceUrl: string;
   state: "notInstalled" | "ready" | "unpinned";
+  /** The installer shipped a copy of this model. */
+  bundled: boolean;
   totalBytes: number;
   fileNames: string[];
 };

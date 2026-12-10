@@ -36,3 +36,29 @@ export function describeModelState(state: AsrModelState, downloading: boolean): 
 export function canDownload(state: AsrModelState, anyDownloading: boolean): boolean {
   return state === "notInstalled" && !anyDownloading;
 }
+
+export type AsrModelAvailability = { id: string; state: AsrModelState; bundled: boolean };
+
+const SETTINGS_PATH = "ตั้งค่า > ระบบและประสิทธิภาพ > โมเดลถอดเสียง";
+
+function modelAvailable(models: AsrModelAvailability[], id: string): boolean {
+  const model = models.find((entry) => entry.id === id);
+  return model !== undefined && (model.state === "ready" || model.bundled);
+}
+
+/**
+ * One line to show on the live setup tab when the model the chosen language
+ * needs is missing, or `null` when nothing is wrong or the status is unknown.
+ * Thai uses OpenThai Edge when present and falls back to Whisper turbo.
+ */
+export function liveModelNotice(models: AsrModelAvailability[] | null, language: string): string | null {
+  if (!models) return null;
+  const turbo = modelAvailable(models, "large-v3-turbo");
+  if (language === "th") {
+    if (modelAvailable(models, "openthai-edge")) return null;
+    return turbo
+      ? `ยังไม่มีโมเดล OpenThai Edge ประชุมภาษาไทยจะใช้ Whisper ซึ่งช้ากว่า ดาวน์โหลดได้ที่ ${SETTINGS_PATH}`
+      : `ยังไม่มีโมเดลถอดเสียงสำหรับภาษาไทย ดาวน์โหลด OpenThai Edge ได้ที่ ${SETTINGS_PATH}`;
+  }
+  return turbo ? null : `ยังไม่มีโมเดล Whisper ดาวน์โหลดได้ที่ ${SETTINGS_PATH}`;
+}

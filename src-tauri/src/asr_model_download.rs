@@ -18,6 +18,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -275,6 +276,9 @@ pub(crate) struct ModelStatus {
     pub(crate) licence_name: &'static str,
     pub(crate) licence_url: &'static str,
     pub(crate) state: ModelState,
+    /// A copy shipped with the installer exists (set by the command layer, which
+    /// knows the runtime folder; `status` itself only sees downloads).
+    pub(crate) bundled: bool,
     pub(crate) total_bytes: u64,
     pub(crate) file_names: Vec<String>,
 }
@@ -328,6 +332,7 @@ pub(crate) fn status(data_root: &Path) -> Vec<ModelStatus> {
                 licence_name: spec.licence_name,
                 licence_url: spec.licence_url,
                 state,
+                bundled: false,
                 total_bytes: spec.total_bytes(),
                 file_names: spec.files.iter().map(|file| file.name.clone()).collect(),
             }
@@ -399,6 +404,14 @@ pub(crate) fn check_disk(needed: u64, free: Option<u64>) -> Result<(), DownloadE
     }
 }
 
+/// How long the body may deliver no bytes before the download fails with a network error.
+const READ_STALL_TIMEOUT: Duration = Duration::from_secs(60);
+
+thread_local! {
+    /// Per-thread so a test can shorten it without touching other tests.
+    static STALL_TIMEOUT: std::cell::Cell<Duration> = const { std::cell::Cell::new(READ_STALL_TIMEOUT) };
+}
+
 pub(crate) fn build_client(
     hosts: &'static [&'static str],
     allow_loopback_http: bool,
@@ -406,6 +419,8 @@ pub(crate) fn build_client(
     reqwest::blocking::Client::builder()
         .user_agent(concat!("FUNG/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(std::time::Duration::from_secs(30))
+        // No total deadline: a 1.6 GB file is slow on a weak link. A stalled body is
+        // caught in `fetch_file`, which reads on a helper thread.
         .timeout(None)
         .redirect(reqwest::redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() >= 5 {
@@ -482,9 +497,34 @@ fn fetch_file(
         if received > 0 {
             request = request.header(reqwest::header::RANGE, format!("bytes={received}-"));
         }
-        let mut response = request
-            .send()
-            .map_err(|error| DownloadError::Network(error.to_string()))?;
+        // The wait for response headers is guarded the same way as the body.
+        let stall = STALL_TIMEOUT.with(|cell| cell.get());
+        let (head_sender, head) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let _ = head_sender.send(request.send().map_err(|error| error.to_string()));
+        });
+        let waiting_since = std::time::Instant::now();
+        let mut response = loop {
+            if cancel.load(Ordering::Relaxed) {
+                // Keep (or start) the partial file so the next attempt can resume.
+                fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&partial)?;
+                return Err(DownloadError::Cancelled);
+            }
+            match head.recv_timeout(Duration::from_millis(250)) {
+                Ok(result) => break result.map_err(DownloadError::Network)?,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if waiting_since.elapsed() >= stall {
+                        return Err(DownloadError::Network("download stalled".to_string()));
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(DownloadError::Network("connection closed".to_string()));
+                }
+            }
+        };
         if !url_allowed(response.url().as_str(), hosts, allow_loopback_http) {
             return Err(DownloadError::HostNotAllowed(file.name.clone()));
         }
@@ -505,16 +545,54 @@ fn fetch_file(
         } else {
             fs::File::create(&partial)?
         };
-        let mut buffer = vec![0u8; 256 * 1024];
+        // Read on a helper thread so a silent connection cannot block Cancel: this
+        // loop waits for chunks with a short tick and checks the cancel flag and
+        // the stall deadline on every tick. A reader stuck in the socket is left
+        // to die with the connection once we drop the channel.
+        let (sender, chunks) = std::sync::mpsc::sync_channel::<Result<Vec<u8>, String>>(4);
+        std::thread::spawn(move || {
+            let mut buffer = vec![0u8; 256 * 1024];
+            loop {
+                match response.read(&mut buffer) {
+                    Ok(0) => {
+                        let _ = sender.send(Ok(Vec::new()));
+                        return;
+                    }
+                    Ok(read) => {
+                        if sender.send(Ok(buffer[..read].to_vec())).is_err() {
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        let _ = sender.send(Err(error.to_string()));
+                        return;
+                    }
+                }
+            }
+        });
+        let mut last_progress = std::time::Instant::now();
         loop {
             if cancel.load(Ordering::Relaxed) {
                 // Keep the partial file so the next attempt can resume.
                 out.sync_all()?;
                 return Err(DownloadError::Cancelled);
             }
-            let read = response
-                .read(&mut buffer)
-                .map_err(|error| DownloadError::Network(error.to_string()))?;
+            let chunk = match chunks.recv_timeout(Duration::from_millis(250)) {
+                Ok(chunk) => chunk,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if last_progress.elapsed() >= stall {
+                        out.sync_all()?;
+                        return Err(DownloadError::Network("download stalled".to_string()));
+                    }
+                    continue;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(DownloadError::Network("connection closed".to_string()));
+                }
+            };
+            last_progress = std::time::Instant::now();
+            let data = chunk.map_err(DownloadError::Network)?;
+            let read = data.len();
             if read == 0 {
                 break;
             }
@@ -524,8 +602,8 @@ fn fetch_file(
                 let _ = fs::remove_file(&partial);
                 return Err(DownloadError::Integrity(file.name.clone()));
             }
-            hasher.update(&buffer[..read]);
-            out.write_all(&buffer[..read])?;
+            hasher.update(&data);
+            out.write_all(&data)?;
             on_bytes(received);
         }
         out.sync_all()?;
@@ -737,6 +815,54 @@ mod tests {
                 sha256: sha(body),
             }],
         }
+    }
+
+    #[test]
+    fn a_stalled_download_fails_instead_of_hanging() {
+        // Sends the headers and half the body, then goes silent.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 && !line.trim().is_empty() {
+                    line.clear();
+                }
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK
+Content-Length: 100
+
+01234",
+                );
+                std::thread::sleep(std::time::Duration::from_secs(30));
+            }
+        });
+        let body = vec![b'x'; 100];
+        let server = TestServer {
+            url: format!("http://127.0.0.1:{port}/file"),
+            ranges: Arc::new(Mutex::new(Vec::new())),
+        };
+        let spec = spec_for(&server, &body);
+        let dir = tempfile::tempdir().unwrap();
+        STALL_TIMEOUT.with(|cell| cell.set(Duration::from_millis(600)));
+        let client = client();
+        let started = std::time::Instant::now();
+        let result = install(
+            dir.path(),
+            &spec,
+            &client,
+            &[],
+            true,
+            None,
+            &AtomicBool::new(false),
+            &|_| {},
+        );
+        assert!(
+            matches!(result, Err(DownloadError::Network(_))),
+            "{result:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     fn client() -> reqwest::blocking::Client {

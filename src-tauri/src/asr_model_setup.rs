@@ -182,16 +182,54 @@ pub(crate) fn asr_model_remove(id: String, state: State<'_, AppState>) -> Result
     if download::find(&id).is_none() {
         return Err("ไม่รู้จักโมเดลนี้".to_string());
     }
-    if running_id().as_deref() == Some(id.as_str()) {
+    // Hold the slot lock while deleting so a download of this model cannot start
+    // between the check and the removal.
+    let slot = RUNNING
+        .lock()
+        .map_err(|_| "download state is unavailable".to_string())?;
+    check_remove_allowed(slot.as_ref().map(|(running, _)| running.as_str()), &id)?;
+    download::remove(&state.data_root, &id).map_err(|error| error.to_string())
+}
+
+/// Refuses to remove a model while a download of that same model is running.
+fn check_remove_allowed(running: Option<&str>, id: &str) -> Result<(), String> {
+    if running == Some(id) {
         return Err("กำลังดาวน์โหลดอยู่ ยกเลิกก่อนแล้วค่อยลบ".to_string());
     }
-    download::remove(&state.data_root, &id).map_err(|error| error.to_string())
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn remove_is_refused_only_for_the_model_being_downloaded() {
+        assert!(check_remove_allowed(None, "a").is_ok());
+        assert!(check_remove_allowed(Some("b"), "a").is_ok());
+        assert!(check_remove_allowed(Some("a"), "a").is_err());
+    }
+
+    #[test]
+    fn running_slot_guard_clears_the_slot_even_when_poisoned() {
+        // Single test owns the global slot so parallel tests cannot interfere.
+        *RUNNING.lock().unwrap() = Some(("m".to_string(), Arc::new(AtomicBool::new(false))));
+        assert_eq!(running_id().as_deref(), Some("m"));
+        drop(RunningSlotGuard);
+        assert_eq!(running_id(), None);
+
+        let poisoner = std::thread::spawn(|| {
+            let mut slot = RUNNING.lock().unwrap();
+            *slot = Some(("p".to_string(), Arc::new(AtomicBool::new(false))));
+            panic!("poison the slot");
+        });
+        assert!(poisoner.join().is_err());
+        assert!(RUNNING.lock().is_err());
+        drop(RunningSlotGuard);
+        let slot = RUNNING.lock().unwrap_or_else(|p| p.into_inner());
+        assert!(slot.is_none());
+    }
 
     #[test]
     fn progress_events_are_throttled_but_boundaries_always_go_out() {

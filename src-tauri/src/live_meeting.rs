@@ -1099,12 +1099,17 @@ pub(crate) struct LiveWorker {
 /// here blocks the bounded capture-event queue and eventually the WAV writer,
 /// overflowing the realtime sample queue. The existing durable catch-up pass
 /// decodes after capture stops, including GPU profiles that fall back to CPU.
+///
+/// `realtime_cpu_engine` is true for OpenThai Edge, an ONNX model that decodes
+/// faster than real time on CPU; it needs no GPU, so a CPU-only machine still
+/// gets live Thai text.
 fn initialize_capture_decoder<T>(
     profile: &str,
     cuda_ready: bool,
+    realtime_cpu_engine: bool,
     initialize: impl FnOnce() -> Result<T, String>,
 ) -> Result<Option<T>, String> {
-    if profile != "gpu" || !cuda_ready {
+    if !realtime_cpu_engine && (profile != "gpu" || !cuda_ready) {
         return Ok(None);
     }
     initialize().map(Some)
@@ -2815,47 +2820,50 @@ fn spawn_coordinator(
         let cuda_ready = crate::REQUIRED_CUDA_DLLS
             .iter()
             .all(|dll| runtime.cuda_bin.join(dll).is_file());
-        let mut worker = match initialize_capture_decoder(&profile, cuda_ready, || {
-            let mut worker = LiveWorker::spawn(&runtime, language.as_deref())?;
-            worker.wait_ready()?;
-            Ok(worker)
-        }) {
-            Ok(Some(worker)) => {
-                emit_status(
-                    &app,
-                    &recording_id,
-                    "listening",
-                    Some("โมเดลถอดความพร้อมแล้ว".to_string()),
-                    None,
-                    None,
-                );
-                Some(worker)
-            }
-            Ok(None) => {
-                emit_status(
-                    &app,
-                    &recording_id,
-                    "listening",
-                    Some("กำลังบันทึกเสียง — โหมด CPU จะถอดความหลังหยุดบันทึก".into()),
-                    None,
-                    None,
-                );
-                None
-            }
-            Err(error) => {
-                emit_status(
-                    &app,
-                    &recording_id,
-                    "degraded",
-                    Some(format!(
-                        "ถอดสดใช้ไม่ได้ ({error}) — เสียงยังถูกบันทึกครบ และจะถอดหลังจบ"
-                    )),
-                    None,
-                    None,
-                );
-                None
-            }
-        };
+        let realtime_cpu_engine =
+            crate::live_whisper_profile(&runtime, language.as_deref()) == crate::OPENTHAI_PROFILE;
+        let mut worker =
+            match initialize_capture_decoder(&profile, cuda_ready, realtime_cpu_engine, || {
+                let mut worker = LiveWorker::spawn(&runtime, language.as_deref())?;
+                worker.wait_ready()?;
+                Ok(worker)
+            }) {
+                Ok(Some(worker)) => {
+                    emit_status(
+                        &app,
+                        &recording_id,
+                        "listening",
+                        Some("โมเดลถอดความพร้อมแล้ว".to_string()),
+                        None,
+                        None,
+                    );
+                    Some(worker)
+                }
+                Ok(None) => {
+                    emit_status(
+                        &app,
+                        &recording_id,
+                        "listening",
+                        Some("กำลังบันทึกเสียง — โหมด CPU จะถอดความหลังหยุดบันทึก".into()),
+                        None,
+                        None,
+                    );
+                    None
+                }
+                Err(error) => {
+                    emit_status(
+                        &app,
+                        &recording_id,
+                        "degraded",
+                        Some(format!(
+                            "ถอดสดใช้ไม่ได้ ({error}) — เสียงยังถูกบันทึกครบ และจะถอดหลังจบ"
+                        )),
+                        None,
+                        None,
+                    );
+                    None
+                }
+            };
 
         let mut revisioned_tracks = revisioned_context
             .as_ref()
@@ -6207,17 +6215,25 @@ mod tests {
     #[test]
     fn cpu_capture_does_not_start_blocking_decoder_even_when_gpu_falls_back() {
         for (profile, cuda_ready) in [("cpu", true), ("cpu", false), ("gpu", false)] {
-            let worker = initialize_capture_decoder(profile, cuda_ready, || -> Result<(), String> {
+            let worker = initialize_capture_decoder(profile, cuda_ready, false, || -> Result<(), String> {
                 panic!("capture must drain its bounded audio queue instead of waiting for CPU inference")
             }).unwrap();
             assert!(worker.is_none());
         }
         assert_eq!(
-            initialize_capture_decoder("gpu", true, || Ok(42)).unwrap(),
+            initialize_capture_decoder("gpu", true, false, || Ok(42)).unwrap(),
             Some(42)
         );
+        // OpenThai Edge decodes on CPU, so a CPU-only machine still gets live text.
+        for (profile, cuda_ready) in [("cpu", false), ("cpu", true), ("gpu", false)] {
+            assert_eq!(
+                initialize_capture_decoder(profile, cuda_ready, true, || Ok(7)).unwrap(),
+                Some(7)
+            );
+        }
         assert!(
-            initialize_capture_decoder::<()>("gpu", true, || Err("load failed".into())).is_err()
+            initialize_capture_decoder::<()>("gpu", true, false, || Err("load failed".into()))
+                .is_err()
         );
     }
 

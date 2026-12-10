@@ -60,5 +60,12 @@ export function liveModelNotice(models: AsrModelAvailability[] | null, language:
       ? `ยังไม่มีโมเดล OpenThai Edge ประชุมภาษาไทยจะใช้ Whisper ซึ่งช้ากว่า ดาวน์โหลดได้ที่ ${SETTINGS_PATH}`
       : `ยังไม่มีโมเดลถอดเสียงสำหรับภาษาไทย ดาวน์โหลด OpenThai Edge ได้ที่ ${SETTINGS_PATH}`;
   }
-  return turbo ? null : `ยังไม่มีโมเดล Whisper ดาวน์โหลดได้ที่ ${SETTINGS_PATH}`;
+  if (turbo) {
+    // Slim install: only Whisper turbo is present. Auto language may hear Thai,
+    // where OpenThai Edge is the better model, so suggest it.
+    return language === "auto" && !modelAvailable(models, "openthai-edge")
+      ? `ถ้าประชุมภาษาไทย แนะนำให้ดาวน์โหลดโมเดล OpenThai Edge เพื่อถอดเสียงไทยได้เร็วและแม่นกว่า ดาวน์โหลดได้ที่ ${SETTINGS_PATH}`
+      : null;
+  }
+  return `ยังไม่มีโมเดล Whisper ดาวน์โหลดได้ที่ ${SETTINGS_PATH}`;
 }

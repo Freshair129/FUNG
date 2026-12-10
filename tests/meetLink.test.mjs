@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { channelLabelForMeeting, parseMeetLink } from "../src/lib/meetLink.ts";
 
 // Spec: docs/specs/2026-12-08-google-meet-local-capture-spec.md (candidate; no requirement id assigned yet)
@@ -58,4 +59,21 @@ test("channel labels apply only when a Meet link is set and never name a person"
   assert.equal(channelLabelForMeeting("file", true), null);
   assert.equal(channelLabelForMeeting("system", false), null);
   assert.equal(channelLabelForMeeting("mic", false), null);
+});
+
+// Shared with src-tauri/src/meet_link.rs so the two parsers cannot drift apart.
+const vectors = JSON.parse(readFileSync(new URL("./fixtures/meetLinkVectors.json", import.meta.url), "utf8"));
+
+test("shared vectors: accept/reject and normalized code match the Rust parser's expectations", () => {
+  assert.ok(vectors.length > 20);
+  for (const { name, input, code } of vectors) {
+    const result = parseMeetLink(input);
+    if (code === null) {
+      assert.equal(result.ok, false, name);
+    } else {
+      assert.equal(result.ok, true, name);
+      assert.equal(result.link.code, code, name);
+      assert.equal(result.link.url, "https://meet.google.com/" + code, name);
+    }
+  }
 });

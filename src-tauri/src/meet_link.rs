@@ -113,6 +113,28 @@ mod tests {
         }
     }
 
+    /// Same vectors as `tests/meetLink.test.mjs`, so the parsers cannot drift apart.
+    #[test]
+    fn matches_the_shared_vectors_used_by_the_typescript_parser() {
+        let vectors: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../tests/fixtures/meetLinkVectors.json"))
+                .unwrap();
+        assert!(vectors.len() > 20);
+        for vector in vectors {
+            let name = vector["name"].as_str().unwrap();
+            let input = vector["input"].as_str().unwrap();
+            match vector["code"].as_str() {
+                None => assert!(parse_meet_link(input).is_err(), "{name}: must be rejected"),
+                Some(code) => {
+                    let (url, parsed) =
+                        parse_meet_link(input).unwrap_or_else(|e| panic!("{name}: {e}"));
+                    assert_eq!(parsed, code, "{name}");
+                    assert_eq!(url, format!("https://meet.google.com/{code}"), "{name}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_blank_link_means_no_link_and_a_bad_one_is_an_error() {
         assert_eq!(normalize_optional(None), Ok(None));

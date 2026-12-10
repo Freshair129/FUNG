@@ -1,7 +1,7 @@
 ---
-version: "0.1.1"
+version: "0.1.2"
 created_at: "2026-12-08"
-last_update: "2026-12-08"
+last_update: "2026-12-11"
 status: "candidate"
 superseded_by: null
 attributes:
@@ -62,9 +62,15 @@ the app data directory (`models/<id>`), and which features need it.
    fails closed. Downloads resume, cancel, show progress, and check free disk space first.
 4. Files live under the app data directory, never the install folder, so reinstall and upgrade
    keep them. Uninstall offers to delete them.
-5. Model lookup order: app data `models/<id>`, then the bundled `.venv-whisper/models/<id>`.
-   `require_bundled_whisper_model_for` gains this second location and a plain-language error
-   that names the model and points to Settings.
+5. Model lookup order (matches `src-tauri/src/lib.rs`, `prefer_installed_model` and
+   `bundled_model_complete`): the bundled `.venv-whisper/models/<id>` wins when it is
+   complete, meaning its key file exists (`model.bin` for `turbo` / `large-v3-turbo`,
+   `encoder.onnx` for OpenThai Edge). A bundled folder that is missing or incomplete, for
+   example from an interrupted staging, does not shadow a download: the model downloaded under
+   app data `models/<id>` is used instead. This fallback applies to the `turbo` and OpenThai
+   Edge profiles only; other profiles use the bundled path as before.
+   `require_bundled_whisper_model_for` returns a plain-language Thai error that names the model
+   and points to Settings › โมเดลถอดเสียง when neither location is complete.
 6. Features that need a missing model show a card with the model name, size and a link to the
    Settings download; they never start a download by themselves.
 
@@ -78,6 +84,36 @@ the app data directory (`models/<id>`), and which features need it.
 4. No Hugging Face token of the user is read or stored by this feature. A gated model is out of
    scope until the owner decides how tokens are handled (Q5).
 5. Hashes are pinned; an update changes the catalogue in a release, not at runtime.
+
+### 5.1 Proxy and TLS behaviour of downloads
+
+Read from `src-tauri/src/asr_model_download.rs` (`build_client`, `fetch_file`),
+`src-tauri/Cargo.toml` and `src-tauri/Cargo.lock` on 2026-12-11. Not exercised on a proxied or
+TLS-inspected network; no test covers either.
+
+1. Client: `reqwest::blocking::Client` (reqwest 0.12, locked at 0.12.28) with the user agent
+   `FUNG/<version>`.
+2. Proxy: the code calls neither `.proxy(...)` nor `.no_proxy()`, so reqwest's default applies:
+   the system proxy is used, read from the `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and
+   `NO_PROXY` environment variables (reqwest also reads the Windows system proxy setting;
+   that part is reqwest's documented behaviour, not verified here). FUNG has no proxy
+   setting of its own for model downloads.
+3. TLS: `Cargo.toml` sets `default-features = false` with the `rustls-tls` feature, and
+   `native-tls` is not enabled. The lockfile has `webpki-roots` and no `rustls-native-certs`,
+   so certificates are checked against the bundled Mozilla root list, not the Windows
+   certificate store. A network that re-signs HTTPS with a private corporate CA will therefore
+   fail verification until FUNG gains a way to trust that CA; no such option exists today.
+   Certificate checks are not disabled anywhere in the module.
+4. Timeouts: connect timeout 30 s (`connect_timeout`). No total deadline (`timeout(None)`),
+   because the Whisper turbo file is about 1.6 GB. A stall limit of 60 s (`READ_STALL_TIMEOUT`)
+   applies separately to the wait for response headers and to the gap between body chunks; on
+   expiry the download fails with a network error and keeps the partial file for resume.
+   Cancel is checked every 250 ms.
+5. Redirects: followed up to 5 times and only to `https` URLs on a catalogue host
+   (`ALLOWED_HOSTS`); a redirect to any other host is not followed and the download fails.
+   A proxy does not change this check, because it is applied to the URLs, not to the proxy.
+6. Logging: this module sets no proxy credentials and logs none. Credentials embedded in a
+   proxy environment variable are handled by reqwest and are not read by FUNG code.
 
 ## 6. Verification the design requires
 
@@ -116,6 +152,7 @@ uninstall offers to remove downloaded models.
 | --- | --- |
 | 0.1.0 | First proposal. |
 | 0.1.1 | Q1 to Q6 answered in chat (candidate). |
+| 0.1.2 | §4.5 lookup order aligned with code (complete bundled model first, else downloaded); §5.1 proxy and TLS behaviour added. |
 
 ## CHANGELOG
 
@@ -123,3 +160,4 @@ uninstall offers to remove downloaded models.
 | --- | --- | --- | --- | --- | --- |
 | 0.1.0 | 2026-12-08 | candidate | ASR model download design for owner review; no code authorized. | pending | Claude |
 | 0.1.1 | 2026-12-08 | candidate | Owner chat answers to Q1-Q6 recorded; still not approved for implementation. | pending | Claude |
+| 0.1.2 | 2026-12-11 | candidate | Lookup order corrected to match `lib.rs`; proxy/TLS/timeout behaviour documented from code. Status unchanged. | pending | Claude |

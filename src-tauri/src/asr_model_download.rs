@@ -308,10 +308,13 @@ pub(crate) fn installed(data_root: &Path, spec: &ModelSpec) -> bool {
         return false;
     };
     stored == spec.lock()
-        && spec
-            .files
-            .iter()
-            .all(|file| model_dir(data_root, spec.id).join(&file.name).is_file())
+        && spec.files.iter().all(|file| {
+            // Existence and pinned size only (no hashing); catches a deleted or
+            // truncated file after the marker was written.
+            fs::metadata(model_dir(data_root, spec.id).join(&file.name))
+                .map(|meta| meta.is_file() && meta.len() == file.size)
+                .unwrap_or(false)
+        })
 }
 
 pub(crate) fn status(data_root: &Path) -> Vec<ModelStatus> {
@@ -1121,6 +1124,91 @@ Content-Length: 100
             Err(DownloadError::InsufficientDisk { .. })
         ));
         assert!(server.ranges.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn installed_is_false_when_a_file_is_deleted_or_truncated() {
+        let body = vec![5u8; 50_000];
+        let server = serve(body.clone(), false);
+        let root = temp_dir("reverify");
+        let spec = spec_for(&server, &body);
+        run(&root, &spec, &AtomicBool::new(false)).unwrap();
+        assert!(installed(&root, &spec));
+        let file = model_dir(&root, "test-model").join("model.bin");
+
+        // Truncated: marker still matches but the size no longer does.
+        fs::write(&file, &body[..body.len() - 1]).unwrap();
+        assert!(!installed(&root, &spec), "truncated file");
+        assert!(downloaded_model_dir(&root, "test-model").is_none());
+
+        // Same size again is trusted (cheap check, no hashing).
+        fs::write(&file, &body).unwrap();
+        assert!(installed(&root, &spec));
+
+        // Deleted.
+        fs::remove_file(&file).unwrap();
+        assert!(!installed(&root, &spec), "deleted file");
+    }
+
+    /// Answers `/start` with a 302 to the given `Location`, and any other path with 200 "ok".
+    fn redirect_server(location: String) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                let _ = reader.read_line(&mut first);
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 && !line.trim().is_empty() {
+                    line.clear();
+                }
+                let reply = if first.starts_with("GET /start") {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                        .to_string()
+                };
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    /// Runs a GET on a helper thread so a hang fails the test instead of blocking it.
+    fn get_with_deadline(url: String) -> (u16, String) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let response = client().get(&url).send().unwrap();
+            let status = response.status().as_u16();
+            let final_url = response.url().to_string();
+            let _ = tx.send((status, final_url));
+        });
+        rx.recv_timeout(Duration::from_secs(20))
+            .expect("request did not finish in time")
+    }
+
+    #[test]
+    fn a_redirect_within_allowed_hosts_is_followed() {
+        // A relative Location resolves to the same loopback host, which is allowed.
+        let base = redirect_server("/final".to_string());
+        let (status, final_url) = get_with_deadline(format!("{base}/start"));
+        assert_eq!(status, 200);
+        assert_eq!(final_url, format!("{base}/final"));
+    }
+
+    #[test]
+    fn a_redirect_to_a_non_allowed_host_is_refused() {
+        for location in ["http://evil.example/x", "https://evil.example/x"] {
+            let base = redirect_server(location.to_string());
+            let (status, final_url) = get_with_deadline(format!("{base}/start"));
+            assert_eq!(status, 302, "{location}: redirect must not be followed");
+            assert!(final_url.starts_with(&base), "{final_url}");
+        }
     }
 
     #[test]

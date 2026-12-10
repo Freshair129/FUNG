@@ -1192,6 +1192,60 @@ Content-Length: 100
             .expect("request did not finish in time")
     }
 
+    /// Replies to every request with the given status line and no body.
+    fn status_server(status_line: &'static str) -> TestServer {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 && !line.trim().is_empty() {
+                    line.clear();
+                }
+                let reply = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        TestServer {
+            url: format!("http://127.0.0.1:{port}/file"),
+            ranges: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    #[test]
+    fn an_error_status_fails_the_download_and_installs_nothing() {
+        let body = b"0123456789".to_vec();
+        for status_line in [
+            "404 Not Found",
+            "416 Range Not Satisfiable",
+            "500 Internal Server Error",
+            "503 Service Unavailable",
+        ] {
+            let server = status_server(status_line);
+            let root = temp_dir("error-status");
+            let spec = spec_for(&server, &body);
+            let result = run(&root, &spec, &AtomicBool::new(false));
+            match result {
+                Err(DownloadError::Network(message)) => {
+                    assert!(
+                        message.contains(&status_line[..3]),
+                        "{status_line}: {message}"
+                    );
+                }
+                other => panic!("{status_line}: expected a network error, got {other:?}"),
+            }
+            assert!(!installed(&root, &spec), "{status_line}");
+            assert!(
+                downloaded_model_dir(&root, "test-model").is_none(),
+                "{status_line}"
+            );
+        }
+    }
+
     #[test]
     fn a_redirect_within_allowed_hosts_is_followed() {
         // A relative Location resolves to the same loopback host, which is allowed.

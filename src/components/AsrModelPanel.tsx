@@ -161,7 +161,7 @@ export function AsrModelPanel() {
           </div>
         ) : (
           <div className="asr-models__actions">
-            {canDownload(model.state, anyDownloading) ? (
+            {canDownload(model.state, anyDownloading, model.bundled) ? (
               <button type="button" className="asr-models__primary" onClick={() => setConfirmId(model.id)}>ดาวน์โหลด</button>
             ) : null}
             {model.state === "ready" && !downloading ? (

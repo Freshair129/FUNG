@@ -32,9 +32,13 @@ export function describeModelState(state: AsrModelState, downloading: boolean): 
   return "ยังไม่ได้ติดตั้ง";
 }
 
-/** The Download button is offered only for a pinned model that is not installed and idle. */
-export function canDownload(state: AsrModelState, anyDownloading: boolean): boolean {
-  return state === "notInstalled" && !anyDownloading;
+/**
+ * The Download button is offered only for a pinned model that is not installed
+ * and idle. A model that ships with the installer is already usable, so it is
+ * not offered a second copy.
+ */
+export function canDownload(state: AsrModelState, anyDownloading: boolean, bundled = false): boolean {
+  return state === "notInstalled" && !anyDownloading && !bundled;
 }
 
 export type AsrModelAvailability = { id: string; state: AsrModelState; bundled: boolean };

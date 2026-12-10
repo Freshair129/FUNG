@@ -26,6 +26,7 @@ test("an unpinned model says it is not ready and offers no download", () => {
   assert.equal(canDownload("ready", false), false);
   assert.equal(canDownload("notInstalled", false), true);
   assert.equal(canDownload("notInstalled", true), false);
+  assert.equal(canDownload("notInstalled", false, true), false);
   assert.equal(describeModelState("notInstalled", true), "กำลังดาวน์โหลด");
   assert.equal(describeModelState("ready", false), "ติดตั้งแล้ว");
 });

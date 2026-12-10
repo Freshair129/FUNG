@@ -71,7 +71,7 @@ test("landing page exposes a Windows download CTA and unsigned beta notice", asy
   const source = await readFile(new URL("../src/landing/LandingPage.tsx", import.meta.url), "utf8");
 
   assert.match(source, /DESKTOP_RELEASE_DOWNLOAD_URL/);
-  assert.match(source, /DESKTOP_RELEASE_SIZE_LABEL/);
+  assert.match(source, /DESKTOP_PUBLISHED_SIZE_LABEL/);
   assert.match(source, /ดาวน์โหลด FUNG สำหรับ Windows/);
   assert.match(source, /SmartScreen/);
   // The download size must come from the shared constant, not a hardcoded literal.
@@ -202,4 +202,10 @@ test("an upgrade replaces every installer-owned resource directory", async () =>
       preinstall.indexOf("CheckIfAppIsRunning") < preinstall.indexOf("RMDir"),
   );
   assert.match(preinstall, /\$\{FileExists\} "\$INSTDIR\\\$\{MAINBINARYNAME\}\.exe"/);
+});
+
+test("landing page shows the published release, not the unpublished source version", async () => {
+  const landing = await readFile(new URL("../src/landing/LandingPage.tsx", import.meta.url), "utf8");
+  assert.match(landing, /DESKTOP_PUBLISHED_VERSION/);
+  assert.doesNotMatch(landing, /DESKTOP_RELEASE_VERSION|DESKTOP_RELEASE_SIZE_LABEL/);
 });

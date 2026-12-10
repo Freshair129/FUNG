@@ -20,8 +20,8 @@ import { supabaseConfigured } from "../lib/bootstrap";
 import { supabase } from "../lib/supabase";
 import {
   DESKTOP_RELEASE_DOWNLOAD_URL,
-  DESKTOP_RELEASE_SIZE_LABEL,
-  DESKTOP_RELEASE_VERSION,
+  DESKTOP_PUBLISHED_SIZE_LABEL,
+  DESKTOP_PUBLISHED_VERSION,
 } from "../lib/release";
 import type { User } from "@supabase/supabase-js";
 import "./landing.css";
@@ -405,7 +405,7 @@ export function LandingPage() {
             <article className="demo-card demo-card-highlight">
               <small>Desktop demo</small>
               <h3>ดาวน์โหลด FUNG สำหรับ Windows</h3>
-              <p>เวอร์ชัน {DESKTOP_RELEASE_VERSION} สำหรับ Windows x64 · ขนาดดาวน์โหลดประมาณ {DESKTOP_RELEASE_SIZE_LABEL} พร้อม Live Meeting และโมเดลถอดเสียงในเครื่อง ข้อมูลเสียงไม่ต้องส่งขึ้น cloud</p>
+              <p>เวอร์ชัน {DESKTOP_PUBLISHED_VERSION} สำหรับ Windows x64 · ขนาดดาวน์โหลดประมาณ {DESKTOP_PUBLISHED_SIZE_LABEL} พร้อม Live Meeting และโมเดลถอดเสียงในเครื่อง ข้อมูลเสียงไม่ต้องส่งขึ้น cloud</p>
               <p className="release-notice">Public beta · ตัวติดตั้งยังไม่ได้เซ็นโค้ด Windows จึงอาจแสดงคำเตือน SmartScreen</p>
               <a href={DESKTOP_RELEASE_DOWNLOAD_URL}>ดาวน์โหลด FUNG สำหรับ Windows <Download size={17} /></a>
             </article>

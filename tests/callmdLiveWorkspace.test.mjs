@@ -100,6 +100,13 @@ const liveTalkMetrics = runCommonJs(
   {},
 );
 
+const routedLevelsPath = fileURLToPath(new URL("../src/lib/routedLevels.ts", import.meta.url));
+const routedLevels = runCommonJs(
+  transpile(await readFile(routedLevelsPath, "utf8"), routedLevelsPath),
+  routedLevelsPath,
+  {},
+);
+
 const meetLinkPath = fileURLToPath(new URL("../src/lib/meetLink.ts", import.meta.url));
 const meetLink = runCommonJs(
   transpile(await readFile(meetLinkPath, "utf8"), meetLinkPath),
@@ -156,6 +163,7 @@ const workspace = runCommonJs(
     "../../lib/meetingSummaries": {},
     "../../lib/routedPlanMemory": routedPlanMemory,
     "../../lib/liveTalkMetrics": liveTalkMetrics,
+    "../../lib/routedLevels": routedLevels,
     "../../lib/meetLink": meetLink,
     "../../lib/asrModels": asrModels,
     "./contracts": contracts,
@@ -494,7 +502,7 @@ test("retiring spent ids replaces them in drafts, clears validation and keeps th
 
 test("routed status keeps the labels of the plan it started with", () => {
   assert.match(workspaceSource, /labels\[source\.sourceId\] \|\| draft\?\.label\.trim\(\) \|\| source\.sourceId/);
-  assert.equal((workspaceSource.match(/<RoutedCaptureStatusView status=\{routedStatus\} drafts=\{routeDrafts\} labels=\{routedSourceLabels\} \/>/g) ?? []).length, 2);
+  assert.equal((workspaceSource.match(/<RoutedCaptureStatusView status=\{routedStatus\} drafts=\{routeDrafts\} labels=\{routedSourceLabels\} levels=\{routedLevels\} now=\{routedLevelNow\} \/>/g) ?? []).length, 2);
 });
 
 test("App supplies project creation through LiveMeetingPanel to LiveWorkspace", async () => {

@@ -12,6 +12,13 @@ import type { LiveSegmentEvent } from "../../tauri";
 import type { MeetingSummaries, SummaryRow } from "../../lib/meetingSummaries";
 import { liveModelNotice, type AsrModelAvailability } from "../../lib/asrModels";
 import { computeTalkMetrics, countSpokenCharacters } from "../../lib/liveTalkMetrics";
+import {
+  applyRoutedLevelEvent,
+  parseRoutedLevelEvent,
+  routedMeterView,
+  type RoutedLevelState,
+} from "../../lib/routedLevels";
+import { subscribeRoutedCaptureLevels } from "../../tauri";
 import { channelLabelForMeeting, parseMeetLink } from "../../lib/meetLink";
 import {
   canRestoreOver,
@@ -198,14 +205,45 @@ function routedDuration(source: RoutedCaptureStatus["sources"][number]): string 
   return source.durableCountsKnown ? `${(source.durableFrames / 48000).toFixed(2)} วินาที` : "—";
 }
 
+function routedSourceLabel(
+  source: RoutedCaptureStatus["sources"][number],
+  labels: Readonly<Record<string, string>>,
+  draft: RoutedRouteDraft | undefined,
+): string {
+  return source.kind === "microphone" ? "ไมโครโฟน" : labels[source.sourceId] || draft?.label.trim() || source.sourceId;
+}
+
+function RoutedLevelMeter({ label, level, now }: { label: string; level: RoutedLevelState[string] | undefined; now: number }) {
+  const view = routedMeterView(level, now);
+  return (
+    <span
+      className={`live-workspace__routed-meter live-workspace__routed-meter--${view.bucket}`}
+      role="meter"
+      aria-label={`ระดับเสียง ${label}`}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={view.fillPercent}
+      aria-valuetext={view.text}
+    >
+      <span className="live-workspace__routed-meter-fill" style={{ width: `${view.fillPercent}%` }} aria-hidden="true" />
+      <span className="live-workspace__routed-meter-hold" style={{ left: `${view.holdPercent}%` }} aria-hidden="true" />
+      <span className="live-workspace__routed-meter-text">{view.text}</span>
+    </span>
+  );
+}
+
 function RoutedCaptureStatusView({
   status,
   drafts,
   labels,
+  levels,
+  now,
 }: {
   status: RoutedCaptureStatus;
   drafts: RoutedRouteDraft[];
   labels: Readonly<Record<string, string>>;
+  levels: RoutedLevelState;
+  now: number;
 }) {
   return (
     <section className="live-workspace__routed-status" aria-label="สถานะการบันทึกผ่านอุปกรณ์เฉพาะ">
@@ -216,16 +254,31 @@ function RoutedCaptureStatusView({
           const draft = drafts.find((row) => row.sourceId === source.sourceId);
           return (
             <p key={`${source.sourceId}:${source.epoch}`}>
-              <strong>{source.kind === "microphone" ? "ไมโครโฟน" : labels[source.sourceId] || draft?.label.trim() || source.sourceId}</strong>
+              <strong>{routedSourceLabel(source, labels, draft)}</strong>
               {" · "}{routedSourceState(source)}
               {" · เสียงที่บันทึกได้ "}{routedDuration(source)}
             </p>
           );
         })}
         <p className="live-workspace__muted">
-          แสดงสถานะเป็นข้อความเท่านั้น — native ยังไม่มีข้อมูลระดับเสียงสำหรับ waveform
+          แถบระดับเสียงแสดงเฉพาะค่าความดัง ไม่เก็บและไม่ส่งเสียงจริง
         </p>
       </div>
+      {status.phase === "recording" ? (
+        // Deliberately outside the aria-live status block: levels change about
+        // ten times a second and must not be announced.
+        <ul className="live-workspace__routed-levels" aria-label="ระดับเสียงแต่ละแหล่ง">
+          {status.sources.filter((source) => !source.firstFailure).map((source) => {
+            const label = routedSourceLabel(source, labels, drafts.find((row) => row.sourceId === source.sourceId));
+            return (
+              <li key={`level:${source.sourceId}:${source.epoch}`}>
+                <span className="live-workspace__routed-level-label">{label}</span>
+                <RoutedLevelMeter label={label} level={levels[source.sourceId]} now={now} />
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
       {status.firstFailure ? (
         <p className="live-workspace__device-issue" role="alert">{status.firstFailure}</p>
       ) : null}
@@ -544,6 +597,8 @@ export function LiveWorkspace({
   const [routeValidationLoading, setRouteValidationLoading] = useState(false);
   const [routeError, setRouteError] = useState<string | null>(null);
   const [routedStatus, setRoutedStatus] = useState<RoutedCaptureStatus | null>(null);
+  const [routedLevels, setRoutedLevels] = useState<RoutedLevelState>({});
+  const [routedLevelNow, setRoutedLevelNow] = useState(() => performance.now());
   const [routedActive, setRoutedActive] = useState(false);
   const [routedStarting, setRoutedStarting] = useState(false);
   const [routedStopping, setRoutedStopping] = useState(false);
@@ -714,6 +769,34 @@ export function LiveWorkspace({
     });
     return () => { current = false; };
   }, []);
+
+  const routedRecordingId = routedStatus?.recordingId ?? null;
+  useEffect(() => {
+    if (!routedActive || routedStopping || !routedRecordingId) {
+      setRoutedLevels({});
+      return undefined;
+    }
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void subscribeRoutedCaptureLevels((payload) => {
+      const event = parseRoutedLevelEvent(payload, routedRecordingId);
+      if (!event) return;
+      const now = performance.now();
+      setRoutedLevels((current) => applyRoutedLevelEvent(current, event, now));
+      setRoutedLevelNow(now);
+    }).then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
+    }).catch(() => undefined);
+    // Re-render once a second so a silent or stalled source falls back to "no data".
+    const staleTimer = window.setInterval(() => setRoutedLevelNow(performance.now()), 1000);
+    return () => {
+      disposed = true;
+      unlisten?.();
+      window.clearInterval(staleTimer);
+      setRoutedLevels({});
+    };
+  }, [routedActive, routedStopping, routedRecordingId]);
 
   useEffect(() => {
     if (!routedActive || routedStopping) return undefined;
@@ -1743,7 +1826,7 @@ export function LiveWorkspace({
                     <p className="live-workspace__notice" role="status">{routedCompletedMessage}</p>
                   ) : null}
                   {routedStatus && !routeCaptureBusy ? (
-                    <RoutedCaptureStatusView status={routedStatus} drafts={routeDrafts} labels={routedSourceLabels} />
+                    <RoutedCaptureStatusView status={routedStatus} drafts={routeDrafts} labels={routedSourceLabels} levels={routedLevels} now={routedLevelNow} />
                   ) : null}
                   <button
                     type="button"
@@ -1768,7 +1851,7 @@ export function LiveWorkspace({
           ) : (
             <div className="live-workspace__capture-monitor" aria-label="เสียงที่กำลังบันทึก">
               {routeCaptureBusy && routedStatus ? (
-                <RoutedCaptureStatusView status={routedStatus} drafts={routeDrafts} labels={routedSourceLabels} />
+                <RoutedCaptureStatusView status={routedStatus} drafts={routeDrafts} labels={routedSourceLabels} levels={routedLevels} now={routedLevelNow} />
               ) : routeStatusLoading ? (
                 <p className="live-workspace__muted" role="status">กำลังตรวจสถานะการบันทึกผ่านอุปกรณ์เฉพาะ…</p>
               ) : routedStarting ? (

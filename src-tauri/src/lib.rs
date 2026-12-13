@@ -1,5 +1,6 @@
 pub mod capture_source_custody;
 pub mod capture_source_writer;
+mod routed_level;
 mod completed_source_media;
 #[cfg(windows)]
 mod native_capture_group;

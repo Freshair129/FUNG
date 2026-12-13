@@ -155,7 +155,7 @@ already chosen by another route.
 | Mode | Monitor |
 | --- | --- |
 | Standard | LiveChannelWaveform per channel (ไมโครโฟน, เสียงที่เลือก · {dev}); meter text รอสัญญาณเสียง or %; empty ยังไม่มีตัวอย่างเสียงจากช่องนี้ |
-| Routed | text status only: สถานะ · ระยะเวลา · per-source "ไมโครโฟน · พร้อมบันทึก · เสียงที่บันทึกได้ X วินาที"; note "แสดงสถานะเป็นข้อความเท่านั้น — native ยังไม่มีข้อมูลระดับเสียงสำหรับ waveform"; firstFailure; คำเตือนการบันทึก |
+| Routed | text status only: สถานะ · ระยะเวลา · per-source "ไมโครโฟน · พร้อมบันทึก · เสียงที่บันทึกได้ X วินาที"; level meter per source while recording (B-32: `role="meter"`, Thai text alternative, outside the live region) and note "แถบระดับเสียงแสดงเฉพาะค่าความดัง ไม่เก็บและไม่ส่งเสียงจริง"; firstFailure; คำเตือนการบันทึก |
 | Routed waiting | กำลังตรวจสถานะการบันทึกผ่านอุปกรณ์เฉพาะ… / กำลังเริ่มบันทึกผ่านอุปกรณ์เฉพาะ… |
 
 After routed stop (App action notices, in order of the pipeline):

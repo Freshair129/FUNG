@@ -560,6 +560,72 @@
   transition: height 100ms linear;
 }
 
+.live-workspace__routed-levels {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.live-workspace__routed-levels li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(120px, 2fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.live-workspace__routed-level-label {
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-workspace__routed-meter {
+  position: relative;
+  display: block;
+  height: 14px;
+  overflow: hidden;
+  border-radius: 999px;
+  color: var(--fung-action-primary-bg);
+  background: var(--fung-bg-inset);
+}
+
+.live-workspace__routed-meter-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: currentColor;
+  opacity: 0.86;
+}
+
+.live-workspace__routed-meter-hold {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--fung-text-primary);
+}
+
+.live-workspace__routed-meter--unknown .live-workspace__routed-meter-hold,
+.live-workspace__routed-meter--none .live-workspace__routed-meter-hold {
+  display: none;
+}
+
+.live-workspace__routed-meter--clipping {
+  color: var(--fung-status-danger-text, #b3261e);
+}
+
+/* Visible state text in the bar so colour is never the only signal. */
+.live-workspace__routed-meter-text {
+  position: relative;
+  padding-inline: 8px;
+  color: var(--fung-text-secondary);
+  font-size: 10px;
+  line-height: 14px;
+  mix-blend-mode: normal;
+}
+
 .live-workspace__waveform-empty {
   padding-inline: 8px;
   color: var(--fung-text-tertiary);

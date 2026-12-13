@@ -1492,6 +1492,15 @@ export async function captureRouteStatus(): Promise<RoutedCaptureStatus | null> 
   return invoke<RoutedCaptureStatus | null>("capture_route_status");
 }
 
+/**
+ * B-32: low-rate peak/RMS per routed source (about 10 Hz, integers only, no
+ * audio). Resolves to an unsubscribe function; a no-op outside the desktop app.
+ */
+export async function subscribeRoutedCaptureLevels(handler: (payload: unknown) => void): Promise<() => void> {
+  if (!canInvoke()) return () => undefined;
+  return listen<unknown>("capture-route-level", (event) => handler(event.payload));
+}
+
 export async function captureRouteStop(): Promise<RoutedCaptureStatus> {
   if (!canInvoke()) throw new Error("การหยุดบันทึกผ่านอุปกรณ์เฉพาะต้องรันในแอปเดสก์ท็อป");
   return invoke<RoutedCaptureStatus>("capture_route_stop");

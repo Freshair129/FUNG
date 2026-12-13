@@ -200,6 +200,9 @@ pub(crate) enum DownloadError {
         free: u64,
     },
     Network(String),
+    /// The user's proxy or extra-CA setting could not be applied. The text names the
+    /// setting only, never a proxy URL (it may hold credentials) or a path.
+    NetworkConfig(String),
     /// Size or SHA-256 did not match; the file was deleted.
     Integrity(String),
     Cancelled,
@@ -219,6 +222,7 @@ impl DownloadError {
             DownloadError::HostNotAllowed(_) => "host_not_allowed",
             DownloadError::InsufficientDisk { .. } => "insufficient_disk",
             DownloadError::Network(_) => "network",
+            DownloadError::NetworkConfig(_) => "network_config",
             DownloadError::Integrity(_) => "integrity",
             DownloadError::Cancelled => "cancelled",
             DownloadError::Io(_) => "io",
@@ -242,6 +246,9 @@ impl DownloadError {
             DownloadError::Network(_) => {
                 "การดาวน์โหลดสะดุด ลองใหม่ได้ ระบบจะดาวน์โหลดต่อจากที่ค้างไว้".to_string()
             }
+            DownloadError::NetworkConfig(_) => format!(
+                "ตั้งค่าพร็อกซีหรือใบรับรองสำหรับดาวน์โหลดไม่ถูกต้อง ตรวจค่า {PROXY_ENV} และ {CA_BUNDLE_ENV} แล้วลองใหม่"
+            ),
             DownloadError::Integrity(_) => "ไฟล์ที่ได้ไม่ตรงกับค่าตรวจสอบ จึงลบทิ้งและไม่นำมาใช้".to_string(),
             DownloadError::Cancelled => "ยกเลิกการดาวน์โหลดแล้ว".to_string(),
             DownloadError::Io(_) => "เขียนไฟล์ไม่สำเร็จ ตรวจสอบพื้นที่และสิทธิ์ของโฟลเดอร์".to_string(),
@@ -415,11 +422,86 @@ thread_local! {
     static STALL_TIMEOUT: std::cell::Cell<Duration> = const { std::cell::Cell::new(READ_STALL_TIMEOUT) };
 }
 
+/// Optional FUNG-only proxy for model downloads, e.g. `http://proxy.corp:8080`. When
+/// unset, reqwest's system proxy applies (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`,
+/// `NO_PROXY`, and the Windows system proxy). The value may hold credentials: it is
+/// never logged or put in an error.
+pub(crate) const PROXY_ENV: &str = "FUNG_DOWNLOAD_PROXY";
+/// Optional PEM file of extra trusted root CAs (a TLS-inspecting corporate CA).
+pub(crate) const CA_BUNDLE_ENV: &str = "FUNG_DOWNLOAD_CA_BUNDLE";
+
+/// Network settings of the model downloader only. The LLM loopback client in
+/// `graph_build.rs` does not use this: it stays no-proxy and no-redirect.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct NetworkConfig {
+    /// `Some` replaces the system proxy for this client.
+    pub(crate) proxy_url: Option<String>,
+    /// PEM bundle added to the trusted roots.
+    pub(crate) extra_ca_pem: Option<PathBuf>,
+    /// Also trust the operating system certificate store (Windows store on Windows).
+    pub(crate) use_os_roots: bool,
+}
+
+impl NetworkConfig {
+    /// Production settings: OS store on, plus the optional environment overrides.
+    pub(crate) fn from_env() -> Self {
+        Self::from_lookup(|name| std::env::var(name).ok())
+    }
+
+    fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self {
+        let read = |name: &str| {
+            lookup(name)
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        };
+        NetworkConfig {
+            proxy_url: read(PROXY_ENV),
+            extra_ca_pem: read(CA_BUNDLE_ENV).map(PathBuf::from),
+            use_os_roots: true,
+        }
+    }
+}
+
+/// Parses every certificate of a PEM bundle; an unreadable file, bad PEM or an empty
+/// bundle is an error, so a typo never silently falls back to the default roots.
+fn load_pem_bundle(path: &Path) -> Result<Vec<reqwest::Certificate>, DownloadError> {
+    let bytes = fs::read(path).map_err(|_| {
+        DownloadError::NetworkConfig(format!("{CA_BUNDLE_ENV}: file could not be read"))
+    })?;
+    let certs = reqwest::Certificate::from_pem_bundle(&bytes).map_err(|_| {
+        DownloadError::NetworkConfig(format!("{CA_BUNDLE_ENV}: not a valid PEM certificate bundle"))
+    })?;
+    if certs.is_empty() {
+        return Err(DownloadError::NetworkConfig(format!(
+            "{CA_BUNDLE_ENV}: no certificate found"
+        )));
+    }
+    Ok(certs)
+}
+
+/// Certificates of the OS store. Entries that fail to parse are skipped; the bundled
+/// Mozilla roots stay trusted either way, so this only ever adds trust.
+fn os_root_certs() -> Vec<reqwest::Certificate> {
+    rustls_native_certs::load_native_certs()
+        .certs
+        .iter()
+        .filter_map(|der| reqwest::Certificate::from_der(der.as_ref()).ok())
+        .collect()
+}
+
 pub(crate) fn build_client(
     hosts: &'static [&'static str],
     allow_loopback_http: bool,
 ) -> Result<reqwest::blocking::Client, DownloadError> {
-    reqwest::blocking::Client::builder()
+    build_client_with(hosts, allow_loopback_http, &NetworkConfig::from_env())
+}
+
+pub(crate) fn build_client_with(
+    hosts: &'static [&'static str],
+    allow_loopback_http: bool,
+    network: &NetworkConfig,
+) -> Result<reqwest::blocking::Client, DownloadError> {
+    let mut builder = reqwest::blocking::Client::builder()
         .user_agent(concat!("FUNG/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(std::time::Duration::from_secs(30))
         // No total deadline: a 1.6 GB file is slow on a weak link. A stalled body is
@@ -433,9 +515,28 @@ pub(crate) fn build_client(
             } else {
                 attempt.stop()
             }
-        }))
+        }));
+    // Without an explicit proxy reqwest's default system proxy applies. The redirect
+    // and host checks above work on URLs, so a proxy does not widen them.
+    if let Some(url) = network.proxy_url.as_deref() {
+        let proxy = reqwest::Proxy::all(url).map_err(|_| {
+            DownloadError::NetworkConfig(format!("{PROXY_ENV}: not a valid proxy URL"))
+        })?;
+        builder = builder.proxy(proxy);
+    }
+    if network.use_os_roots {
+        for cert in os_root_certs() {
+            builder = builder.add_root_certificate(cert);
+        }
+    }
+    if let Some(path) = network.extra_ca_pem.as_deref() {
+        for cert in load_pem_bundle(path)? {
+            builder = builder.add_root_certificate(cert);
+        }
+    }
+    builder
         .build()
-        .map_err(|error| DownloadError::Network(error.to_string()))
+        .map_err(|error| DownloadError::Network(error.without_url().to_string()))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -869,7 +970,7 @@ Content-Length: 100
     }
 
     fn client() -> reqwest::blocking::Client {
-        build_client(&[], true).unwrap()
+        build_client_with(&[], true, &NetworkConfig::default()).unwrap()
     }
 
     fn run(root: &Path, spec: &ModelSpec, cancel: &AtomicBool) -> Result<(), DownloadError> {
@@ -1274,5 +1375,222 @@ Content-Length: 100
         assert!(!model_dir(&root, "x").exists());
         assert!(!staging_dir(&root, "x").exists());
         remove(&root, "x").unwrap();
+    }
+
+    // ---- proxy and custom CA ----
+
+    fn proxy_base(server: &TestServer) -> String {
+        server.url.strip_suffix("/file").unwrap().to_string()
+    }
+
+    #[test]
+    fn network_config_reads_only_the_two_fung_settings() {
+        let config = NetworkConfig::from_lookup(|name| match name {
+            PROXY_ENV => Some("  http://proxy.example:3128 ".to_string()),
+            CA_BUNDLE_ENV => Some("C:/certs/corp.pem".to_string()),
+            _ => None,
+        });
+        assert_eq!(config.proxy_url.as_deref(), Some("http://proxy.example:3128"));
+        assert_eq!(config.extra_ca_pem, Some(PathBuf::from("C:/certs/corp.pem")));
+        assert!(config.use_os_roots);
+
+        let blank = NetworkConfig::from_lookup(|_| Some("   ".to_string()));
+        assert!(blank.proxy_url.is_none() && blank.extra_ca_pem.is_none());
+    }
+
+    #[test]
+    fn a_download_goes_through_the_configured_proxy() {
+        let body = b"model bytes through a proxy".to_vec();
+        // The proxy answers every request. The real target is a dead port, so the
+        // download can only succeed if the request was sent to the proxy.
+        let proxy = serve(body.clone(), false);
+        let target = TestServer {
+            url: "http://127.0.0.1:1/file".to_string(),
+            ranges: Arc::new(Mutex::new(Vec::new())),
+        };
+        let spec = spec_for(&target, &body);
+        let dir = tempfile::tempdir().unwrap();
+        let config = NetworkConfig {
+            proxy_url: Some(proxy_base(&proxy)),
+            ..NetworkConfig::default()
+        };
+        let proxied = build_client_with(&[], true, &config).unwrap();
+        install(dir.path(), &spec, &proxied, &[], true, None, &AtomicBool::new(false), &|_| {})
+            .unwrap();
+        assert!(installed(dir.path(), &spec));
+
+        // Without the proxy the same download fails.
+        let direct = tempfile::tempdir().unwrap();
+        let result = install(
+            direct.path(),
+            &spec,
+            &client(),
+            &[],
+            true,
+            None,
+            &AtomicBool::new(false),
+            &|_| {},
+        );
+        assert!(matches!(result, Err(DownloadError::Network(_))), "{result:?}");
+    }
+
+    #[test]
+    fn a_proxy_does_not_bypass_hash_pinning() {
+        let proxy = serve(b"tampered by the proxy".to_vec(), false);
+        let target = TestServer {
+            url: "http://127.0.0.1:1/file".to_string(),
+            ranges: Arc::new(Mutex::new(Vec::new())),
+        };
+        let spec = spec_for(&target, b"the pinned content");
+        let dir = tempfile::tempdir().unwrap();
+        let config = NetworkConfig {
+            proxy_url: Some(proxy_base(&proxy)),
+            ..NetworkConfig::default()
+        };
+        let client = build_client_with(&[], true, &config).unwrap();
+        let result =
+            install(dir.path(), &spec, &client, &[], true, None, &AtomicBool::new(false), &|_| {});
+        assert!(matches!(result, Err(DownloadError::Integrity(_))), "{result:?}");
+        assert!(!installed(dir.path(), &spec));
+    }
+
+    #[test]
+    fn a_bad_proxy_setting_fails_closed_without_echoing_credentials() {
+        let config = NetworkConfig {
+            proxy_url: Some("http://user:s3cret-pass@[bad".to_string()),
+            ..NetworkConfig::default()
+        };
+        let error = build_client_with(&[], true, &config).unwrap_err();
+        assert_eq!(error.code(), "network_config");
+        let shown = format!("{error:?} {}", error.detail());
+        assert!(!shown.contains("s3cret-pass") && !shown.contains("user:"), "{shown}");
+    }
+
+    struct TestPki {
+        ca_pem: String,
+        leaf_cert: rustls::pki_types::CertificateDer<'static>,
+        leaf_key: rustls::pki_types::PrivateKeyDer<'static>,
+    }
+
+    /// A throw-away CA and a `localhost` certificate signed by it, made per test run.
+    fn test_pki() -> TestPki {
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let mut ca_params = rcgen::CertificateParams::new(Vec::new()).unwrap();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        ca_params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "FUNG test CA");
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let leaf_key = rcgen::KeyPair::generate().unwrap();
+        let leaf_params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        let leaf = leaf_params.signed_by(&leaf_key, &ca, &ca_key).unwrap();
+        TestPki {
+            ca_pem: ca.pem(),
+            leaf_cert: leaf.der().clone(),
+            leaf_key: rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into(),
+        }
+    }
+
+    /// Serves `body` over TLS on `localhost` for up to `connections` connections.
+    fn tls_server(pki: TestPki, body: Vec<u8>, connections: usize) -> u16 {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![pki.leaf_cert], pki.leaf_key)
+            .unwrap();
+        let config = Arc::new(config);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(connections) {
+                let Ok(mut tcp) = stream else { break };
+                let Ok(mut conn) = rustls::ServerConnection::new(Arc::clone(&config)) else {
+                    continue;
+                };
+                let mut tls = rustls::Stream::new(&mut conn, &mut tcp);
+                let mut buf = [0u8; 2048];
+                // A failed handshake (untrusted client) ends this connection only.
+                if tls.read(&mut buf).is_err() {
+                    continue;
+                }
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = tls.write_all(head.as_bytes());
+                let _ = tls.write_all(&body);
+                let _ = tls.flush();
+                conn.send_close_notify();
+                let _ = conn.complete_io(&mut tcp);
+            }
+        });
+        port
+    }
+
+    fn write_pem(dir: &Path, name: &str, pem: &str) -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, pem).unwrap();
+        path
+    }
+
+    #[test]
+    fn an_extra_ca_makes_a_private_ca_server_trusted_and_nothing_else_does() {
+        let pki = test_pki();
+        let dir = tempfile::tempdir().unwrap();
+        let ca_path = write_pem(dir.path(), "corp.pem", &pki.ca_pem);
+        let port = tls_server(pki, b"hello over tls".to_vec(), 2);
+        let url = format!("https://localhost:{port}/");
+
+        // Default trust (bundled roots only): the private CA is rejected.
+        let plain = build_client_with(&[], true, &NetworkConfig::default()).unwrap();
+        assert!(plain.get(&url).send().is_err(), "private CA must not be trusted by default");
+
+        let trusting = NetworkConfig {
+            extra_ca_pem: Some(ca_path),
+            ..NetworkConfig::default()
+        };
+        let client = build_client_with(&[], true, &trusting).unwrap();
+        let response = client.get(&url).send().unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.text().unwrap(), "hello over tls");
+    }
+
+    #[test]
+    fn a_bad_ca_bundle_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let pki = test_pki();
+        let two = format!("{}{}", pki.ca_pem, test_pki().ca_pem);
+        let two_path = write_pem(dir.path(), "two.pem", &two);
+        assert_eq!(load_pem_bundle(&two_path).unwrap().len(), 2);
+
+        let garbage = write_pem(dir.path(), "garbage.pem", "this is not a certificate");
+        let empty = write_pem(dir.path(), "empty.pem", "");
+        let broken = write_pem(
+            dir.path(),
+            "broken.pem",
+            "-----BEGIN CERTIFICATE-----\n!!!not base64!!!\n-----END CERTIFICATE-----\n",
+        );
+        for path in [garbage, empty, broken, dir.path().join("missing.pem")] {
+            let config = NetworkConfig {
+                extra_ca_pem: Some(path.clone()),
+                ..NetworkConfig::default()
+            };
+            let error = build_client_with(&[], true, &config).unwrap_err();
+            assert_eq!(error.code(), "network_config", "{}", path.display());
+            let shown = format!("{error:?} {}", error.detail());
+            assert!(!shown.contains(dir.path().to_str().unwrap()), "{shown}");
+        }
+    }
+
+    #[test]
+    fn the_os_certificate_store_loads_without_breaking_the_client() {
+        // Content depends on the machine; the client must build either way.
+        let config = NetworkConfig {
+            use_os_roots: true,
+            ..NetworkConfig::default()
+        };
+        build_client_with(&[], true, &config).unwrap();
     }
 }

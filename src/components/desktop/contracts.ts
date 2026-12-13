@@ -185,6 +185,8 @@ export type RecordingRow = {
   createdAt: string;
   updatedAt: string;
   language: string | null;
+  /** How a desktop capture was started; absent on older rows and unknown values are ignored. */
+  captureScope?: "microphone" | "application_process" | null;
   channels: PlaybackChannel[];
   captureState: RecordingCaptureState;
   captureWarning?: "capture_source_fault" | null;

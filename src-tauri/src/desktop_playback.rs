@@ -5920,6 +5920,7 @@ mod routed_source_tests {
             created_at: "2026-10-29T00:00:00Z".into(),
             updated_at: "2026-10-29T00:00:00Z".into(),
             language: None,
+            capture_scope: None,
         };
         prepare_routed_playback(
             Arc::clone(&f.storage),
@@ -10446,6 +10447,7 @@ pub(crate) mod tests {
             created_at: "2026-09-17T00:00:00Z".to_string(),
             updated_at: "2026-09-17T00:00:00Z".to_string(),
             language: None,
+            capture_scope: None,
         }
     }
 

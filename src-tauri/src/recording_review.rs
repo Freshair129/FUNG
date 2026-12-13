@@ -75,6 +75,10 @@ pub(crate) struct RecordingRow {
     pub(crate) created_at: String,
     pub(crate) updated_at: String,
     pub(crate) language: Option<String>,
+    /// B-15 label: `"application_process"` or `"microphone"` (legacy rows and
+    /// unknown stored values read as `"microphone"`). Never a PID or name.
+    #[serde(default)]
+    pub(crate) capture_scope: Option<String>,
     pub(crate) channels: Vec<String>,
     pub(crate) capture_state: String,
     #[serde(default)]
@@ -112,6 +116,7 @@ pub(crate) struct RecordingStorageRow {
     pub(crate) created_at: String,
     pub(crate) updated_at: String,
     pub(crate) language: Option<String>,
+    pub(crate) capture_scope: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -793,6 +798,10 @@ fn parse_storage_row(
             .get("recordings.language")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned),
+        capture_scope: row
+            .get("recordings.capture_scope")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
     })
 }
 
@@ -966,6 +975,9 @@ fn row_to_public_with_state(
         created_at: row.created_at.clone(),
         updated_at: row.updated_at.clone(),
         language: row.language.clone(),
+        capture_scope: Some(
+            genesis_adapter::normalize_capture_scope(row.capture_scope.as_deref()).to_string(),
+        ),
         channels: recording_channels(storage, &row.identity.recording_id, &row.source)?,
         capture_state: capture_state.to_string(),
         capture_warning: capture_warning.then(|| "capture_source_fault".to_string()),
@@ -1070,6 +1082,7 @@ pub(crate) fn validate_recording_pair(
             "created_at",
             "updated_at",
             "language",
+            "capture_scope",
         ],
         vec![genesis_adapter::eq(
             "recordings",
@@ -1164,6 +1177,7 @@ pub(crate) fn desktop_recordings_list(
             "created_at",
             "updated_at",
             "language",
+            "capture_scope",
         ],
         vec![genesis_adapter::eq(
             "recordings",
@@ -1664,6 +1678,7 @@ mod tests {
                 created_at: "2026-09-17T00:00:00Z".to_string(),
                 updated_at: "2026-09-17T00:00:00Z".to_string(),
                 language: None,
+                capture_scope: None,
                 channels: vec!["file".to_string()],
                 capture_state: "inactive".to_string(),
                 capture_warning: None,
@@ -1714,6 +1729,7 @@ mod tests {
                 created_at: "2026-09-17T00:00:00Z".to_string(),
                 updated_at: "2026-09-17T00:00:00Z".to_string(),
                 language: None,
+                capture_scope: None,
                 channels: vec!["file".to_string()],
                 capture_state: "inactive".to_string(),
                 capture_warning: None,
@@ -1727,6 +1743,7 @@ mod tests {
                 created_at: "2026-09-17T00:00:01Z".to_string(),
                 updated_at: "2026-09-17T00:00:01Z".to_string(),
                 language: None,
+                capture_scope: None,
                 channels: vec!["file".to_string()],
                 capture_state: "inactive".to_string(),
                 capture_warning: None,
@@ -1787,6 +1804,7 @@ mod tests {
             created_at: "2026-09-17T00:00:00Z".to_string(),
             updated_at: "2026-09-17T00:00:00Z".to_string(),
             language: None,
+            capture_scope: None,
             channels: vec!["file".to_string()],
             capture_state: "inactive".to_string(),
             capture_warning: None,

@@ -438,6 +438,26 @@ fn startup_rows_and_failed_finalization_preserve_project_and_source_marker() {
     assert_eq!(jobs[0]["jobs.input_refs_json"], json!([recording]));
 }
 #[test]
+fn terminal_rewrite_keeps_the_stored_capture_scope() {
+    let f = fixture();
+    let recording = Uuid::new_v4().to_string();
+    let job = Uuid::new_v4().to_string();
+    start_rows(&f.storage, &f.project, &recording, &job, &f.root, None).unwrap();
+    let current = ga::capture(&f.storage, &recording).unwrap();
+    ga::commit_rows(
+        &f.storage,
+        vec![ga::upsert(
+            "recordings",
+            json!({"id":current.recording_id,"project_id":current.project_id,"source":current.source,"input_path":current.input_path,"canonical_audio_path":current.canonical_audio_path,"status":current.status,"duration_ms":current.duration_ms,"created_at":current.created_at,"updated_at":"t2","language":current.language,"capture_scope":"application_process"}),
+        )],
+    )
+    .unwrap();
+    recording_terminal(&f.storage, &recording, "partial").unwrap();
+    let row = ga::capture(&f.storage, &recording).unwrap();
+    assert_eq!(row.status, "partial");
+    assert_eq!(row.capture_scope.as_deref(), Some("application_process"));
+}
+#[test]
 fn duplicate_endpoint_and_parent_alias_are_rejected_without_native_calls() {
     let mut p = plan();
     let mut second = p.routes[0].clone();

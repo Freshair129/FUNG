@@ -137,6 +137,26 @@ test("completed recordings retain a scoped capture warning while legacy rows rem
   assert.match(sourceText, /recordingCaptureWarning\(recording\.data\)/);
 });
 
+test("Archive shows the Application badge only for the application_process capture scope", async () => {
+  const app = { ...recording(A), captureScope: "application_process" };
+  assert.equal(production.recordingCaptureScopeBadge(app), "Application");
+  assert.equal(production.recordingCaptureScopeBadge({ ...recording(A), captureScope: "microphone" }), null);
+  // Legacy rows carry no scope at all; null and unknown values show nothing.
+  assert.equal(production.recordingCaptureScopeBadge(recording(A)), null);
+  assert.equal(production.recordingCaptureScopeBadge({ ...recording(A), captureScope: null }), null);
+  assert.equal(production.recordingCaptureScopeBadge({ ...recording(A), captureScope: "future_scope" }), null);
+  // A scoped row still passes validation and round-trips through the controller.
+  const { bridge } = createBridge({ getRecording: (projectId, recordingId) => ({ ...recording({ projectId, recordingId }), captureScope: "application_process" }) });
+  const controller = new RecordingReviewController(bridge);
+  controller.syncScope(A.projectId, A);
+  await settle();
+  assert.equal(production.recordingCaptureScopeBadge(controller.snapshot.recording.data), "Application");
+  controller.dispose();
+  // The badge sits next to the existing source label in the Archive list.
+  assert.match(sourceText, /recordingCaptureScopeBadge\(item\)/);
+  assert.match(recordingReviewCssText, /recording-review__scope-badge/);
+});
+
 test("unknown capture warning metadata fails closed", async () => {
   const { bridge } = createBridge({ getRecording: () => ({ ...recording(A), captureWarning: "untrusted-value" }) });
   const controller = new RecordingReviewController(bridge);

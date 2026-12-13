@@ -469,7 +469,9 @@ fn load_pem_bundle(path: &Path) -> Result<Vec<reqwest::Certificate>, DownloadErr
         DownloadError::NetworkConfig(format!("{CA_BUNDLE_ENV}: file could not be read"))
     })?;
     let certs = reqwest::Certificate::from_pem_bundle(&bytes).map_err(|_| {
-        DownloadError::NetworkConfig(format!("{CA_BUNDLE_ENV}: not a valid PEM certificate bundle"))
+        DownloadError::NetworkConfig(format!(
+            "{CA_BUNDLE_ENV}: not a valid PEM certificate bundle"
+        ))
     })?;
     if certs.is_empty() {
         return Err(DownloadError::NetworkConfig(format!(
@@ -1390,8 +1392,14 @@ Content-Length: 100
             CA_BUNDLE_ENV => Some("C:/certs/corp.pem".to_string()),
             _ => None,
         });
-        assert_eq!(config.proxy_url.as_deref(), Some("http://proxy.example:3128"));
-        assert_eq!(config.extra_ca_pem, Some(PathBuf::from("C:/certs/corp.pem")));
+        assert_eq!(
+            config.proxy_url.as_deref(),
+            Some("http://proxy.example:3128")
+        );
+        assert_eq!(
+            config.extra_ca_pem,
+            Some(PathBuf::from("C:/certs/corp.pem"))
+        );
         assert!(config.use_os_roots);
 
         let blank = NetworkConfig::from_lookup(|_| Some("   ".to_string()));
@@ -1415,8 +1423,17 @@ Content-Length: 100
             ..NetworkConfig::default()
         };
         let proxied = build_client_with(&[], true, &config).unwrap();
-        install(dir.path(), &spec, &proxied, &[], true, None, &AtomicBool::new(false), &|_| {})
-            .unwrap();
+        install(
+            dir.path(),
+            &spec,
+            &proxied,
+            &[],
+            true,
+            None,
+            &AtomicBool::new(false),
+            &|_| {},
+        )
+        .unwrap();
         assert!(installed(dir.path(), &spec));
 
         // Without the proxy the same download fails.
@@ -1431,7 +1448,10 @@ Content-Length: 100
             &AtomicBool::new(false),
             &|_| {},
         );
-        assert!(matches!(result, Err(DownloadError::Network(_))), "{result:?}");
+        assert!(
+            matches!(result, Err(DownloadError::Network(_))),
+            "{result:?}"
+        );
     }
 
     #[test]
@@ -1448,9 +1468,20 @@ Content-Length: 100
             ..NetworkConfig::default()
         };
         let client = build_client_with(&[], true, &config).unwrap();
-        let result =
-            install(dir.path(), &spec, &client, &[], true, None, &AtomicBool::new(false), &|_| {});
-        assert!(matches!(result, Err(DownloadError::Integrity(_))), "{result:?}");
+        let result = install(
+            dir.path(),
+            &spec,
+            &client,
+            &[],
+            true,
+            None,
+            &AtomicBool::new(false),
+            &|_| {},
+        );
+        assert!(
+            matches!(result, Err(DownloadError::Integrity(_))),
+            "{result:?}"
+        );
         assert!(!installed(dir.path(), &spec));
     }
 
@@ -1463,7 +1494,10 @@ Content-Length: 100
         let error = build_client_with(&[], true, &config).unwrap_err();
         assert_eq!(error.code(), "network_config");
         let shown = format!("{error:?} {}", error.detail());
-        assert!(!shown.contains("s3cret-pass") && !shown.contains("user:"), "{shown}");
+        assert!(
+            !shown.contains("s3cret-pass") && !shown.contains("user:"),
+            "{shown}"
+        );
     }
 
     struct TestPki {
@@ -1545,7 +1579,10 @@ Content-Length: 100
 
         // Default trust (bundled roots only): the private CA is rejected.
         let plain = build_client_with(&[], true, &NetworkConfig::default()).unwrap();
-        assert!(plain.get(&url).send().is_err(), "private CA must not be trusted by default");
+        assert!(
+            plain.get(&url).send().is_err(),
+            "private CA must not be trusted by default"
+        );
 
         let trusting = NetworkConfig {
             extra_ca_pem: Some(ca_path),

@@ -305,6 +305,7 @@ pub(crate) fn persist_attribution(
             "canonical_audio_path",
             "created_at",
             "language",
+            "capture_scope",
         ],
         vec![genesis_adapter::eq(
             "recordings",
@@ -320,7 +321,9 @@ pub(crate) fn persist_attribution(
     // `input_path` are: this is a whole-row upsert, and a column it does not
     // carry is cleared. A capture that lost its language would be
     // re-transcribed with per-chunk detection on its next catch-up pass.
-    mutations.push(genesis_adapter::upsert("recordings", serde_json::json!({"id": recording_id, "project_id": project_id, "source": genesis_adapter::string(&recording, "recordings.source")?, "input_path": recording.get("recordings.input_path").cloned().unwrap_or(serde_json::Value::Null), "canonical_audio_path": genesis_adapter::string(&recording, "recordings.canonical_audio_path")?, "status": "completed", "duration_ms": duration_ms, "created_at": genesis_adapter::string(&recording, "recordings.created_at")?, "updated_at": timestamp, "language": recording.get("recordings.language").cloned().unwrap_or(serde_json::Value::Null)})));
+    // `capture_scope` is carried for the same reason: dropping it would silently
+    // remove the "Application" badge from a recording after a speaker merge.
+    mutations.push(genesis_adapter::upsert("recordings", serde_json::json!({"id": recording_id, "project_id": project_id, "source": genesis_adapter::string(&recording, "recordings.source")?, "input_path": recording.get("recordings.input_path").cloned().unwrap_or(serde_json::Value::Null), "canonical_audio_path": genesis_adapter::string(&recording, "recordings.canonical_audio_path")?, "status": "completed", "duration_ms": duration_ms, "created_at": genesis_adapter::string(&recording, "recordings.created_at")?, "updated_at": timestamp, "language": recording.get("recordings.language").cloned().unwrap_or(serde_json::Value::Null), "capture_scope": recording.get("recordings.capture_scope").cloned().unwrap_or(serde_json::Value::Null)})));
     genesis_adapter::commit_rows(storage, mutations)
 }
 
@@ -659,6 +662,46 @@ mod tests {
             .get("transcript_segments.speaker_id")
             .and_then(serde_json::Value::as_str)
             .is_some()));
+        drop(storage);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn persist_attribution_keeps_the_capture_scope_of_the_recording() {
+        let (path, storage) = open_storage();
+        crate::genesis_adapter::commit_rows(&storage, vec![
+            crate::genesis_adapter::upsert("projects", serde_json::json!({"id":"p1","name":"m","storage_path":"s","active_recording_id":null,"created_at":"t","updated_at":"t"})),
+            crate::genesis_adapter::upsert("recordings", serde_json::json!({"id":"r1","project_id":"p1","source":"microphone","input_path":null,"canonical_audio_path":"c","status":"completed","duration_ms":0,"created_at":"t","updated_at":"t","language":"th","capture_scope":"application_process"})),
+        ]).unwrap();
+        let merged = merge_participant_outputs(vec![(
+            0,
+            "Boss".to_string(),
+            WhisperOutput {
+                duration_ms: 4_000,
+                segments: vec![seg(0, 2_000, "a")],
+            },
+        )]);
+        let turns = group_turns(&merged, 1_500);
+        persist_attribution(
+            &storage, "p1", "r1", "local", "test", &merged, &turns, 4_000,
+        )
+        .unwrap();
+        let row = crate::genesis_adapter::query(
+            &storage,
+            "recordings",
+            &["source", "language", "capture_scope"],
+            vec![crate::genesis_adapter::eq(
+                "recordings",
+                "id",
+                serde_json::json!("r1"),
+            )],
+            1,
+        )
+        .unwrap()
+        .remove(0);
+        assert_eq!(row["recordings.capture_scope"], "application_process");
+        assert_eq!(row["recordings.source"], "microphone");
+        assert_eq!(row["recordings.language"], "th");
         drop(storage);
         let _ = std::fs::remove_dir_all(path);
     }

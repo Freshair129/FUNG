@@ -12,8 +12,8 @@ use crate::genesis_adapter::tests::{
 use crate::genesis_adapter::{
     canonical_data_root, commit_rows, eq, export_private_meeting_assets_for_backup_counted,
     install, is_voice_asset_purpose, local_owner_collection_scope, native_owner_backup_binding,
-    query, query_all, resolve_confirmed_speaker_names_inner, schema, schema_v19, string, upsert,
-    validate_restored_private_meeting_assets, ROSTER_COLUMNS,
+    query, query_all, resolve_confirmed_speaker_names_inner, schema_v19, schema_v20, string,
+    upsert, validate_restored_private_meeting_assets, ROSTER_COLUMNS,
 };
 use crate::meeting_intelligence_schema::{
     self, InMemoryIdentityKeyBackend, InMemoryVoiceKeyBackend, VoiceKeyBackend,
@@ -326,7 +326,7 @@ fn schema_v20_install_idempotent() {
     install(&storage).unwrap();
     install(&storage).unwrap();
     let v19 = schema_v19();
-    let v20 = schema();
+    let v20 = schema_v20();
     assert_eq!(v20.schema_version, 20);
     assert_eq!(v20.previous_version, Some(19));
     // Add-only: every v19 table is carried over unchanged.

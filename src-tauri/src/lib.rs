@@ -7958,6 +7958,7 @@ pub fn __debug_live_smoke(
         &chunks_dir.display().to_string(),
         &timestamp,
         language.as_deref(),
+        false,
     )?;
 
     // Progress must survive a killed process: append every stage to a file.

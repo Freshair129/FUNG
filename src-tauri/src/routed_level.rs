@@ -69,7 +69,9 @@ impl SourceLevelMeter {
             return;
         }
         self.0.peak.fetch_max(level.peak, Ordering::AcqRel);
-        self.0.square_sum.fetch_add(level.square_sum, Ordering::AcqRel);
+        self.0
+            .square_sum
+            .fetch_add(level.square_sum, Ordering::AcqRel);
         self.0.frames.fetch_add(level.frames, Ordering::AcqRel);
     }
 

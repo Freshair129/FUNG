@@ -629,6 +629,7 @@ fn recording_terminal(storage: &Storage, recording: &str, status: &str) -> Resul
     )
 }
 
+#[cfg(test)]
 pub(crate) fn start(
     storage: Arc<Storage>,
     project_id: String,
@@ -788,6 +789,7 @@ impl Drop for Workers {
         }
     }
 }
+#[allow(clippy::too_many_arguments)]
 fn coordinate(
     storage: Arc<Storage>,
     plan: CaptureRoutePlan,

@@ -3054,6 +3054,7 @@ export function RecordingReviewView({
                   const active =
                     selection?.projectId === item.projectId &&
                     selection.recordingId === item.id;
+                  const scopeBadge = recordingCaptureScopeBadge(item);
                   return (
                     <button
                       type="button"
@@ -3072,8 +3073,8 @@ export function RecordingReviewView({
                     >
                       <span className="recording-review__recording-row-topline">
                         <strong>{item.source || "บันทึกเสียง"}</strong>
-                        {recordingCaptureScopeBadge(item) ? (
-                          <span className="recording-review__scope-badge">{recordingCaptureScopeBadge(item)}</span>
+                        {scopeBadge ? (
+                          <span className="recording-review__scope-badge">{scopeBadge}</span>
                         ) : null}
                         <span>{formatRecordingDuration(item.durationMs)}</span>
                       </span>

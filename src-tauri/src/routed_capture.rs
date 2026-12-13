@@ -623,7 +623,7 @@ fn recording_terminal(storage: &Storage, recording: &str, status: &str) -> Resul
         storage,
         vec![ga::upsert(
             "recordings",
-            json!({"id":record.recording_id,"project_id":record.project_id,"source":record.source,"input_path":record.input_path,"canonical_audio_path":record.canonical_audio_path,"status":status,"duration_ms":record.duration_ms,"created_at":record.created_at,"updated_at":chrono::Utc::now().to_rfc3339(),"language":record.language}),
+            json!({"id":record.recording_id,"project_id":record.project_id,"source":record.source,"input_path":record.input_path,"canonical_audio_path":record.canonical_audio_path,"status":status,"duration_ms":record.duration_ms,"created_at":record.created_at,"updated_at":chrono::Utc::now().to_rfc3339(),"language":record.language,"capture_scope":record.capture_scope}),
         )],
     )
 }

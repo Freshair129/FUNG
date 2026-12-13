@@ -265,6 +265,17 @@
   font-size: 0.78rem;
 }
 
+.recording-review__recording-row-topline .recording-review__scope-badge {
+  margin-right: auto;
+  padding: 0 6px;
+  border: 1px solid var(--review-action);
+  border-radius: 999px;
+  color: var(--review-text);
+  font-family: inherit;
+  font-size: 0.7rem;
+  line-height: 1.5;
+}
+
 .recording-review__recording-row-meta {
   gap: 4px;
   margin-top: 4px;

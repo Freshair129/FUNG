@@ -360,6 +360,16 @@ export function isRecordingAnswerFor(
   );
 }
 
+/**
+ * Label for a recording started from a selected application (B-15). Only the
+ * exact `application_process` scope shows it; microphone, legacy rows with no
+ * scope and any unknown value show nothing. It says how capture was started,
+ * not that the audio is better or safer.
+ */
+export function recordingCaptureScopeBadge(row: RecordingRow): string | null {
+  return row.captureScope === "application_process" ? "Application" : null;
+}
+
 export function recordingCaptureWarning(row: RecordingRow): string | null {
   return row.captureWarning === "capture_source_fault"
     ? "พบข้อขัดข้องระหว่างบันทึกเสียง กรุณาตรวจสอบเสียงแต่ละช่องก่อนใช้งาน"
@@ -3062,6 +3072,9 @@ export function RecordingReviewView({
                     >
                       <span className="recording-review__recording-row-topline">
                         <strong>{item.source || "บันทึกเสียง"}</strong>
+                        {recordingCaptureScopeBadge(item) ? (
+                          <span className="recording-review__scope-badge">{recordingCaptureScopeBadge(item)}</span>
+                        ) : null}
                         <span>{formatRecordingDuration(item.durationMs)}</span>
                       </span>
                       <span className="recording-review__recording-row-meta">

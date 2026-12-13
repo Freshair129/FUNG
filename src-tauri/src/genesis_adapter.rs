@@ -1722,7 +1722,30 @@ fn schema_v11() -> RelationalSchemaPackage {
 }
 
 pub(crate) fn schema() -> RelationalSchemaPackage {
-    schema_v20()
+    schema_v21()
+}
+
+/// Recording capture scope (backlog B-15). Add-only: one nullable text column
+/// on `recordings`; no v1-v20 table changes. `capture_scope` records what the
+/// desktop capture was started from (`"application_process"` when a selected
+/// application started it, otherwise `"microphone"`) and never holds a
+/// process id or process name. `source` keeps meaning "how the recording
+/// entered FUNG". A row written before this carries NULL and reads as
+/// `"microphone"`; an older build reading a newer database ignores the column.
+pub(crate) fn schema_v21() -> RelationalSchemaPackage {
+    use RelationalColumnType::Text;
+    let mut package = schema_v20();
+    package.schema_version = 21;
+    package.previous_version = Some(20);
+    package.package_id = "3b7a9d14-5c0e-4f62-a8d1-2e6f90b4c721".into();
+    package
+        .tables
+        .iter_mut()
+        .find(|candidate| candidate.name == "recordings")
+        .expect("recordings must exist in the previous schema version")
+        .columns
+        .push(nullable("capture_scope", Text));
+    package
 }
 
 /// Voice identity P3 (contract `voice-identity-v1`, `schema`). Add-only: four
@@ -2397,6 +2420,7 @@ pub(crate) fn install(storage: &Storage) -> Result<(), String> {
         schema_v17(),
         schema_v18(),
         schema_v19(),
+        schema_v20(),
         schema(),
     ];
     let last_index = packages.len() - 1;
@@ -13339,6 +13363,46 @@ pub(crate) struct CaptureRecord {
     pub(crate) source: String,
     pub(crate) input_path: Option<String>,
     pub(crate) language: Option<String>,
+    /// What the desktop capture was started from (B-15). `None` for a legacy
+    /// row or an import; carried through every rewrite so it is not cleared.
+    /// Read it through [`CaptureRecord::scope`], which maps unknown values and
+    /// `None` to the legacy default.
+    pub(crate) capture_scope: Option<String>,
+}
+
+pub(crate) const CAPTURE_SCOPE_MICROPHONE: &str = "microphone";
+pub(crate) const CAPTURE_SCOPE_APPLICATION: &str = "application_process";
+
+/// Normalises a stored `capture_scope`: only `"application_process"` is
+/// recognised; NULL, empty and unknown values read as `"microphone"` (legacy).
+pub(crate) fn normalize_capture_scope(value: Option<&str>) -> &'static str {
+    match value {
+        Some(CAPTURE_SCOPE_APPLICATION) => CAPTURE_SCOPE_APPLICATION,
+        _ => CAPTURE_SCOPE_MICROPHONE,
+    }
+}
+
+impl CaptureRecord {
+    pub(crate) fn scope(&self) -> &'static str {
+        normalize_capture_scope(self.capture_scope.as_deref())
+    }
+}
+
+/// The recording's capture scope, `"microphone"` when the column is unset.
+pub(crate) fn recording_capture_scope(storage: &Storage, recording_id: &str) -> &'static str {
+    query(
+        storage,
+        "recordings",
+        &["capture_scope"],
+        vec![eq("recordings", "id", json!(recording_id))],
+        1,
+    )
+    .ok()
+    .and_then(|rows| rows.into_iter().next())
+    .map(|row| {
+        normalize_capture_scope(optional_string(&row, "recordings.capture_scope").as_deref())
+    })
+    .unwrap_or(CAPTURE_SCOPE_MICROPHONE)
 }
 
 pub(crate) fn string(row: &Value, key: &str) -> Result<String, String> {
@@ -13369,6 +13433,7 @@ pub(crate) fn capture(storage: &Storage, recording_id: &str) -> Result<CaptureRe
             "source",
             "input_path",
             "language",
+            "capture_scope",
         ],
         vec![eq("recordings", "id", json!(recording_id))],
         1,
@@ -13407,6 +13472,7 @@ pub(crate) fn capture(storage: &Storage, recording_id: &str) -> Result<CaptureRe
             .unwrap_or_else(|_| "microphone".to_string()),
         input_path: optional_string(&recording, "recordings.input_path"),
         language: optional_string(&recording, "recordings.language"),
+        capture_scope: optional_string(&recording, "recordings.capture_scope"),
     })
 }
 
@@ -13623,7 +13689,8 @@ pub(crate) fn append_capture_chunk(
                     "duration_ms": chunk.end_ms,
                     "created_at": current.created_at,
                     "updated_at": chunk.timestamp,
-                    "language": current.language
+                    "language": current.language,
+                    "capture_scope": current.capture_scope
                 }),
             ),
         ],
@@ -13650,7 +13717,8 @@ pub(crate) fn finish_capture(
                 "duration_ms": current.duration_ms,
                 "created_at": current.created_at,
                 "updated_at": timestamp,
-                "language": current.language
+                "language": current.language,
+                "capture_scope": current.capture_scope
             }),
         )],
     )?;
@@ -16355,6 +16423,7 @@ pub(crate) mod tests {
             schema_v17(),
             schema_v18(),
             schema_v19(),
+            schema_v20(),
             schema(),
         ];
         for (index, package) in chain.iter().enumerate() {
@@ -16385,6 +16454,29 @@ pub(crate) mod tests {
         };
         assert!(column_exists("recordings", "language"));
         assert!(column_exists("audio_chunks", "transcribed_at"));
+        assert!(column_exists("recordings", "capture_scope"));
+    }
+
+    #[test]
+    fn schema_v21_adds_only_the_nullable_capture_scope_column() {
+        let v20 = schema_v20();
+        let v21 = schema();
+        assert_eq!(v21.schema_version, 21);
+        assert_eq!(v21.previous_version, Some(20));
+        assert_eq!(v21.tables.len(), v20.tables.len());
+        for (old, new) in v20.tables.iter().zip(v21.tables.iter()) {
+            assert_eq!(old.name, new.name);
+            if old.name == "recordings" {
+                assert_eq!(&new.columns[..old.columns.len()], &old.columns[..]);
+                assert_eq!(new.columns.len(), old.columns.len() + 1);
+                assert_eq!(
+                    new.columns.last(),
+                    Some(&nullable("capture_scope", RelationalColumnType::Text))
+                );
+            } else {
+                assert_eq!(old, new, "{} must be unchanged", old.name);
+            }
+        }
     }
 
     #[test]
@@ -16699,7 +16791,7 @@ pub(crate) mod tests {
         .unwrap();
         install(&storage).unwrap();
         install(&storage).unwrap();
-        assert_eq!(schema().schema_version, 20);
+        assert_eq!(schema().schema_version, 21);
         assert_eq!(
             query(
                 &storage,
@@ -16827,7 +16919,7 @@ pub(crate) mod tests {
         assert_eq!(schema_v12().schema_version, 12);
         assert_eq!(schema_v13().schema_version, 13);
         assert_eq!(schema_v14().schema_version, 14);
-        assert_eq!(schema().schema_version, 20);
+        assert_eq!(schema().schema_version, 21);
         let old_runs = schema_v12()
             .tables
             .into_iter()

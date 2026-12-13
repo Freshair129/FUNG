@@ -1,7 +1,7 @@
 ---
-version: "0.1.0b"
+version: "0.2.0b"
 created_at: "2026-12-05T00:00:00+07:00,Claude,base-main"
-last_update: "2026-12-05T00:00:00+07:00,Claude"
+last_update: "2026-12-13T00:00:00+07:00,Claude"
 status: "candidate"
 superseded_by: null
 attributes:
@@ -48,24 +48,28 @@ Recommendation (proposal, not approval): **B**. It keeps `source` meaning "how i
 - Frontend: badge present for application scope, absent otherwise and for legacy rows.
 - Not required here: a real application capture (still under the PID experimental warning and issue #96).
 
-## 5. Open decisions for the owner
+## 5. Owner decisions (2026-12-13, in chat)
 
-1. Option A or B (recommendation B).
-2. Badge wording and placement; the plan only says "Archive badge".
-3. Whether routed recordings should also get an explicit scope value for symmetry (recommendation: not in this change).
+1. **Option B decided.** New nullable `recordings.capture_scope` column; `source` is unchanged. Implemented as GenesisBlockDB schema v21 (additive, one nullable text column).
+2. **Badge wording decided: "Application".** Placement (agent choice, not an owner decision, noted in the PR): next to the existing source label in each Archive list row (`RecordingReview.tsx`, `recordingCaptureScopeBadge`). It is not added to the detail header.
+3. **Routed recordings: out of scope.** They get no explicit scope value and no badge in this change; they keep `source = "routed_endpoint"`.
+
+Implementation notes: `capture_scope` is written only by `live_meeting::start_desktop_capture` (`"application_process"` when a selected application started the capture, otherwise `"microphone"`); `genesis_adapter::CaptureRecord` carries it through chunk and finish rewrites; every reader maps NULL and unknown values to `"microphone"`. The recording list exposes it as `captureScope`.
 
 ## 6. Verification status
 
-Documentation only. NOT_RUN: schema change, Rust and frontend tests, installed app. The source facts in section 1 were read from the repository at the commit current on 2026-12-05; line numbers may drift.
+Implemented on branch `feat/b15-capture-scope`. RUN: Rust unit tests for scope write with and without a selected application, chunk and finish rewrite preservation, legacy and unknown values, and the schema v21 migration; frontend tests for badge present, absent and legacy; `tsc --noEmit`. NOT_RUN: a real application capture (still under the PID experimental warning and issue #96), the installed app, a visual check of the badge, and export/MCP/backup behavior beyond leaving `source` unchanged and not adding the column to those paths.
 
 ## Version Diff
 
 | Version | Change |
 | --- | --- |
 | 0.0.0 → 0.1.0b | Initial draft for backlog B-15. |
+| 0.1.0b → 0.2.0b | Record owner decisions (option B, "Application", routed out of scope) and implementation/verification status. |
 
 ## CHANGELOG
 
 | Version | Date | Status | Summary | Commit Hash | Agent |
 | --- | --- | --- | --- | --- | --- |
 | 0.1.0b | 2026-12-05 | candidate | Draft marker spec for PID recordings; not reviewed or approved. | working-tree; base main | Claude |
+| 0.2.0b | 2026-12-13 | candidate | Owner decisions recorded; capture_scope implemented (schema v21, badge in Archive list). Not run: real application capture, installed app. | pending; base main 12d1a2b | Claude |

@@ -2658,7 +2658,16 @@ pub(crate) fn start_desktop_capture(
     manifest_path: &str,
     timestamp: &str,
     language: Option<&str>,
+    application_capture: bool,
 ) -> Result<genesis_adapter::CaptureRecord, String> {
+    // Only the scope label is stored: never the process id or process name
+    // (those stay in the audit event). Every other desktop start is
+    // "microphone", the same value a legacy row reads as.
+    let capture_scope = if application_capture {
+        genesis_adapter::CAPTURE_SCOPE_APPLICATION
+    } else {
+        genesis_adapter::CAPTURE_SCOPE_MICROPHONE
+    };
     genesis_adapter::commit_rows(
         storage,
         vec![
@@ -2678,6 +2687,7 @@ pub(crate) fn start_desktop_capture(
                     // over this audio needs the same answer, and until now
                     // the choice died with the session.
                     "language": language,
+                    "capture_scope": capture_scope,
                 }),
             ),
             genesis_adapter::upsert(
@@ -5365,6 +5375,7 @@ pub(crate) fn live_meeting_start(
         &session_dir.display().to_string(),
         &timestamp,
         language.as_deref(),
+        selected_application.is_some(),
     )
     .map_err(AppError::Genesis)?;
 
@@ -6728,6 +6739,7 @@ mod tests {
             &path.display().to_string(),
             &now(),
             Some("th"),
+            false,
         )
         .unwrap();
         assert_eq!(record.language.as_deref(), Some("th"));
@@ -6756,6 +6768,118 @@ mod tests {
         );
     }
 
+    fn start_scoped(
+        storage: &genesis_block_native::Storage,
+        path: &std::path::Path,
+        id: &str,
+        application: bool,
+    ) -> genesis_adapter::CaptureRecord {
+        seed_project(storage, &format!("{id}-project"), path);
+        start_desktop_capture(
+            storage,
+            &format!("{id}-project"),
+            id,
+            &path.display().to_string(),
+            &now(),
+            None,
+            application,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn capture_scope_is_application_only_when_a_selected_application_started_it() {
+        let (path, storage) = open_storage();
+        let app = start_scoped(&storage, &path, "scope-app", true);
+        let mic = start_scoped(&storage, &path, "scope-mic", false);
+        assert_eq!(app.scope(), "application_process");
+        assert_eq!(mic.scope(), "microphone");
+        assert_eq!(
+            genesis_adapter::recording_capture_scope(&storage, "scope-app"),
+            "application_process"
+        );
+        assert_eq!(
+            genesis_adapter::recording_capture_scope(&storage, "scope-mic"),
+            "microphone"
+        );
+        // `source` is unchanged, so export, retry routing and MCP keep seeing a
+        // plain desktop microphone recording.
+        assert_eq!(app.source, "microphone");
+        assert_eq!(mic.source, "microphone");
+    }
+
+    #[test]
+    fn capture_scope_survives_the_chunk_and_finish_rewrites() {
+        let (path, storage) = open_storage();
+        let record = start_scoped(&storage, &path, "scope-rewrite", true);
+        let chunk_path = path.join("mic-00001.wav");
+        let record = genesis_adapter::append_capture_chunk(
+            &storage,
+            &record,
+            genesis_adapter::AudioChunk {
+                id: "scope-chunk",
+                file_path: &chunk_path.display().to_string(),
+                start_ms: 0,
+                end_ms: 2000,
+                byte_size: 4,
+                checksum: "cc",
+                timestamp: &now(),
+            },
+        )
+        .unwrap();
+        assert_eq!(record.scope(), "application_process");
+        let finished = genesis_adapter::finish_capture(&storage, &record, &now()).unwrap();
+        assert_eq!(finished.scope(), "application_process");
+        assert_eq!(finished.status, "completed");
+        assert_eq!(
+            genesis_adapter::recording_capture_scope(&storage, "scope-rewrite"),
+            "application_process"
+        );
+    }
+
+    #[test]
+    fn a_legacy_or_unknown_capture_scope_reads_as_microphone() {
+        let (path, storage) = open_storage();
+        seed_project(&storage, "legacy-project", &path);
+        let timestamp = now();
+        // A row written before the column existed: no `capture_scope` key.
+        genesis_adapter::commit_rows(
+            &storage,
+            vec![
+                genesis_adapter::upsert(
+                    "recordings",
+                    serde_json::json!({
+                        "id": "legacy-rec", "project_id": "legacy-project", "source": "microphone",
+                        "input_path": null, "canonical_audio_path": "m", "status": "completed",
+                        "duration_ms": 0, "created_at": timestamp, "updated_at": timestamp,
+                    }),
+                ),
+                genesis_adapter::upsert(
+                    "recordings",
+                    serde_json::json!({
+                        "id": "future-rec", "project_id": "legacy-project", "source": "microphone",
+                        "input_path": null, "canonical_audio_path": "m", "status": "completed",
+                        "duration_ms": 0, "created_at": timestamp, "updated_at": timestamp,
+                        "capture_scope": "some_future_scope",
+                    }),
+                ),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            genesis_adapter::recording_capture_scope(&storage, "legacy-rec"),
+            "microphone"
+        );
+        assert_eq!(
+            genesis_adapter::recording_capture_scope(&storage, "future-rec"),
+            "microphone"
+        );
+        assert_eq!(
+            genesis_adapter::recording_capture_scope(&storage, "missing-rec"),
+            "microphone"
+        );
+    }
+
     #[test]
     fn a_session_started_without_a_language_reports_none_not_a_guess() {
         // "auto" is a real choice. Storing a default here would tell every
@@ -6771,6 +6895,7 @@ mod tests {
             &path.display().to_string(),
             &now(),
             None,
+            false,
         )
         .unwrap();
         assert_eq!(
@@ -6991,6 +7116,7 @@ mod tests {
             "C:/tmp/p1/live/r1",
             timestamp,
             Some("th"),
+            false,
         )
         .expect("start desktop capture");
         assert_eq!(record.status, "recording");

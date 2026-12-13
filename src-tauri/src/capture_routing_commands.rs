@@ -58,6 +58,7 @@ pub(crate) async fn capture_route_start(
     project_id: String,
     plan: CaptureRoutePlan,
     language: Option<String>,
+    app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<serde_json::Value, capture_routing::RouteStartError> {
     #[cfg(windows)]
@@ -84,12 +85,17 @@ pub(crate) async fn capture_route_start(
             }
             // Dropping a finished handle cannot release or stop a new capture.
             slot.take();
-            let session = crate::routed_capture::start(
+            // B-32: low-rate peak/RMS per source; fire-and-forget, never blocks capture.
+            let level_sink: crate::routed_level::LevelSink = std::sync::Arc::new(move |event| {
+                let _ = tauri::Emitter::emit(&app, crate::routed_level::LEVEL_EVENT_NAME, event);
+            });
+            let session = crate::routed_capture::start_with_level_sink(
                 storage,
                 project_id,
                 plan,
                 language.as_deref(),
                 guard,
+                Some(level_sink),
             )?;
             publish_started_session(
                 &mut slot,
@@ -112,7 +118,7 @@ pub(crate) async fn capture_route_start(
     }
     #[cfg(not(windows))]
     {
-        let _ = (project_id, plan, language, state);
+        let _ = (project_id, plan, language, app, state);
         Err("routed endpoint capture requires Windows".into())
     }
 }

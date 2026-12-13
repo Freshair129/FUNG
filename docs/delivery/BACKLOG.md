@@ -106,7 +106,7 @@ Appearance is not persisted; Timeline and Graph have no bottom-nav slot;
 | --- | --- | --- | --- | --- |
 | B-30 | P2 | E3b: routed capture Product MCP adapters | Codex/Lead | [E3b](../plans/2026-11-07-endpoint-first-release-plan.md) |
 | B-31 | P2 | Product MCP stages after MCP-02 | Codex/Lead | [MCP roadmap](../plans/2026-10-20-product-mcp-feature-roadmap.md) |
-| B-32 | P2 | Live waveform for routed sources (native level telemetry) | Codex/Lead | [Open gaps](../plans/2026-11-07-endpoint-first-release-plan.md) |
+| B-32 | P2 | Live level meter for routed sources (native `capture-route-level` event, ~10 Hz peak/RMS per source). Implemented in PR, awaiting running-app check (real endpoints: rate, CPU, screen reader) | Codex/Lead | [Design](../specs/2026-12-13-routed-source-level-meter-design.md), [Open gaps](../plans/2026-11-07-endpoint-first-release-plan.md) |
 | B-33 | P2 | #82 reference dashboard layout | Codex/Lead | Issue #82 |
 | B-34 | P3 | Re-plan master-plan Phases 3–5 against current truth | Lead + Owner | [Master plan](../plans/2026-08-09-fung-master-implementation-plan.md) |
 | B-36 | P3 | OpenThai2.1 ASR Edge as an opt-in CPU batch lane (draft spec 2026-12-06; owner questions Q1–Q8, license revenue gate first) | Lead + Owner | [Spec](../specs/2026-12-06-openthai-edge-asr-candidate.md) |

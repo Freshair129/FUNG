@@ -7,6 +7,7 @@ mod native_capture_group;
 mod native_capture_session_audit;
 #[cfg(windows)]
 mod routed_capture;
+mod routed_level;
 mod routed_media_access;
 #[cfg(all(test, windows))]
 #[path = "routed_native_probe.rs"]

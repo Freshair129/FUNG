@@ -2,6 +2,7 @@
 #[path = "routed_capture_state.rs"]
 mod state;
 
+use crate::routed_level::{level_event, LevelSink, SourceLevelMeter};
 use crate::{
     capture_routing::{self as routing, CaptureRoutePlan, RouteReadiness},
     capture_source_custody::{self as custody, CaptureSourceRegistration},
@@ -628,12 +629,26 @@ fn recording_terminal(storage: &Storage, recording: &str, status: &str) -> Resul
     )
 }
 
+#[cfg(test)]
 pub(crate) fn start(
     storage: Arc<Storage>,
     project_id: String,
     plan: CaptureRoutePlan,
     language: Option<&str>,
     capture_guard: Arc<NativeCaptureGuard>,
+) -> Result<RoutedCaptureHandle, routing::RouteStartError> {
+    start_with_level_sink(storage, project_id, plan, language, capture_guard, None)
+}
+
+/// Like `start`, plus an optional sink that receives one level event per
+/// `GUARD_INTERVAL` (B-32). The sink must not block; it runs on the coordinator.
+pub(crate) fn start_with_level_sink(
+    storage: Arc<Storage>,
+    project_id: String,
+    plan: CaptureRoutePlan,
+    language: Option<&str>,
+    capture_guard: Arc<NativeCaptureGuard>,
+    level_sink: Option<LevelSink>,
 ) -> Result<RoutedCaptureHandle, routing::RouteStartError> {
     canonical_uuid(&project_id)?;
     validate_plan(&plan)?;
@@ -716,6 +731,7 @@ pub(crate) fn start(
                     thread_job.clone(),
                     thread_shared.clone(),
                     &mut release,
+                    level_sink,
                 )
             }));
             if result.is_err() {
@@ -773,6 +789,7 @@ impl Drop for Workers {
         }
     }
 }
+#[allow(clippy::too_many_arguments)]
 fn coordinate(
     storage: Arc<Storage>,
     plan: CaptureRoutePlan,
@@ -781,6 +798,7 @@ fn coordinate(
     job: String,
     shared: Arc<Shared>,
     lease: &mut ReleaseGuard,
+    level_sink: Option<LevelSink>,
 ) {
     let ids = lock(&shared.status).clone();
     let mut workers = Workers {
@@ -792,6 +810,7 @@ fn coordinate(
     let expected_sources = source_count(&plan);
     let mut progress_handles: Vec<(String, WriterProgressHandle)> =
         Vec::with_capacity(expected_sources);
+    let mut level_meters: Vec<(String, SourceLevelMeter)> = Vec::with_capacity(expected_sources);
     let mut sink_faults: Vec<(String, sink::SinkFaultProbe)> = Vec::with_capacity(expected_sources);
     let execution = (|| -> Result<(), ExecutionFailure> {
         let origin = qpc()?.checked_add(ORIGIN_LEAD_HNS).ok_or("QPC overflow")?;
@@ -867,7 +886,9 @@ fn coordinate(
             let private =
                 private_spool_directory(&project_root, &ids.recording_id, &reg.id, reg.epoch)?;
             let writer = group.spawn(SourceWriterOptions::new(reg.clone()))?;
-            progress_handles.push((reg.id.clone(), writer.progress()));
+            let progress = writer.progress();
+            level_meters.push((reg.id.clone(), progress.level_meter()));
+            progress_handles.push((reg.id.clone(), progress));
             let spool = PrivateSpool::new_under_project(&project_root, &private)?;
             let (producer, receiver) = sink::packet_channel(ticket.scope().clone(), QUEUE_CAPACITY)
                 .map_err(|error| format!("sink channel: {error:?}"))?;
@@ -920,6 +941,9 @@ fn coordinate(
                     .map(|source| source.durable_frames * 1000 / u64::from(RATE))
                     .max()
                     .unwrap_or(0);
+            }
+            if let Some(sink) = &level_sink {
+                sink(level_event(&ids.recording_id, &level_meters));
             }
             thread::sleep(GUARD_INTERVAL.saturating_sub(check.elapsed()));
         }

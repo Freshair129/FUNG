@@ -1,5 +1,6 @@
 //! Trusted native exact-frame writer; no capture executor or media publisher.
 use crate::capture_source_custody::CaptureSourceRegistration;
+use crate::routed_level::{measure_packet, SourceLevelMeter};
 use genesis_block_native::Storage;
 use std::sync::Arc;
 #[derive(Clone, Debug)]
@@ -152,6 +153,7 @@ struct WriterProgress {
     durable_frames: AtomicU64,
     durable_chunks: AtomicU64,
     counts_known: AtomicBool,
+    level: SourceLevelMeter,
 }
 
 #[derive(Clone)]
@@ -170,7 +172,12 @@ impl WriterProgressHandle {
             durable_frames: AtomicU64::new(0),
             durable_chunks: AtomicU64::new(0),
             counts_known: AtomicBool::new(true),
+            level: SourceLevelMeter::default(),
         }))
+    }
+
+    pub(crate) fn level_meter(&self) -> SourceLevelMeter {
+        self.0.level.clone()
     }
 
     pub(crate) fn durable_frames(&self) -> u64 {
@@ -537,6 +544,7 @@ impl CaptureSourceWriter {
             return Err(reject_packet(f, disposition));
         }
         let end = packet.first_frame + size as i64;
+        let level = measure_packet(&packet.pcm);
         match self
             .tx
             .as_ref()
@@ -545,6 +553,7 @@ impl CaptureSourceWriter {
         {
             Ok(()) => {
                 self.next_frame = end;
+                self.progress.level_meter().record(level);
                 Ok(())
             }
             Err(TrySendError::Full(packet)) => {

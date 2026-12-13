@@ -1,7 +1,7 @@
 ---
-version: "0.1.2"
+version: "0.1.3"
 created_at: "2026-12-08"
-last_update: "2026-12-11"
+last_update: "2026-12-13"
 status: "candidate"
 superseded_by: null
 attributes:
@@ -80,30 +80,36 @@ the app data directory (`models/<id>`), and which features need it.
    URL and a `FUNG/<version>` user agent only (same as the diarization add-on).
 2. Only the hosts in the catalogue are contacted; each is added to the egress register before
    release, and `tests/egressRegister.test.mjs` must pass.
-3. HTTPS only; redirects only within the catalogue host list; no proxy credentials logged.
+3. HTTPS only; redirects only within the catalogue host list; no proxy credentials logged; extra trust (OS store, `FUNG_DOWNLOAD_CA_BUNDLE`) only adds roots, see §5.1.
 4. No Hugging Face token of the user is read or stored by this feature. A gated model is out of
    scope until the owner decides how tokens are handled (Q5).
 5. Hashes are pinned; an update changes the catalogue in a release, not at runtime.
 
 ### 5.1 Proxy and TLS behaviour of downloads
 
-Read from `src-tauri/src/asr_model_download.rs` (`build_client`, `fetch_file`),
-`src-tauri/Cargo.toml` and `src-tauri/Cargo.lock` on 2026-12-11. Not exercised on a proxied or
-TLS-inspected network; no test covers either.
+Read from `src-tauri/src/asr_model_download.rs` (`NetworkConfig`, `build_client_with`,
+`fetch_file`), `src-tauri/Cargo.toml` and `src-tauri/Cargo.lock`. Covered by unit tests with a
+local proxy and a local TLS server (no internet); not exercised on a real corporate proxy or a
+real TLS-inspecting appliance. These settings apply to the model downloader's client only; the
+LLM loopback client in `graph_build.rs` stays no-proxy and no-redirect.
 
 1. Client: `reqwest::blocking::Client` (reqwest 0.12, locked at 0.12.28) with the user agent
    `FUNG/<version>`.
-2. Proxy: the code calls neither `.proxy(...)` nor `.no_proxy()`, so reqwest's default applies:
-   the system proxy is used, read from the `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and
-   `NO_PROXY` environment variables (reqwest also reads the Windows system proxy setting;
-   that part is reqwest's documented behaviour, not verified here). FUNG has no proxy
-   setting of its own for model downloads.
-3. TLS: `Cargo.toml` sets `default-features = false` with the `rustls-tls` feature, and
-   `native-tls` is not enabled. The lockfile has `webpki-roots` and no `rustls-native-certs`,
-   so certificates are checked against the bundled Mozilla root list, not the Windows
-   certificate store. A network that re-signs HTTPS with a private corporate CA will therefore
-   fail verification until FUNG gains a way to trust that CA; no such option exists today.
-   Certificate checks are not disabled anywhere in the module.
+2. Proxy: by default reqwest's system proxy applies, read from `HTTP_PROXY`, `HTTPS_PROXY`,
+   `ALL_PROXY` and `NO_PROXY` (either case), and on Windows from the system proxy setting
+   (reqwest's documented behaviour; not verified here). Automatic configuration scripts (PAC /
+   WPAD) are not supported. The optional environment variable `FUNG_DOWNLOAD_PROXY` (for
+   example `http://proxy.corp:8080`) replaces the system proxy for model downloads only. An
+   invalid value fails closed with the code `network_config`; the proxy URL, which may hold
+   credentials, is never logged and never appears in an error.
+3. TLS trust: `rustls-tls` with the bundled Mozilla roots (`webpki-roots`), plus every
+   certificate in the operating system store (`rustls-native-certs`; the Windows certificate
+   store on Windows), so a corporate CA installed by IT is trusted. The optional environment
+   variable `FUNG_DOWNLOAD_CA_BUNDLE` points to a PEM file whose certificates are added as
+   well. A missing, unreadable, malformed or empty file fails closed with `network_config`; it
+   never falls back silently. Trust is only ever added to; certificate checks are not disabled
+   anywhere, and the pinned SHA-256 of every file is still verified, so a proxy or CA cannot
+   substitute content.
 4. Timeouts: connect timeout 30 s (`connect_timeout`). No total deadline (`timeout(None)`),
    because the Whisper turbo file is about 1.6 GB. A stall limit of 60 s (`READ_STALL_TIMEOUT`)
    applies separately to the wait for response headers and to the gap between body chunks; on
@@ -112,8 +118,8 @@ TLS-inspected network; no test covers either.
 5. Redirects: followed up to 5 times and only to `https` URLs on a catalogue host
    (`ALLOWED_HOSTS`); a redirect to any other host is not followed and the download fails.
    A proxy does not change this check, because it is applied to the URLs, not to the proxy.
-6. Logging: this module sets no proxy credentials and logs none. Credentials embedded in a
-   proxy environment variable are handled by reqwest and are not read by FUNG code.
+6. Logging: this module logs no proxy URL, credential or CA file path in errors. Credentials
+   embedded in a proxy environment variable are handled by reqwest.
 
 ## 6. Verification the design requires
 
@@ -153,6 +159,7 @@ uninstall offers to remove downloaded models.
 | 0.1.0 | First proposal. |
 | 0.1.1 | Q1 to Q6 answered in chat (candidate). |
 | 0.1.2 | §4.5 lookup order aligned with code (complete bundled model first, else downloaded); §5.1 proxy and TLS behaviour added. |
+| 0.1.3 | §5.1: OS certificate store and optional extra CA bundle trusted; optional `FUNG_DOWNLOAD_PROXY`; downloader client only. |
 
 ## CHANGELOG
 
@@ -161,3 +168,4 @@ uninstall offers to remove downloaded models.
 | 0.1.0 | 2026-12-08 | candidate | ASR model download design for owner review; no code authorized. | pending | Claude |
 | 0.1.1 | 2026-12-08 | candidate | Owner chat answers to Q1-Q6 recorded; still not approved for implementation. | pending | Claude |
 | 0.1.2 | 2026-12-11 | candidate | Lookup order corrected to match `lib.rs`; proxy/TLS/timeout behaviour documented from code. Status unchanged. | pending | Claude |
+| 0.1.3 | 2026-12-13 | candidate | Proxy and custom-CA support for the downloader documented (§5.1); behaviour implemented with unit tests. Status unchanged. | pending | Claude |

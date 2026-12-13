@@ -684,7 +684,7 @@ export type AsrModelProgressEvent = {
 export type AsrModelFinished = {
   id: string;
   ok: boolean;
-  /** not_pinned | host_not_allowed | insufficient_disk | network | integrity | cancelled | io */
+  /** not_pinned | host_not_allowed | insufficient_disk | network | network_config | integrity | cancelled | io */
   code: string | null;
   detail: string | null;
 };

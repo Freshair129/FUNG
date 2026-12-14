@@ -1960,6 +1960,7 @@ dependencies = [
 [[package]]
 name = "genesis-block-native"
 version = "0.2.10"
+source = "git+https://github.com/Freshair129/GenesisBlock.git?rev=3b61ee909769b192c8021c5dc27ecc3f38f201f7#3b61ee909769b192c8021c5dc27ecc3f38f201f7"
 dependencies = [
  "async-trait",
  "axum",

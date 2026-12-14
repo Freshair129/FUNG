@@ -1221,7 +1221,7 @@ fn restore_tolerates_dangling_voice_custody() {
     let (_, asset_id) = sample_parts(&fixture.storage, &sample_id);
     let work = tempfile::tempdir().unwrap();
     let bundle_path = work.path().join("voice.genesis");
-    fixture
+    let exported = fixture
         .storage
         .export_backup(genesis_block_native::BackupExportRequest {
             destination: bundle_path.clone(),
@@ -1231,6 +1231,7 @@ fn restore_tolerates_dangling_voice_custody() {
     Storage::restore_backup(genesis_block_native::BackupRestoreRequest {
         bundle_path,
         target_root: target.clone(),
+        expected_sha256: exported.sha256.clone(),
     })
     .unwrap();
     let restored = Storage::open(OpenOptions {
@@ -1709,7 +1710,7 @@ fn post_restore_reconcile_protects_live_keys() {
     // A second ledger restored from the same backup on the same host.
     let work = tempfile::tempdir().unwrap();
     let bundle_path = work.path().join("voice.genesis");
-    fixture
+    let exported = fixture
         .storage
         .export_backup(genesis_block_native::BackupExportRequest {
             destination: bundle_path.clone(),
@@ -1719,6 +1720,7 @@ fn post_restore_reconcile_protects_live_keys() {
     Storage::restore_backup(genesis_block_native::BackupRestoreRequest {
         bundle_path,
         target_root: target.clone(),
+        expected_sha256: exported.sha256.clone(),
     })
     .unwrap();
     let restored = Storage::open(OpenOptions {

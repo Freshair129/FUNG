@@ -16239,6 +16239,7 @@ pub(crate) mod tests {
         let restored_bundle = Storage::restore_backup(BackupRestoreRequest {
             bundle_path,
             target_root: restore_path.clone(),
+            expected_sha256: bundle.sha256.clone(),
         })
         .unwrap();
         assert_eq!(restored_bundle.sha256, bundle.sha256);

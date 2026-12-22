@@ -608,6 +608,7 @@ pub(crate) fn run_restore_job_from_envelope_with_owner(
             Storage::restore_backup(BackupRestoreRequest {
                 bundle_path: bundle_path.clone(),
                 target_root: target_root.clone(),
+                expected_sha256: expected_bundle_digest.clone(),
             })
             .map_err(|_| BackupJobError::RestoreFailed)
         })

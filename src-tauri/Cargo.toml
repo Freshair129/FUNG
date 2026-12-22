@@ -26,7 +26,7 @@ hound = "3.5"
 rtrb = "=0.4.1"
 curve25519-dalek = "4"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
-genesis-block-native = { git = "https://github.com/Freshair129/GenesisBlock.git", rev = "3b61ee909769b192c8021c5dc27ecc3f38f201f7", default-features = false, features = ["mobile"] }
+genesis-block-native = { git = "https://github.com/Freshair129/GenesisBlock.git", rev = "52a365cd8cded13030fb6f0ef30874db14f2021b", default-features = false, features = ["mobile"] }
 keyring = { version = "3", features = ["windows-native"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "multipart"] }
 rustls-native-certs = "0.8"

@@ -1,12 +1,13 @@
 [CmdletBinding()]
 param(
-    # Whisper model folders (under .venv-whisper\models) to leave out of the installer.
-    [string[]]$ExcludeModels = @('large-v3-turbo'),
+    # Model folders (under .venv-whisper\models) to leave out of the installer.
+    # By default no speech model is bundled; the app downloads them on request.
+    [string[]]$ExcludeModels = @('large-v3-turbo', 'openthai-edge'),
     # Build only the staged runtime copy and stop (no installer).
     [switch]$StageOnly
 )
 
-# Builds the NSIS installer without the large Whisper model(s).
+# Builds the NSIS installer without speech models.
 #
 # makensis is a 32-bit program. With the 1.6 GB large-v3-turbo model inside
 # .venv-whisper (2.1 GB in total) it fails with "error mmapping datablock";
@@ -16,8 +17,8 @@ param(
 # This script copies .venv-whisper to .venv-whisper-slim without the excluded
 # model folders, then builds with src-tauri\tauri.nsis-slim.conf.json, which
 # swaps the bundled runtime folder for the copy. The slim installer has no
-# Whisper turbo model: Thai live meetings use OpenThai Edge when it is staged,
-# and any feature that needs the excluded model reports that it is missing.
+# speech model: the user downloads OpenThai Edge or Whisper turbo in the app,
+# and a feature that needs a missing model reports that it is missing.
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -36,7 +37,9 @@ if (Test-Path -LiteralPath $slim) {
     Remove-Item -LiteralPath $resolvedSlim -Recurse -Force
 }
 
-$excludeDirs = @($ExcludeModels | ForEach-Object { Join-Path $runtime "models\$_" })
+# `powershell -File` hands a comma-separated list over as one string.
+$excluded = @($ExcludeModels | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$excludeDirs = @($excluded | ForEach-Object { Join-Path $runtime "models\$_" })
 $robocopyArgs = @($runtime, $slim, '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP')
 if ($excludeDirs.Count -gt 0) { $robocopyArgs += '/XD'; $robocopyArgs += $excludeDirs }
 & robocopy @robocopyArgs | Out-Null

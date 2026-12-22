@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 import {
@@ -71,7 +74,7 @@ test("landing page exposes a Windows download CTA and unsigned beta notice", asy
   const source = await readFile(new URL("../src/landing/LandingPage.tsx", import.meta.url), "utf8");
 
   assert.match(source, /DESKTOP_RELEASE_DOWNLOAD_URL/);
-  assert.match(source, /DESKTOP_RELEASE_SIZE_LABEL/);
+  assert.match(source, /DESKTOP_PUBLISHED_SIZE_LABEL/);
   assert.match(source, /ดาวน์โหลด FUNG สำหรับ Windows/);
   assert.match(source, /SmartScreen/);
   // The download size must come from the shared constant, not a hardcoded literal.
@@ -202,4 +205,45 @@ test("an upgrade replaces every installer-owned resource directory", async () =>
       preinstall.indexOf("CheckIfAppIsRunning") < preinstall.indexOf("RMDir"),
   );
   assert.match(preinstall, /\$\{FileExists\} "\$INSTDIR\\\$\{MAINBINARYNAME\}\.exe"/);
+});
+
+test("landing page shows the published release, not the unpublished source version", async () => {
+  const landing = await readFile(new URL("../src/landing/LandingPage.tsx", import.meta.url), "utf8");
+  assert.match(landing, /DESKTOP_PUBLISHED_VERSION/);
+  assert.doesNotMatch(landing, /DESKTOP_RELEASE_VERSION|DESKTOP_RELEASE_SIZE_LABEL/);
+});
+
+// The slim installer ships no speech model: each one is downloaded in the app.
+async function stageSlimRuntime(extraArgs) {
+  const repo = await mkdtemp(join(tmpdir(), "fung-slim-"));
+  try {
+    await mkdir(join(repo, "scripts"));
+    await copyFile(
+      new URL("../scripts/build_nsis_slim.ps1", import.meta.url),
+      join(repo, "scripts", "build_nsis_slim.ps1"),
+    );
+    for (const model of ["large-v3-turbo", "openthai-edge", "kept-model"]) {
+      await mkdir(join(repo, ".venv-whisper", "models", model), { recursive: true });
+      await writeFile(join(repo, ".venv-whisper", "models", model, "weights.bin"), model);
+    }
+    execFileSync(
+      "powershell",
+      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+        join(repo, "scripts", "build_nsis_slim.ps1"), "-StageOnly", ...extraArgs],
+      { stdio: "pipe" },
+    );
+    return (await readdir(join(repo, ".venv-whisper-slim", "models"))).sort();
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+}
+
+const windowsOnly = { skip: process.platform === "win32" ? false : "the installer is built on Windows" };
+
+test("the slim installer runtime leaves out every speech model by default", windowsOnly, async () => {
+  assert.deepEqual(await stageSlimRuntime([]), ["kept-model"]);
+});
+
+test("a comma-separated -ExcludeModels list is honoured through powershell -File", windowsOnly, async () => {
+  assert.deepEqual(await stageSlimRuntime(["-ExcludeModels", "openthai-edge,kept-model"]), ["large-v3-turbo"]);
 });

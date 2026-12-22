@@ -101,6 +101,28 @@ export type RoutedMeterView = {
   text: string;
 };
 
+/** Bottom of the live header meter's scale, in dBFS. */
+const LIVE_METER_FLOOR_DB = -50;
+
+/**
+ * State of a mic/system header meter. The fill is in decibels because quiet
+ * speech peaks at only a few percent of full scale. `audible` also drives the
+ * silent-mic warning, so the bar's state and the warning cannot disagree.
+ */
+export function liveMeterView(
+  sample: { levelPercent: number; waveform: readonly number[]; observedAt: number } | null,
+): { fillPercent: number; audible: boolean; text: string } {
+  if (!sample) return { fillPercent: 0, audible: false, text: "รอสัญญาณ" };
+  const peak = clampPercent(Math.max(sample.levelPercent, ...sample.waveform));
+  const db = peak > 0 ? 20 * Math.log10(peak / 100) : LIVE_METER_FLOOR_DB;
+  const audible = levelBucket(peak) !== "none";
+  return {
+    fillPercent: clampPercent((1 - db / LIVE_METER_FLOOR_DB) * 100),
+    audible,
+    text: audible ? "ได้ยินเสียง" : "เงียบ",
+  };
+}
+
 export function routedMeterView(sample: RoutedLevelSample | undefined, now: number): RoutedMeterView {
   if (!sample || now - sample.observedAt > ROUTED_LEVEL_STALE_MS) {
     return { fillPercent: 0, holdPercent: 0, bucket: "unknown", text: "ยังไม่มีข้อมูลระดับเสียง" };

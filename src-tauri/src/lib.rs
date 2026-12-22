@@ -8424,6 +8424,7 @@ pub fn run() {
                 Ok(_) => {}
                 Err(error) => eprintln!("[voice] startup reconcile failed: {error}"),
             }
+            live_meeting::warm_up_live_thai(state.whisper_runtime_clone());
             app.manage(state);
             app.manage(DesktopTrayAvailability(std::sync::atomic::AtomicBool::new(
                 false,

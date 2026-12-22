@@ -114,6 +114,13 @@ const meetLink = runCommonJs(
   {},
 );
 
+const liveLanguagePath = fileURLToPath(new URL("../src/lib/liveLanguage.ts", import.meta.url));
+const liveLanguage = runCommonJs(
+  transpile(await readFile(liveLanguagePath, "utf8"), liveLanguagePath),
+  liveLanguagePath,
+  {},
+);
+
 const asrModelsPath = fileURLToPath(new URL("../src/lib/asrModels.ts", import.meta.url));
 const asrModels = runCommonJs(
   transpile(await readFile(asrModelsPath, "utf8"), asrModelsPath),
@@ -166,6 +173,7 @@ const workspace = runCommonJs(
     "../../lib/routedLevels": routedLevels,
     "../../lib/meetLink": meetLink,
     "../../lib/asrModels": asrModels,
+    "../../lib/liveLanguage": liveLanguage,
     "./contracts": contracts,
   },
 );

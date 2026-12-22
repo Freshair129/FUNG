@@ -6,6 +6,7 @@ FUNG_OPENTHAI_TEST_MODEL, or stage it with scripts/stage_openthai_edge.ps1).
 """
 
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -15,6 +16,7 @@ import unittest
 import types
 import wave
 from pathlib import Path
+from unittest import mock
 
 # CI has no numpy: the tokenizer and model-folder tests do not need it, so a stub lets the
 # module import. Tests that run the engine need the real package and a staged model.
@@ -58,11 +60,11 @@ def _model_dir():
     return None
 
 
-def _write_wav(path, samples):
+def _write_wav(path, samples, rate=16_000):
     with wave.open(str(path), "wb") as audio:
         audio.setnchannels(1)
         audio.setsampwidth(2)
-        audio.setframerate(16_000)
+        audio.setframerate(rate)
         audio.writeframes((np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes())
     return str(path)
 
@@ -92,6 +94,30 @@ class ModelDirectoryTests(unittest.TestCase):
                 openthai_edge.validate_model_dir(directory)
 
 
+@unittest.skipUnless(np is not None, "numpy is not installed")
+class SilenceGateTests(unittest.TestCase):
+    class ReachedModel(Exception):
+        pass
+
+    def _engine(self):
+        engine = object.__new__(openthai_edge.OpenThaiEdge)
+
+        def features(_audio):
+            raise self.ReachedModel()
+
+        engine.features = features
+        return engine
+
+    def test_quiet_speech_level_audio_reaches_the_model(self):
+        # A far or weak microphone records speech at RMS 0.0003-0.0006.
+        quiet = (np.random.RandomState(1).randn(64_000) * 0.0003).astype(np.float32)
+        with self.assertRaises(self.ReachedModel):
+            self._engine().transcribe_piece(quiet)
+
+    def test_digital_silence_skips_the_model(self):
+        self.assertEqual(self._engine().transcribe_piece(np.zeros(64_000, np.float32)), "")
+
+
 @unittest.skipUnless(_model_dir(), "OpenThai Edge model is not staged")
 class EngineTests(unittest.TestCase):
     @classmethod
@@ -111,6 +137,91 @@ class EngineTests(unittest.TestCase):
             self.assertGreaterEqual(start_ms, last_end)
             last_end = end_ms
         self.assertLessEqual(last_end, 70_000 + 100)
+
+
+def _has_decoder():
+    return np is not None and importlib.util.find_spec("faster_whisper") is not None
+
+
+@unittest.skipUnless(_has_decoder(), "numpy and faster_whisper are not installed")
+class LiveWorkerRecordedRateTests(unittest.TestCase):
+    """Live capture writes chunks at the device rate (usually 48 kHz), not 16 kHz."""
+
+    def _serve(self, requests):
+        class FakeEngine:
+            sizes = []
+
+            def __init__(self, _model):
+                pass
+
+            def transcribe_piece(self, audio):
+                self.sizes.append(len(audio))
+                return "x"
+
+        stdin = io.TextIOWrapper(
+            io.BytesIO("".join(json.dumps(r) + "\n" for r in requests).encode()), encoding="utf-8"
+        )
+        stdout = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        stderr = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        import transcribe_openthai_live as worker
+
+        with mock.patch.object(worker, "OpenThaiEdge", FakeEngine), mock.patch.object(
+            sys, "argv", ["worker", "--model", "unused"]
+        ), mock.patch.object(sys, "stdin", stdin), mock.patch.object(sys, "stdout", stdout), mock.patch.object(
+            sys, "stderr", stderr
+        ):
+            self.assertEqual(worker.main(), 0)
+            stdout.flush()
+        lines = [json.loads(line) for line in stdout.buffer.getvalue().decode().splitlines()]
+        return lines[1:], FakeEngine.sizes
+
+    def test_48_khz_wav_is_resampled_without_loading_faster_whisper(self):
+        # Importing faster_whisper (ctranslate2) inside the app's worker has
+        # hung for minutes, so no live text appeared during a meeting.
+        probe = (
+            "import sys; sys.path.insert(0, sys.argv[1]); import openthai_edge as o;"
+            "a = o.decode_any_audio(sys.argv[2]); print(len(a), 'faster_whisper' in sys.modules)"
+        )
+        scripts = str(Path(openthai_edge.__file__).parent)
+        with tempfile.TemporaryDirectory() as directory:
+            chunk = _write_wav(Path(directory) / "mic.wav", np.full(48_000, 0.1), 48_000)
+            done = subprocess.run(
+                [sys.executable, "-B", "-c", probe, scripts, chunk],
+                capture_output=True, text=True, check=True, timeout=600,
+            )
+        self.assertEqual(done.stdout.split(), ["16000", "False"])
+
+    def test_resampling_keeps_speech_band_and_removes_aliases(self):
+        seconds = np.arange(48_000) / 48_000
+        with tempfile.TemporaryDirectory() as directory:
+            for hertz, expected in ((1_000, 0.354), (12_000, 0.0)):
+                tone = 0.5 * np.sin(2 * np.pi * hertz * seconds)
+                path = _write_wav(Path(directory) / f"{hertz}.wav", tone, 48_000)
+                got = openthai_edge.rms(openthai_edge.decode_any_audio(path))
+                self.assertAlmostEqual(got, expected, delta=0.01)
+
+    def test_48_khz_chunk_and_window_keep_source_duration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            chunk = _write_wav(Path(directory) / "mic-00001.wav", np.full(48_000 * 8, 0.1), 48_000)
+            fragments = [
+                {
+                    "path": _write_wav(Path(directory) / f"mic-f{i}.wav", np.full(96_000, 0.1), 48_000),
+                    "fragmentStartMs": i * 2000,
+                    "fragmentEndMs": (i + 1) * 2000,
+                    "clipStartMs": i * 2000,
+                    "clipEndMs": (i + 1) * 2000,
+                }
+                for i in range(2)
+            ]
+            window = {"id": "w", "startMs": 0, "endMs": 4000, "fragments": fragments}
+            responses, sizes = self._serve(
+                [{"id": "a", "path": chunk, "startMs": 8000}, {"id": "b", "window": window}]
+            )
+        self.assertEqual([r.get("error") for r in responses], [None, None])
+        self.assertEqual(sizes, [128_000, 64_000])
+        self.assertEqual(responses[0]["startMs"], 8000)
+        self.assertEqual([(s["startMs"], s["endMs"]) for s in responses[0]["segments"]], [(0, 8000)])
+        self.assertEqual([(s["startMs"], s["endMs"]) for s in responses[1]["segments"]], [(0, 4000)])
 
 
 @unittest.skipUnless(_model_dir(), "OpenThai Edge model is not staged")

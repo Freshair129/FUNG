@@ -7,6 +7,7 @@ import {
   applyRoutedLevelEvent,
   clampPercent,
   levelBucket,
+  liveMeterView,
   parseRoutedLevelEvent,
   routedMeterView,
 } from "../src/lib/routedLevels.ts";
@@ -97,4 +98,42 @@ test("live workspace renders the meter outside the aria-live block", () => {
   const statusBlock = source.slice(source.indexOf('<div role="status" aria-live="polite">'));
   const closeIndex = statusBlock.indexOf("</div>");
   assert.ok(!statusBlock.slice(0, closeIndex).includes("RoutedLevelMeter"));
+});
+
+const live = (peak) => liveMeterView({ levelPercent: 0, waveform: [0, peak], observedAt: 10 });
+
+test("live header meter is decibel scaled so quiet speech moves the bar", () => {
+  assert.equal(live(100).fillPercent, 100); // 0 dBFS
+  assert.equal(live(10).fillPercent, 60); // -20 dBFS
+  assert.equal(live(3).fillPercent, 39); // about -30 dBFS
+  assert.equal(live(0).fillPercent, 0);
+});
+
+test("live header meter state is what the silent-mic warning uses", () => {
+  assert.deepEqual(live(3), { fillPercent: 39, audible: true, text: "ได้ยินเสียง" });
+  assert.deepEqual(live(2), { fillPercent: 32, audible: false, text: "เงียบ" });
+  assert.deepEqual(liveMeterView(null), { fillPercent: 0, audible: false, text: "รอสัญญาณ" });
+  const source = readFileSync(new URL("../src/components/desktop/LiveWorkspace.tsx", import.meta.url), "utf8");
+  assert.match(source, /liveMeterView\(liveAudioLevels\.mic\)\.audible/);
+});
+
+test("live header meter has its own readable style with the text outside the bar", () => {
+  const css = readFileSync(new URL("../src/components/desktop/LiveWorkspace.css", import.meta.url), "utf8");
+  const rule = (name) => css.match(new RegExp(`\\.${name} \\{([^}]*)\\}`))?.[1] ?? "";
+  assert.match(rule("live-workspace__header-meter"), /minmax\(260px, /);
+  assert.match(rule("live-workspace__header-meter"), /line-height: 1\.6/);
+  assert.match(rule("live-workspace__header-meter-bar"), /border: 1px solid/);
+  const source = readFileSync(new URL("../src/components/desktop/LiveWorkspace.tsx", import.meta.url), "utf8");
+  const header = source.slice(source.indexOf('<header className="live-workspace__header">'), source.indexOf("</header>"));
+  assert.ok(!header.includes("routed-meter"));
+});
+
+test("the header meters each channel and warns about a silent mic outside the aria-live status", () => {
+  const source = readFileSync(new URL("../src/components/desktop/LiveWorkspace.tsx", import.meta.url), "utf8");
+  const header = source.slice(source.indexOf('<header className="live-workspace__header">'), source.indexOf("</header>"));
+  assert.match(header, /aria-label="ระดับเสียงที่กำลังรับ"/);
+  assert.match(header, /ยังไม่ได้ยินเสียงจากไมค์ — ตรวจปุ่มปิดไมค์และอุปกรณ์ที่เลือก/);
+  const statusBlock = header.slice(header.indexOf('className="live-workspace__status"'));
+  assert.ok(!statusBlock.slice(0, statusBlock.indexOf("</div>")).includes("LiveHeaderMeter"));
+  assert.match(source, /MIC_SILENCE_WARNING_MS = 5000/);
 });

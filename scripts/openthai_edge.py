@@ -24,7 +24,9 @@ import numpy as np
 
 SAMPLE_RATE = 16000
 # Below this RMS (full scale = 1.0) a piece is treated as digital silence.
-SILENCE_RMS = 0.0015
+# Keep it near zero: a weak microphone records real speech at 0.0003-0.0006,
+# and the model itself returns no text for noise and hum.
+SILENCE_RMS = 0.0001
 # Batch windows: long audio is cut near quiet points so words are not split.
 BATCH_WINDOW_S = 30.0
 BATCH_SEARCH_S = 3.0
@@ -268,13 +270,41 @@ def read_wav_16k_mono(path: str) -> np.ndarray:
     return np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
 
 
+def _resample(samples: np.ndarray, source_rate: int) -> np.ndarray:
+    """Windowed-sinc low-pass, then pick the 16 kHz sample positions."""
+    if source_rate == SAMPLE_RATE or samples.size == 0:
+        return samples
+    cutoff = SAMPLE_RATE / source_rate
+    if cutoff < 1:
+        half = int(np.ceil(16 / cutoff))
+        taps = np.sinc(cutoff * np.arange(-half, half + 1)) * np.hamming(2 * half + 1)
+        taps /= taps.sum()
+        samples = np.convolve(samples, taps)[half : half + samples.size]
+    count = int(round(samples.size * cutoff))
+    positions = np.arange(count) / cutoff
+    return np.interp(positions, np.arange(samples.size), samples).astype(np.float32)
+
+
 def decode_any_audio(path: str) -> np.ndarray:
-    """16 kHz mono float32 from any media file, using the staged decoder."""
+    """16 kHz mono float32 from any media file.
+
+    16-bit PCM WAV (what live capture writes) is handled here; importing the
+    staged decoder for it has hung the live worker inside the app.
+    """
     if path.lower().endswith(".wav"):
+        import wave
+
         try:
-            return read_wav_16k_mono(path)
-        except ValueError:
-            pass
+            with wave.open(path, "rb") as source:
+                if source.getsampwidth() == 2:
+                    channels, rate = source.getnchannels(), source.getframerate()
+                    raw = source.readframes(source.getnframes())
+                    audio = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+                    if channels > 1:
+                        audio = audio.reshape(-1, channels).mean(axis=1)
+                    return _resample(audio, rate)
+        except (wave.Error, EOFError):
+            pass  # not plain PCM: let the staged decoder try
     from faster_whisper.audio import decode_audio
 
     return np.asarray(decode_audio(path, sampling_rate=SAMPLE_RATE), dtype=np.float32)

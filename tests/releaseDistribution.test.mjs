@@ -247,3 +247,60 @@ test("the slim installer runtime leaves out every speech model by default", wind
 test("a comma-separated -ExcludeModels list is honoured through powershell -File", windowsOnly, async () => {
   assert.deepEqual(await stageSlimRuntime(["-ExcludeModels", "openthai-edge,kept-model"]), ["large-v3-turbo"]);
 });
+
+// Thousands of small files make the installer slow, so files that the app
+// never loads are left out of the staged copy.
+test("the slim installer runtime leaves out caches, library tests and build-only files", windowsOnly, async () => {
+  const repo = await mkdtemp(join(tmpdir(), "fung-slim-trim-"));
+  const lib = join(".venv-whisper", "Lib", "site-packages", "pkg");
+  const kept = ["__init__.py", "native.pyd", join("testing", "__init__.py")];
+  const dropped = [
+    join("__pycache__", "__init__.cpython-311.pyc"),
+    join("tests", "test_pkg.py"),
+    "__init__.pyi",
+    "native.pxd",
+    "native.h",
+    "native.c",
+    "solver.f",
+    "solver.f90",
+    "native.lib",
+    "native.pdb",
+  ];
+  try {
+    await mkdir(join(repo, "scripts"));
+    await copyFile(
+      new URL("../scripts/build_nsis_slim.ps1", import.meta.url),
+      join(repo, "scripts", "build_nsis_slim.ps1"),
+    );
+    for (const file of [...kept, ...dropped]) {
+      await mkdir(join(repo, lib, file, ".."), { recursive: true });
+      await writeFile(join(repo, lib, file), file);
+    }
+    execFileSync(
+      "powershell",
+      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+        join(repo, "scripts", "build_nsis_slim.ps1"), "-StageOnly"],
+      { stdio: "pipe" },
+    );
+    const staged = join(repo, ".venv-whisper-slim", "Lib", "site-packages", "pkg");
+    const present = async (file) => readFile(join(staged, file)).then(() => true, () => false);
+    for (const file of kept) assert.equal(await present(file), true, `${file} must be shipped`);
+    for (const file of dropped) assert.equal(await present(file), false, `${file} must be left out`);
+    // The source runtime is never trimmed.
+    for (const file of dropped) await readFile(join(repo, lib, file));
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+// Python writes __pycache__ beside its modules at run time. The installer no
+// longer lists those files, so the uninstaller has to remove them itself.
+test("uninstall removes the installer-owned folders that Python writes caches into", async () => {
+  const hooks = await readFile(new URL("../src-tauri/windows/installer-hooks.nsh", import.meta.url), "utf8");
+  const postuninstall = hooks.slice(hooks.indexOf("!macro NSIS_HOOK_POSTUNINSTALL"));
+  assert.ok(postuninstall.startsWith("!macro NSIS_HOOK_POSTUNINSTALL"), "post-uninstall hook is missing");
+  for (const folder of [".venv-whisper", "knowledge-parser-runtime", "scripts"]) {
+    assert.ok(postuninstall.includes(`RMDir /r "$INSTDIR\\${folder}"`), `${folder} must be removed`);
+  }
+  assert.doesNotMatch(postuninstall, /RMDir \/r "\$INSTDIR"/);
+});

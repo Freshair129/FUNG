@@ -246,6 +246,11 @@
   line-height: 1.4;
 }
 
+.settings-drawer__footer > .settings-drawer__version {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
 .settings-loading {
   margin: 0;
   color: var(--fung-text-secondary);

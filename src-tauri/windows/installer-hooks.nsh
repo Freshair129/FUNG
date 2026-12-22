@@ -19,3 +19,14 @@
     RMDir /r "$INSTDIR\scripts"
   ${EndIf}
 !macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  ; Python writes __pycache__ beside its modules at run time. The installer does
+  ; not list those files, so the same installer-owned folders are removed here.
+  ${If} $INSTDIR != ""
+    RMDir /r "$INSTDIR\.venv-whisper"
+    RMDir /r "$INSTDIR\knowledge-parser-runtime"
+    RMDir /r "$INSTDIR\scripts"
+    RMDir "$INSTDIR"
+  ${EndIf}
+!macroend

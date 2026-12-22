@@ -41,7 +41,16 @@ if (Test-Path -LiteralPath $slim) {
 $excluded = @($ExcludeModels | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $excludeDirs = @($excluded | ForEach-Object { Join-Path $runtime "models\$_" })
 $robocopyArgs = @($runtime, $slim, '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP')
-if ($excludeDirs.Count -gt 0) { $robocopyArgs += '/XD'; $robocopyArgs += $excludeDirs }
+
+# Thousands of small files make the installer slow to unpack and scan, so the
+# copy also leaves out what the app never loads: bytecode caches (Python writes
+# them again on first use), library test suites, and files only used to compile
+# or type-check a package. `testing` folders stay: they are public modules.
+$excludeDirs += @('__pycache__', 'tests')
+$robocopyArgs += '/XF'
+$robocopyArgs += @('*.pyi', '*.pxd', '*.h', '*.c', '*.f', '*.f90', '*.lib', '*.pdb')
+$robocopyArgs += '/XD'
+$robocopyArgs += $excludeDirs
 & robocopy @robocopyArgs | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy failed with code $LASTEXITCODE" }
 

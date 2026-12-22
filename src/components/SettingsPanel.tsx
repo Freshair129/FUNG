@@ -56,6 +56,8 @@ interface SettingsPanelProps {
   projectId: string | null;
   onStartApi: () => void;
   apiRunning: boolean;
+  /** Version of the running app, from the native health call. */
+  appVersion?: string;
   onFetchStarted: (job: Job) => void;
   onOpenExternalAccountPortal: () => Promise<void>;
   initialTab?: SettingsTab;
@@ -90,6 +92,7 @@ export function SettingsPanel({
   projectId,
   onStartApi,
   apiRunning,
+  appVersion,
   onFetchStarted,
   onOpenExternalAccountPortal,
   initialTab,
@@ -368,6 +371,7 @@ export function SettingsPanel({
             <strong>Local-first</strong>
             <span>ไฟล์เสียง คำถอดความ และโน้ตยังอยู่บนอุปกรณ์นี้</span>
           </div>
+          {appVersion && <span className="settings-drawer__version">รุ่น {appVersion}</span>}
         </footer>
       </section>
     </div>

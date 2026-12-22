@@ -547,6 +547,7 @@ export function App() {
             projectId={selectedProjectId}
             onStartApi={() => void handleStartApi()}
             apiRunning={Boolean(health?.localApi.running)}
+            appVersion={health?.version}
             onFetchStarted={(job) => {
               void pollJobUntilDone(job.id).then(() => void refresh());
             }}

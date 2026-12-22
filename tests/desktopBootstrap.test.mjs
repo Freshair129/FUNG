@@ -212,3 +212,14 @@ test("the desktop shell can reach the backup panel", async () => {
   }
   assert.match(panelSource, /from "\.\.\/lib\/backupFlow"/);
 });
+
+test("the settings panel shows the version of the running app", async () => {
+  // The number comes from the native health call, so it names the installed
+  // binary and not whatever the web bundle was built from.
+  const [appSource, settingsSource] = await Promise.all([
+    readFile(new URL("../src/App.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../src/components/SettingsPanel.tsx", import.meta.url), "utf8"),
+  ]);
+  assert.match(appSource, /<SettingsPanel[\s\S]*?appVersion=\{health\?\.version\}/);
+  assert.match(settingsSource, /appVersion && [\s\S]{0,120}รุ่น \{appVersion\}/);
+});

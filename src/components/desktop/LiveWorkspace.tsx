@@ -11,11 +11,13 @@ import {
 import type { LiveSegmentEvent } from "../../tauri";
 import type { MeetingSummaries, SummaryRow } from "../../lib/meetingSummaries";
 import { liveModelNotice, type AsrModelAvailability } from "../../lib/asrModels";
+import { readLiveLanguage, saveLiveLanguage } from "../../lib/liveLanguage";
 import { computeTalkMetrics, countSpokenCharacters } from "../../lib/liveTalkMetrics";
 import {
   applyRoutedLevelEvent,
   parseRoutedLevelEvent,
   routedMeterView,
+  liveMeterView,
   type RoutedLevelState,
 } from "../../lib/routedLevels";
 import { subscribeRoutedCaptureLevels } from "../../tauri";
@@ -229,6 +231,28 @@ function RoutedLevelMeter({ label, level, now }: { label: string; level: RoutedL
       <span className="live-workspace__routed-meter-hold" style={{ left: `${view.holdPercent}%` }} aria-hidden="true" />
       <span className="live-workspace__routed-meter-text">{view.text}</span>
     </span>
+  );
+}
+
+const MIC_SILENCE_WARNING_MS = 5000;
+
+function LiveHeaderMeter({ label, view }: { label: string; view: ReturnType<typeof liveMeterView> }) {
+  return (
+    <li className={`live-workspace__header-meter${view.audible ? " is-audible" : ""}`}>
+      <span>{label}</span>
+      <span
+        className="live-workspace__header-meter-bar"
+        role="meter"
+        aria-label={`ระดับเสียง ${label}`}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={view.fillPercent}
+        aria-valuetext={view.text}
+      >
+        <span className="live-workspace__header-meter-fill" style={{ width: `${view.fillPercent}%` }} aria-hidden="true" />
+      </span>
+      <span aria-hidden="true">{view.text}</span>
+    </li>
   );
 }
 
@@ -620,7 +644,7 @@ export function LiveWorkspace({
   });
   const [micDeviceId, setMicDeviceId] = useState("");
   const [systemDeviceId, setSystemDeviceId] = useState("");
-  const [language, setLanguage] = useState("auto");
+  const [language, setLanguage] = useState(() => readLiveLanguage());
   const [asrModels, setAsrModels] = useState<AsrModelAvailability[] | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -907,6 +931,21 @@ export function LiveWorkspace({
     : null;
   const running = isRunning(phase);
   const stopPending = phase === "stopping" || phase === "transcribing";
+  const headerMeters = running
+    ? ([["mic", "ไมค์"], ["system", "เสียงระบบ"]] as const)
+      .filter(([channel]) => devices[channel] !== null)
+      .map(([channel, label]) => ({ channel, label, view: liveMeterView(liveAudioLevels[channel]) }))
+    : [];
+  const micHeardAt = liveMeterView(liveAudioLevels.mic).audible ? liveAudioLevels.mic?.observedAt : null;
+  const micCaptured = running && devices.mic !== null;
+  const [micSilent, setMicSilent] = useState(false);
+  useEffect(() => {
+    setMicSilent(false);
+    if (!micCaptured) return;
+    // Every audible sample restarts the countdown; silence or no samples lets it expire.
+    const timer = window.setTimeout(() => setMicSilent(true), MIC_SILENCE_WARNING_MS);
+    return () => window.clearTimeout(timer);
+  }, [micCaptured, micHeardAt]);
   const captureBusy = running || stopPending || routedActive || routedStarting || routedStopping || routeStatusLoading;
   const hasSelection = selection !== null;
 
@@ -1313,6 +1352,18 @@ export function LiveWorkspace({
               <span className="live-workspace__elapsed">{formatClock(headerElapsedMs)}</span>
             ) : null}
           </div>
+          {headerMeters.length > 0 ? (
+            <ul className="live-workspace__header-meters" aria-label="ระดับเสียงที่กำลังรับ">
+              {headerMeters.map(({ channel, label, view }) => (
+                <LiveHeaderMeter key={channel} label={label} view={view} />
+              ))}
+            </ul>
+          ) : null}
+          {micCaptured && micSilent ? (
+            <p className="live-workspace__device-issue" role="alert">
+              ยังไม่ได้ยินเสียงจากไมค์ — ตรวจปุ่มปิดไมค์และอุปกรณ์ที่เลือก
+            </p>
+          ) : null}
         </div>
         <div className="live-workspace__header-actions">
           {(running || routedActive) ? (
@@ -1749,7 +1800,10 @@ export function LiveWorkspace({
                 <select
                   value={language}
                   disabled={captureSourceMode === "routed" && routeCaptureBusy}
-                  onChange={(event) => setLanguage(event.target.value)}
+                  onChange={(event) => {
+                    setLanguage(event.target.value);
+                    saveLiveLanguage(event.target.value);
+                  }}
                 >
                   <option value="auto">ตรวจอัตโนมัติ</option>
                   <option value="th">ไทย</option>

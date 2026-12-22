@@ -1115,6 +1115,30 @@ fn initialize_capture_decoder<T>(
     initialize().map(Some)
 }
 
+/// Load the Thai live model once at app start, so the first recording does not
+/// pay the cold start. A cold load has taken 29 s or more, a warm one about
+/// 2 s. The worker is closed again; this only warms the OS file cache.
+pub(crate) fn warm_up_live_thai(runtime: WhisperRuntime) {
+    thread::spawn(move || {
+        if crate::live_whisper_profile(&runtime, Some("th")) != crate::OPENTHAI_PROFILE {
+            return;
+        }
+        let started = Instant::now();
+        match LiveWorker::spawn(&runtime, Some("th")) {
+            Ok(mut worker) => {
+                let ready = worker.wait_ready();
+                eprintln!(
+                    "[live-worker] warm-up finished after {:.1}s: {ready:?}",
+                    started.elapsed().as_secs_f32()
+                );
+                worker.shutdown();
+            }
+            // Expected on a machine without the model yet.
+            Err(error) => eprintln!("[live-worker] warm-up skipped: {error}"),
+        }
+    });
+}
+
 impl LiveWorker {
     pub(crate) fn spawn(runtime: &WhisperRuntime, language: Option<&str>) -> Result<Self, String> {
         let model_profile = crate::live_whisper_profile(runtime, language);
@@ -1561,12 +1585,19 @@ impl RevisionedTrack {
             .ok_or_else(|| "replayed audio has no pending source coverage".into())
     }
 
-    fn new(scope: crate::meeting_intelligence_schema::MeetingScope) -> Self {
+    fn new(
+        scope: crate::meeting_intelligence_schema::MeetingScope,
+        whole_window_text: bool,
+    ) -> Self {
         Self {
             scope,
             next_sequence_no: 0,
             last_source_end_ms: 0,
-            scheduler: crate::live_transcript::RollingWindowScheduler::new(),
+            scheduler: if whole_window_text {
+                crate::live_transcript::RollingWindowScheduler::for_whole_window_text()
+            } else {
+                crate::live_transcript::RollingWindowScheduler::new()
+            },
             tracker: crate::live_transcript::RevisionTracker::new(),
             pending_sources: Vec::new(),
             pending_chunks: Vec::new(),
@@ -2795,6 +2826,30 @@ fn record_capture_fault<R: tauri::Runtime>(
     emit_status(app, recording_id, "degraded", Some(message), None, None);
 }
 
+/// Keeps the bounded capture queue draining while the coordinator is busy
+/// loading the model or decoding. A capture thread blocked on that queue stops
+/// reading its sample queue, and the audio callback then drops audio.
+///
+/// Only the hand-off is unbounded: events are small (the PCM is already on
+/// disk) and their order is kept. Levels go straight to `on_level`, so the
+/// meter stays live and stale samples never pile up.
+fn drain_capture_events(
+    capture_rx: mpsc::Receiver<CaptureEvent>,
+    mut on_level: impl FnMut(CaptureEvent) + Send + 'static,
+) -> mpsc::Receiver<CaptureEvent> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        for event in capture_rx {
+            if matches!(event, CaptureEvent::Level { .. }) {
+                on_level(event);
+            } else if tx.send(event).is_err() {
+                break;
+            }
+        }
+    });
+    rx
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_coordinator(
     app: tauri::AppHandle,
@@ -2812,6 +2867,27 @@ fn spawn_coordinator(
     transcript_profile: crate::live_transcript::LiveTranscriptProfile,
     revisioned_context: Option<RevisionedSessionContext>,
 ) -> JoinHandle<()> {
+    // Before any slow work below: capture is already running.
+    let level_app = app.clone();
+    let level_recording_id = recording_id.clone();
+    let chunk_rx = drain_capture_events(chunk_rx, move |event| {
+        if let CaptureEvent::Level {
+            channel,
+            level_percent,
+            waveform,
+        } = event
+        {
+            let _ = level_app.emit(
+                "live-audio-level",
+                LiveAudioLevelEvent {
+                    recording_id: level_recording_id.clone(),
+                    channel,
+                    level_percent,
+                    waveform,
+                },
+            );
+        }
+    });
     thread::spawn(move || {
         let capture_lease = CaptureRuntimeLease {
             app: app.clone(),
@@ -2834,8 +2910,13 @@ fn spawn_coordinator(
             crate::live_whisper_profile(&runtime, language.as_deref()) == crate::OPENTHAI_PROFILE;
         let mut worker =
             match initialize_capture_decoder(&profile, cuda_ready, realtime_cpu_engine, || {
+                let started = Instant::now();
                 let mut worker = LiveWorker::spawn(&runtime, language.as_deref())?;
                 worker.wait_ready()?;
+                eprintln!(
+                    "[live-worker] ready for capture after {:.1}s",
+                    started.elapsed().as_secs_f32()
+                );
                 Ok(worker)
             }) {
                 Ok(Some(worker)) => {
@@ -2881,7 +2962,12 @@ fn spawn_coordinator(
                 context
                     .sources
                     .iter()
-                    .map(|(channel, scope)| (channel.clone(), RevisionedTrack::new(scope.clone())))
+                    .map(|(channel, scope)| {
+                        (
+                            channel.clone(),
+                            RevisionedTrack::new(scope.clone(), realtime_cpu_engine),
+                        )
+                    })
                     .collect::<HashMap<_, _>>()
             })
             .unwrap_or_default();
@@ -2945,22 +3031,8 @@ fn spawn_coordinator(
         while let Ok(event) = chunk_rx.recv() {
             let chunk = match event {
                 CaptureEvent::Chunk(chunk) => chunk,
-                CaptureEvent::Level {
-                    channel,
-                    level_percent,
-                    waveform,
-                } => {
-                    let _ = app.emit(
-                        "live-audio-level",
-                        LiveAudioLevelEvent {
-                            recording_id: recording_id.clone(),
-                            channel,
-                            level_percent,
-                            waveform,
-                        },
-                    );
-                    continue;
-                }
+                // Emitted by `drain_capture_events`; never queued to here.
+                CaptureEvent::Level { .. } => continue,
                 CaptureEvent::ChunkWriteFailed {
                     channel,
                     start_ms,
@@ -5886,6 +5958,71 @@ mod tests {
     }
 
     #[test]
+    fn capture_never_blocks_while_the_coordinator_is_loading_a_model() {
+        let temp = tempfile::tempdir().unwrap();
+        let chunks_dir = temp.path().to_path_buf();
+        let (tx, rx) = mpsc::sync_channel(CAPTURE_EVENT_QUEUE_CAPACITY);
+        let (level_tx, level_rx) = mpsc::channel();
+        let events = drain_capture_events(rx, move |level| {
+            let _ = level_tx.send(level);
+        });
+
+        // More chunks than the capture queue holds, produced while nothing
+        // reads `events`, which is the state during a model load.
+        const CHUNKS: usize = CAPTURE_EVENT_QUEUE_CAPACITY * 3;
+        let (done_tx, done_rx) = mpsc::channel();
+        let producer = thread::spawn(move || {
+            let (mut accumulator, mut timeline, mut expected, mut sequence) = (Vec::new(), 0, 0, 0);
+            for index in 0..CHUNKS {
+                let mut due = Instant::now() - Duration::from_secs(1);
+                process_capture_sample_batch(
+                    CaptureSampleBatch {
+                        first_sample: index as u64 * 8,
+                        samples: vec![1; 8],
+                        silence_before: None,
+                    },
+                    CHANNEL_MIC,
+                    1000,
+                    8,
+                    &chunks_dir,
+                    &tx,
+                    &mut accumulator,
+                    &mut timeline,
+                    &mut expected,
+                    &mut sequence,
+                    &mut due,
+                );
+            }
+            let _ = done_tx.send(());
+        });
+        let finished = done_rx.recv_timeout(Duration::from_secs(20)).is_ok();
+        if !finished {
+            drop(events); // unblock the producer before failing
+            producer.join().unwrap();
+            panic!("capture blocked on the event queue while the consumer was busy");
+        }
+        producer.join().unwrap();
+
+        // Every chunk arrives, in order, and the channel still disconnects.
+        let starts: Vec<i64> = events
+            .iter()
+            .map(|event| match event {
+                CaptureEvent::Chunk(chunk) => chunk.start_ms,
+                _ => panic!("only chunks are queued for the coordinator"),
+            })
+            .collect();
+        assert_eq!(
+            starts,
+            (0..CHUNKS as i64).map(|i| i * 8).collect::<Vec<_>>()
+        );
+        // Levels stay live during the load instead of filling the queue.
+        assert!(matches!(
+            level_rx.try_recv(),
+            Ok(CaptureEvent::Level { .. })
+        ));
+    }
+
+    #[test]
     fn system_normal_idle_writes_bounded_silent_wavs_without_capture_failure() {
         let temp = tempfile::tempdir().unwrap();
         let (tx, rx) = mpsc::sync_channel(CAPTURE_EVENT_QUEUE_CAPACITY);
@@ -6042,6 +6179,94 @@ mod tests {
     }
 
     #[test]
+    fn whole_window_engine_commits_every_spoken_window_while_recording() {
+        let scope = crate::meeting_intelligence_schema::MeetingScope {
+            project_id: "p".into(),
+            recording_id: "r".into(),
+            meeting_session_id: "m".into(),
+            source_session_id: "s".into(),
+            track_id: CHANNEL_MIC.into(),
+            source_generation: 0,
+        };
+        let mut track = RevisionedTrack::new(scope, true);
+        // OpenThai Edge answers each window with one segment spanning all of
+        // it, or with no segment when it hears nothing.
+        let mut decoded = Vec::new();
+        let mut committed = Vec::new();
+        let mut answer = |track: &mut RevisionedTrack,
+                          window: &crate::live_transcript::DecodeWindow| {
+            let text = if decoded.len() == 1 {
+                String::new()
+            } else {
+                format!("ข้อความ {}", decoded.len())
+            };
+            decoded.push((window.start_ms, window.end_ms, text.clone()));
+            let hypotheses = (!text.is_empty())
+                .then(|| crate::live_transcript::TranscriptHypothesis {
+                    start_ms: window.start_ms,
+                    end_ms: window.end_ms,
+                    text,
+                    language: Some("th".into()),
+                    confidence: None,
+                })
+                .into_iter()
+                .collect();
+            for update in track.tracker.observe(window, hypotheses) {
+                if let crate::live_transcript::TranscriptUpdate::CommitCandidate {
+                    utterance_id,
+                    hypothesis,
+                    ..
+                } = update
+                {
+                    track
+                        .tracker
+                        .mark_committed(&utterance_id, 1, &hypothesis.text)
+                        .unwrap();
+                    committed.push((hypothesis.start_ms, hypothesis.end_ms, hypothesis.text));
+                }
+            }
+            committed.len()
+        };
+
+        // 2 s fragments, the last one short, as in the reported 39.68 s run.
+        for index in 0..20 {
+            let end_ms = if index == 19 {
+                39_680
+            } else {
+                (index + 1) * 2000
+            };
+            let batch = track
+                .add_chunk(RawChunk {
+                    channel: CHANNEL_MIC,
+                    chunk_id: format!("chunk-{index}"),
+                    file_path: format!("mic-{index:05}.wav"),
+                    start_ms: index * 2000,
+                    end_ms,
+                    byte_size: 64044,
+                    checksum: "checksum".into(),
+                })
+                .unwrap();
+            for window in &batch.windows {
+                let so_far = answer(&mut track, window);
+                // Committed during recording; only the empty window adds none.
+                assert!(so_far >= (window.end_ms / 4000 - 1).max(1) as usize);
+            }
+        }
+        let tail = track.scheduler.flush(CHANNEL_MIC).unwrap().unwrap();
+        answer(&mut track, &tail);
+
+        // Every millisecond is heard exactly once, so no text is repeated.
+        let mut heard_until = 0;
+        for (start_ms, end_ms, _) in &decoded {
+            assert_eq!(*start_ms, heard_until);
+            heard_until = *end_ms;
+        }
+        assert_eq!(heard_until, 39_680);
+        decoded.retain(|(_, _, text)| !text.is_empty());
+        assert_eq!(committed, decoded);
+    }
+
+    #[test]
     fn revisioned_catchup_frontier_excludes_future_audio_in_long_recording() {
         let scope = crate::meeting_intelligence_schema::MeetingScope {
             project_id: "p".into(),
@@ -6051,7 +6276,7 @@ mod tests {
             track_id: CHANNEL_MIC.into(),
             source_generation: 0,
         };
-        let mut track = RevisionedTrack::new(scope);
+        let mut track = RevisionedTrack::new(scope, false);
         let mut chunks = Vec::new();
         for index in 0..100 {
             let chunk = RawChunk {

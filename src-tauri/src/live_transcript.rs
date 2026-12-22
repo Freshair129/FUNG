@@ -15,6 +15,8 @@ pub(crate) const REVISIONED_FRAGMENT_MS: i64 = 2_000;
 pub(crate) const DECODE_WINDOW_MS: i64 = 4_000;
 pub(crate) const DECODE_OVERLAP_MS: i64 = 1_000;
 pub(crate) const MAX_WINDOW_FRAGMENTS: usize = 3;
+/// Shortest tail a whole-window engine is asked to decode (it ignores less).
+const MIN_WHOLE_WINDOW_TAIL_MS: i64 = 100;
 const MAX_UTTERANCE_TEXT_BYTES: usize = 16 * 1024;
 const MATCH_TOLERANCE_MS: i64 = 1_000;
 const REQUIRED_STABLE_WINDOWS: u8 = 2;
@@ -147,6 +149,7 @@ pub(crate) struct RollingWindowScheduler {
     last_end_ms: Option<i64>,
     fragments: VecDeque<AudioFragmentRef>,
     window_ordinal: u64,
+    whole_window_text: bool,
 }
 
 impl RollingWindowScheduler {
@@ -157,6 +160,18 @@ impl RollingWindowScheduler {
             last_end_ms: None,
             fragments: VecDeque::new(),
             window_ordinal: 0,
+            whole_window_text: false,
+        }
+    }
+
+    /// For engines that return one text for the whole window with no word
+    /// timing (OpenThai Edge). Overlapping windows can never agree on such
+    /// text, so nothing would be committed, and merging them would repeat
+    /// words. Windows therefore do not overlap and each one is final.
+    pub(crate) fn for_whole_window_text() -> Self {
+        Self {
+            whole_window_text: true,
+            ..Self::new()
         }
     }
 
@@ -218,9 +233,11 @@ impl RollingWindowScheduler {
             if self.last_end_ms.unwrap_or_default() < end_ms {
                 break;
             }
-            windows.push(self.build_window(source_id, start_ms, end_ms, false)?);
+            let is_final = self.whole_window_text;
+            let overlap_ms = if is_final { 0 } else { DECODE_OVERLAP_MS };
+            windows.push(self.build_window(source_id, start_ms, end_ms, is_final)?);
             self.window_ordinal = self.window_ordinal.saturating_add(1);
-            self.next_window_start_ms = Some(start_ms + DECODE_WINDOW_MS - DECODE_OVERLAP_MS);
+            self.next_window_start_ms = Some(end_ms - overlap_ms);
             self.discard_expired_fragments();
         }
         Ok(WindowBatch { gap, windows })
@@ -239,7 +256,12 @@ impl RollingWindowScheduler {
             return Ok(None);
         }
         let start_ms = next_start.max(end_ms - DECODE_WINDOW_MS);
-        if end_ms - start_ms < 400 {
+        let min_tail_ms = if self.whole_window_text {
+            MIN_WHOLE_WINDOW_TAIL_MS
+        } else {
+            400
+        };
+        if end_ms - start_ms < min_tail_ms {
             return Ok(None);
         }
         let window = self.build_window(source_id, start_ms, end_ms, true)?;

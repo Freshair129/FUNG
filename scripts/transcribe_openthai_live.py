@@ -17,7 +17,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from openthai_edge import OpenThaiEdge, SAMPLE_RATE, pack_segment, read_wav_16k_mono
+from openthai_edge import OpenThaiEdge, SAMPLE_RATE, decode_any_audio, pack_segment
 from transcribe_live import materialize_decode_window
 
 DEFAULT_MODEL = "openthai-edge"
@@ -88,7 +88,8 @@ def main() -> int:
                 response["finalWindow"] = bool(window.get("final", False))
             else:
                 audio_path = request.get("path")
-            audio = read_wav_16k_mono(audio_path)
+            # Chunks and windows arrive at the capture device rate; this resamples.
+            audio = decode_any_audio(audio_path)
             text = engine.transcribe_piece(audio)
             duration_ms = round(len(audio) * 1000 / SAMPLE_RATE)
             response["segments"] = [pack_segment(0, duration_ms, text)] if text else []

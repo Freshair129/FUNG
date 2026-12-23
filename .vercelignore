@@ -6,7 +6,11 @@
 .target-mobile/
 .toolchains/
 .venv-whisper/
-docs/
+# docs/ is not deployed, except the design tokens the stylesheets import.
+docs/*
+!docs/FUNG_Design_System_v0.1.0/
+docs/FUNG_Design_System_v0.1.0/*
+!docs/FUNG_Design_System_v0.1.0/tokens/
 output/
 runtime/
 src-tauri/

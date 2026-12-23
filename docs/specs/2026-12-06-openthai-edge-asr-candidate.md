@@ -1,7 +1,7 @@
 ---
-version: "0.1.0b"
+version: "0.1.2b"
 created_at: "2026-12-06,Claude"
-last_update: "2026-12-06,Claude"
+last_update: "2026-12-07,Claude"
 status: "candidate"
 superseded_by: null
 attributes:
@@ -41,8 +41,9 @@ under auto language detection). That is a reason to test it, not a claim that it
 ## 3. Facts from the model card (read 2026-12-06)
 
 Source: the model card, README, LICENSE and file tree at
-`huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205`. NOTICE, `transcribe.py`,
-`onnx/edge_onnx.py`, the benchmark folder and the linked paper were **not read**.
+`huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205`. NOTICE, `transcribe.py` and
+`onnx/edge_onnx.py` were read on 2026-12-06 by a read-only agent (see §3.1). The
+benchmark folder and the linked paper were **not read**.
 
 | Item | What the card says |
 | --- | --- |
@@ -75,6 +76,32 @@ and with microphones metres away "more than half the characters are wrong".
 
 **No comparison with Whisper (any size) appears on the card.** That comparison is
 exactly what this spec asks for in §7.
+
+### 3.1 Findings from NOTICE, `edge_onnx.py` and `transcribe.py` (read 2026-12-06)
+
+Read by a read-only agent; its report is model output and a human or the lead reviewer
+must still re-read `edge_onnx.py` before the FUNG runner is written. No weights were
+downloaded.
+
+- **NOTICE:** copyright iApp Technology Co., Ltd., OpenThai Community License 1.0.
+  Trained from random weights (no third-party base model). Third-party parts under their
+  own licenses: NVIDIA NeMo (Apache 2.0, not redistributed), SentencePiece (Apache 2.0,
+  tokenizer ships as `onnx/tokenizer.model`), ONNX Runtime (MIT, not redistributed).
+  FUNG must ship the NOTICE beside the model files (§10 item 10).
+- **`edge_onnx.py`:** no network calls, no subprocess, `exec`, `eval` or pickle; `np.load`
+  uses defaults. Pure CPU ONNX Runtime path with NumPy log-mel features and greedy TDT
+  decoding. Needs `numpy`, `onnxruntime`, `sentencepiece`, `soundfile`, plus `librosa`
+  only to resample (FUNG should resample itself and avoid `librosa`).
+  - Encoder inputs `audio_signal` (float32 `[1, n_mels, frames]`) and `length` (int64 `[1]`).
+  - Decoder-joint inputs `encoder_outputs`, `targets`, `target_length`, `input_states_1/2`.
+  - Features: pre-emphasis, centered STFT, mel filterbank from `onnx/frontend.npz`,
+    per-feature mean/std normalisation; hyper-parameters in `onnx/meta.json`.
+  - Splits audio longer than 300 s at pauses (`--max-piece-s`).
+- **`transcribe.py`:** NeMo path, needs `torch` and `nemo`; downloads from the Hub by
+  default. **Not used by FUNG.**
+- **Still unverified:** the contents of `onnx/` (file names, sizes, `frontend.npz`,
+  `meta.json`), the benchmark folder, and the exact shipped ONNX hashes. The file tree
+  shows 399 MB in total, so the download must name individual files, not the whole repo.
 
 ## 4. License (OpenThai Community License 1.0, 2 December 2026)
 
@@ -133,7 +160,8 @@ An isolated runtime root, following the candidate pattern:
 - Weights only are downloaded. **No Python file from the model repository is downloaded
   or executed.** FUNG writes its own runner (`scripts/transcribe_openthai_edge.py`) after
   a reviewer reads the publisher's `edge_onnx.py` for the graph input/output contract.
-  The review of that file is a prerequisite and has not happened.
+  An agent read the file on 2026-12-06 (§3.1); a human or lead re-read is still required
+  before the runner is written.
 - The worker is invoked directly with its own interpreter, ignores `PYTHONPATH`, loads
   only the local pinned path, and sets offline mode. Same rules as the other candidates.
 
@@ -247,6 +275,49 @@ the existing CER procedure.
 The pilot result must record model revision, backend, device, thread count and the
 manifest hash. Do not cite the publisher's table as FUNG evidence.
 
+### 7.1 Pilot result (2026-12-07, owner-approved download)
+
+Evidence only; it does not pass any gate by itself and it does not authorize implementation.
+
+**Setup.** A fresh 55-clip holdout (seed 20261207) drawn from the LOTUSDIS test split
+(nectec/LOTUSDIS, CC-BY-SA 4.0), not the earlier pilot clips. Scoring: NFC, punctuation
+stripped, PyThaiNLP `newmm` words for WER, characters for CER, Jiwer. All three arms
+read the same clips and references. The harness lives outside the repository and is not
+part of this change.
+
+| Arm | Device | WER % | CER % |
+| --- | --- | ---: | ---: |
+| Whisper large-v3-turbo (faster-whisper, int8, `vad_filter=True`) | CPU | 65.3 | 53.4 |
+| Qwen3-ASR-1.7B (`-hf`, ASR text only) | GPU | 46.2 | 38.6 |
+| OpenThai2.1 ASR Edge (ONNX Runtime, greedy TDT) | CPU | 39.2 | 34.8 |
+
+OpenThai per microphone (WER / CER %): `con123` 25.0 / 22.2, `lav123` 24.2 / 23.2,
+`jbl` 28.5 / 26.7, `bt3m` 63.5 / 54.0, `bt10m` 55.0 / 48.0. Speed: 224.5 s of audio in
+4.8 s on CPU (about 47x real time). No blank outputs.
+
+**Caveats, all binding.**
+
+- OpenThai reports training on the LOTUSDIS train split, so this holdout favours it.
+  Qwen and Whisper did not train on it. The comparison is not like for like.
+- References spell numbers as Thai words and OpenThai does the same, which helps it.
+- Whisper turbo ran on CPU int8 because CUDA 12 runtime DLLs are not staged on the test
+  machine; this is the installer default path, not the best Whisper case.
+- Qwen ran ASR text only. Its timestamp alignment still fails closed on U+0E46 (ๆ).
+- G2, G5, G6 to G10 are not evaluated. Real consented FUNG recordings (Q7) are still
+  required before any accuracy claim.
+
+**Downloaded files (SHA-256, repository revision 783ff111a86527de0997a4ab9293a4b5fec84096).**
+
+| File | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `onnx/encoder.onnx` | 115,283,854 | `8a0ea0e3d1b840b69cbc2feeabbf00e11a7c15ca9acc5928b88788cdaa7917e1` |
+| `onnx/decoder_joint.onnx` | 25,941,828 | `e6639872668e2707c9af28f59abca759940e5b5d308972df3fa077d25456c9e2` |
+| `onnx/tokenizer.model` | 41,929 | `c822212df292d1f21ed12733a45e5c6dc646e9cb566026f88f47ec7827b6f3a6` |
+| `onnx/frontend.npz` | 84,342 | `905b756e42cb3209653588a3f2a35e0f54e7382dfc37c81154526c905742020a` |
+
+`LICENSE`, `NOTICE` and `meta.json` hashes are not recorded here; add them before any pin
+is written.
+
 ## 8. Scope
 
 **In scope**
@@ -271,8 +342,8 @@ manifest hash. Do not cite the publisher's table as FUNG evidence.
 
 | # | Question | Recommendation |
 | --- | --- | --- |
-| Q1 | Does the product owner's annual revenue, including Affiliates, stay at or below USD 10,000,000, and is that expected to hold? If not, is an Enterprise License wanted? | Owner fact. If over the threshold, do not start |
-| Q2 | Is it acceptable that a Large Enterprise customer may need its own license for this lane (§4.5)? Should legal review this before release? | Yes to opt-in with in-app acceptance; get legal review before any public release |
+| Q1 | Does the product owner's annual revenue, including Affiliates, stay at or below USD 10,000,000, and is that expected to hold? If not, is an Enterprise License wanted? | **Answered 2026-12-06: owner replied "ผ่าน" (pass).** No figure was stated; re-check if the business changes |
+| Q2 | Is it acceptable that a Large Enterprise customer may need its own license for this lane (§4.5)? Should legal review this before release? | **Answered 2026-12-06: owner replied "ผ่าน" (pass).** Legal review before any public release is still recommended; the owner did not say it is waived |
 | Q3 | Approve the in-app license acceptance and attribution wording? | Agents draft; owner approves |
 | Q4 | Add a VAD dependency to the candidate runtime, or reuse a different cutter? | Same Silero VAD parameters as the current worker |
 | Q5 | Add a display-only normalizer for spelled numbers, or show text as returned? | Show as returned in v1; revisit after seeing Review and task extraction on real output |
@@ -313,10 +384,14 @@ unread files and finalize this spec; (3) local qualification harness, no app cha
 
 | Version | Change |
 | --- | --- |
+| 0.1.1b → 0.1.2b | Added §7.1 pilot result on a fresh 55-clip LOTUSDIS holdout (OpenThai, Qwen, Whisper turbo) with caveats and downloaded-file hashes. Evidence only. |
+| 0.1.0b → 0.1.1b | Q1 and Q2 answered by owner; NOTICE, `edge_onnx.py` and `transcribe.py` read (§3.1). Still draft; Q3 to Q8 open. |
 | none → 0.1.0b | First candidate draft from the model card, README, LICENSE and file tree. No code and no download. |
 
 ## CHANGELOG
 
 | Version | Date | Status | Summary | Commit Hash | Agent |
 | --- | --- | --- | --- | --- | --- |
+| 0.1.2b | 2026-12-07 | candidate | Recorded the three-arm pilot result and file hashes in §7.1. | working-tree | Claude |
+| 0.1.1b | 2026-12-06 | candidate | Recorded owner answers Q1/Q2; added §3.1 findings from NOTICE, `edge_onnx.py`, `transcribe.py`. | working-tree | Claude |
 | 0.1.0b | 2026-12-06 | candidate | Drafted the opt-in OpenThai2.1 ASR Edge batch lane: runtime, timing, license, consent, qualification gates and eight owner questions. | working-tree | Claude |

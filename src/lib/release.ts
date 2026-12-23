@@ -1,4 +1,4 @@
-export const DESKTOP_RELEASE_VERSION = "0.1.2";
+export const DESKTOP_RELEASE_VERSION = "0.1.3";
 
 // Installer size shown in the download CTA copy: the v0.1.2 installer is
 // 110,859,932 bytes. Update this alongside DESKTOP_RELEASE_VERSION whenever a new build changes the size

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import {
@@ -303,4 +304,25 @@ test("uninstall removes the installer-owned folders that Python writes caches in
     assert.ok(postuninstall.includes(`RMDir /r "$INSTDIR\\${folder}"`), `${folder} must be removed`);
   }
   assert.doesNotMatch(postuninstall, /RMDir \/r "\$INSTDIR"/);
+});
+
+// The web deploy drops whatever .vercelignore matches. A stylesheet that
+// imports a dropped file builds locally and in CI, then fails on Vercel.
+test("files the web stylesheets import are not dropped from the Vercel upload", async () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const imported = [];
+  for (const sheet of ["src/styles.css", "src/mobile/mobile.css"]) {
+    const css = await readFile(join(root, sheet), "utf8");
+    for (const match of css.matchAll(/@import\s+"(\.\.?\/[^"]+)"/g)) {
+      imported.push(relative(root, resolve(root, dirname(sheet), match[1])).replaceAll("\\", "/"));
+    }
+  }
+  assert.ok(imported.some((file) => file.startsWith("docs/")), "expected the design token import");
+  const check = spawnSync(
+    "git",
+    ["-c", "core.excludesFile=.vercelignore", "check-ignore", "--no-index", ...imported],
+    { cwd: root, encoding: "utf8" },
+  );
+  // git check-ignore exits 1 when none of the paths is ignored.
+  assert.equal(check.status, 1, `dropped from the upload: ${check.stdout}`);
 });

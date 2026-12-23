@@ -326,3 +326,10 @@ test("files the web stylesheets import are not dropped from the Vercel upload", 
   // git check-ignore exits 1 when none of the paths is ignored.
   assert.equal(check.status, 1, `dropped from the upload: ${check.stdout}`);
 });
+
+// The landing page is designed on light surfaces only. Without a fixed theme the
+// design tokens follow the OS, and dark mode puts pale text on those surfaces.
+test("landing page pins the light theme whatever the OS prefers", async () => {
+  const landing = await readFile(new URL("../src/landing/LandingPage.tsx", import.meta.url), "utf8");
+  assert.match(landing, /<main className="landing-page" data-fung-root="true" data-theme="light">/);
+});

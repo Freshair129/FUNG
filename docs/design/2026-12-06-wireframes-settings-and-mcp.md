@@ -64,7 +64,7 @@ Keep FUNG local. Connect only when you choose.            [Close]
 +- Local workspace stays available ---------------------------+
 | Capture, transcripts, notes, GenesisBlockDB stay on device.  |
 +- External account  [Ready to connect | Setup pending] -------+
-| hint (configured / browser preview has no auth endpoint)     |
+| hint (configured / what this build is missing)               |
 | [Open secure account portal | Open account portal]          |
 +- Safeguards: Minimal access · Short-lived · Always reversible+
 | [Manage or revoke hosted connection]  (always disabled)      |

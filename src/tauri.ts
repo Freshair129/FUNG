@@ -41,6 +41,7 @@ import {
 } from "./lib/taskDispatch.ts";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
+import { DESKTOP_RELEASE_PAGE_URL } from "./lib/release.ts";
 import type {
   ConnectorCapability,
   ExternalConnectorDisconnectReceipt,
@@ -1300,6 +1301,15 @@ export async function openExternalAccountPortal(): Promise<void> {
     throw new Error("The hosted account portal is not configured.");
   }
   window.open(url, "_blank", "noopener,noreferrer");
+}
+
+/** Opens the public release page in the system browser; fetches nothing. */
+export async function openReleaseDownloadPage(): Promise<void> {
+  if (canInvoke()) {
+    await invoke<void>("open_release_download_page");
+    return;
+  }
+  window.open(DESKTOP_RELEASE_PAGE_URL, "_blank", "noopener,noreferrer");
 }
 
 export type ZoomConnectionStatus = {

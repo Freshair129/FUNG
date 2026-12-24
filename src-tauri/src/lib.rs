@@ -1086,6 +1086,21 @@ fn open_external_account_portal(app: tauri::AppHandle) -> AppResult<()> {
     native_auth::open_trusted_account_portal(app)
 }
 
+/// Public page listing the latest desktop release. Fixed here, so the webview
+/// never supplies the destination.
+const RELEASE_DOWNLOAD_PAGE_URL: &str =
+    "https://github.com/Freshair129/FUNG-Releases/releases/latest";
+
+/// Opens the release download page in the system browser. FUNG itself makes no
+/// request and does not compare versions.
+#[tauri::command]
+fn open_release_download_page(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(RELEASE_DOWNLOAD_PAGE_URL, None::<&str>)
+        .map_err(|error| error.to_string())
+}
+
 /// Clears the legacy native backdrop material for the transparent desktop window.
 /// Windows Acrylic covers the rectangular HWND and cannot follow the rounded CSS
 /// shell, so enabling it would paint a square tint outside the app frame.
@@ -8593,6 +8608,7 @@ pub fn run() {
             start_local_api,
             set_local_api_lan,
             open_external_account_portal,
+            open_release_download_page,
             auth_open_google_authorize,
             auth_exchange_google_code,
             account_portal_open,

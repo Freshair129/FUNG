@@ -9,6 +9,7 @@ import test from "node:test";
 
 import {
   DESKTOP_RELEASE_DOWNLOAD_URL,
+  DESKTOP_RELEASE_PAGE_URL,
   DESKTOP_RELEASE_SIZE_LABEL,
   DESKTOP_RELEASE_VERSION,
 } from "../src/lib/release.ts";
@@ -22,6 +23,29 @@ test("desktop release metadata points to the stable latest Windows asset", () =>
     "https://github.com/Freshair129/FUNG-Releases/releases/latest/download/FUNG-windows-x64-setup.exe",
   );
   assert.doesNotMatch(DESKTOP_RELEASE_DOWNLOAD_URL, /Freshair129\/FUNG\/releases/);
+});
+
+test("Settings opens only the fixed release page, on click", async () => {
+  const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
+  const [native, bridge, panel, capability] = await Promise.all([
+    read("../src-tauri/src/lib.rs"),
+    read("../src/tauri.ts"),
+    read("../src/components/SettingsPanel.tsx"),
+    read("../src-tauri/capabilities/default.json"),
+  ]);
+
+  assert.equal(DESKTOP_RELEASE_PAGE_URL, "https://github.com/Freshair129/FUNG-Releases/releases/latest");
+  assert.ok(native.includes(`"${DESKTOP_RELEASE_PAGE_URL}"`), "native URL must match the web preview URL");
+  // No parameter but the app handle: the webview cannot choose the destination.
+  assert.match(native, /fn open_release_download_page\(app: tauri::AppHandle\)/);
+  assert.match(native, /^\s+open_release_download_page,\r?$/m, "the command must be registered");
+  assert.doesNotMatch(capability, /opener:/, "the webview gets no opener permission");
+
+  assert.match(bridge, /invoke<void>\("open_release_download_page"\)/);
+  assert.match(bridge, /window\.open\(DESKTOP_RELEASE_PAGE_URL, "_blank", "noopener,noreferrer"\)/);
+  assert.match(panel, /ตรวจสอบรุ่นใหม่/);
+  assert.equal(panel.match(/openReleaseDownloadPage\(/g).length, 1, "called from the click handler only");
+  assert.match(panel, /onClick=\{\(\) => \{[^}]*openReleaseDownloadPage\(\)/);
 });
 
 test("Tauri release resources include the live worker and portable runtime", async () => {

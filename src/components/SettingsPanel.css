@@ -248,7 +248,20 @@
 
 .settings-drawer__footer > .settings-drawer__version {
   margin-left: auto;
+  justify-items: end;
+  text-align: right;
+}
+
+.settings-drawer__update {
+  padding: 4px 10px;
+  border: 1px solid var(--fung-border-subtle);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fung-text-primary);
+  font: inherit;
+  font-size: 11px;
   white-space: nowrap;
+  cursor: pointer;
 }
 
 .settings-loading {

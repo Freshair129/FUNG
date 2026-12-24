@@ -859,12 +859,20 @@ fn meeting_ask_recording_checked(
         )
     })?;
     let prompt = build_recording_prompt(&question, &evidence)?;
-    let raw = call_recording_llm(&endpoint, &model, &prompt).map_err(|_| {
-        crate::recording_review::ReviewError::new(
-            "PROVIDER_FAILED",
-            "The configured local inference provider failed.",
-            true,
-        )
+    let raw = call_recording_llm(&endpoint, &model, &prompt).map_err(|error| {
+        if crate::cloud_executor::is_connection_error(&error) {
+            crate::recording_review::ReviewError::new(
+                "PROVIDER_UNAVAILABLE",
+                "The local inference provider is not running.",
+                true,
+            )
+        } else {
+            crate::recording_review::ReviewError::new(
+                "PROVIDER_FAILED",
+                "The configured local inference provider failed.",
+                true,
+            )
+        }
     })?;
     let value = tolerant_json(&raw);
     let answer = value

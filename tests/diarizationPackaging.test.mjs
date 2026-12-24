@@ -175,3 +175,8 @@ test("the readiness contract matches what Rust serialises", () => {
     .sort();
   assert.deepEqual(declared, fields);
 });
+
+test("the diarization worker turns pyannote usage metrics off", () => {
+  const worker = readFileSync("scripts/diarize.py", "utf8");
+  assert.match(worker, /^os\.environ\["PYANNOTE_METRICS_ENABLED"\] = "0"$/m);
+});

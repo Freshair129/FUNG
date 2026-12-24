@@ -1,6 +1,8 @@
 import { CheckCircle2, ExternalLink, KeyRound, LockKeyhole, ShieldCheck, X } from "lucide-react";
 import { useState } from "react";
+import { describeAccountPortalBuild, describeAccountPortalError } from "../lib/accountPortalStatus";
 import "./ExternalAccountPanel.css";
+import { DEFAULT_ACCOUNT_PORTAL_URL } from "../lib/release.ts";
 
 type ExternalAccountPanelProps = {
   onClose: () => void;
@@ -9,7 +11,7 @@ type ExternalAccountPanelProps = {
 };
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-const accountPortalUrl = import.meta.env.VITE_FUNG_WEB_APP_URL as string | undefined;
+const accountPortalUrl = (import.meta.env.VITE_FUNG_WEB_APP_URL as string | undefined) || DEFAULT_ACCOUNT_PORTAL_URL;
 
 /**
  * A browser-safe account surface. Authentication is intentionally not started
@@ -17,14 +19,18 @@ const accountPortalUrl = import.meta.env.VITE_FUNG_WEB_APP_URL as string | undef
  */
 export function ExternalAccountPanel({ onClose, onOpenPortal, embedded }: ExternalAccountPanelProps) {
   const [portalError, setPortalError] = useState<string | null>(null);
-  const configured = Boolean(supabaseUrl && accountPortalUrl?.startsWith("https://"));
+  const { configured, hint } = describeAccountPortalBuild({
+    supabaseUrl,
+    portalUrl: accountPortalUrl,
+    desktop: "__TAURI_INTERNALS__" in window,
+  });
 
   const openPortal = async () => {
     setPortalError(null);
     try {
       await onOpenPortal();
     } catch (error) {
-      setPortalError(error instanceof Error ? error.message : "The hosted account portal could not be opened.");
+      setPortalError(describeAccountPortalError(error));
     }
   };
 
@@ -66,14 +72,14 @@ export function ExternalAccountPanel({ onClose, onOpenPortal, embedded }: Extern
 
           {configured ? (
             <div className="account-action-area">
-              <p className="account-hint"><CheckCircle2 size={15} /> Secure auth service is configured for this build.</p>
+              <p className="account-hint"><CheckCircle2 size={15} /> {hint}</p>
               <button className="account-button account-button--primary" type="button" onClick={() => void openPortal()}>
                 <KeyRound size={16} /> Open secure account portal
               </button>
             </div>
           ) : (
             <div className="account-action-area">
-              <p className="account-hint"><LockKeyhole size={15} /> This browser preview has no auth endpoint configured.</p>
+              <p className="account-hint"><LockKeyhole size={15} /> {hint}</p>
               <button className="account-button" type="button" onClick={() => void openPortal()}>
                 <KeyRound size={16} /> Open account portal
               </button>

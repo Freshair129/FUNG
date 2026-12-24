@@ -1,6 +1,6 @@
 [package]
 name = "fung"
-version = "0.1.3"
+version = "0.1.4"
 default-run = "fung"
 description = "FUNG local-first audio intelligence desktop app"
 authors = ["Boss"]

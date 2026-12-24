@@ -1,4 +1,4 @@
 # P2 parser dependency. Keep it in a separate local parser environment; do not
 # add it implicitly to the ASR runtime. License: BSD-3-Clause. The extractor
 # emits an SHA-256 fingerprint of the installed parser sources at runtime.
-pypdf==6.19.0 --hash=sha256:7e5d6e730e7dae87d560a2cee218b852f6498c8be61966f3cd02ead971e48d14
+pypdf==7.2.0 --hash=sha256:5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1 --hash=sha256:b2c637b6f0be3def1f762fd8be20118736bafdffc75badab80db003d7a9ed110

@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState, type KeyboardEvent as Reac
 import { Activity, Cloud, Link2, LockKeyhole, SlidersHorizontal, UserCircle, Volume2, X, Workflow } from "lucide-react";
 import * as QRCode from "qrcode";
 import type { InvokeFn } from "../lib/backupFlow";
-import { setLocalApiLan, startLocalApi, type Job, type LocalApiInfo } from "../tauri";
+import { openReleaseDownloadPage, setLocalApiLan, startLocalApi, type Job, type LocalApiInfo } from "../tauri";
 import { supabaseConfigured } from "../lib/bootstrap";
 import { FungLogo } from "./FungLogo";
 import "./SettingsPanel.css";
@@ -99,6 +99,7 @@ export function SettingsPanel({
 }: SettingsPanelProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
+  const [releasePageFailed, setReleasePageFailed] = useState(false);
   useEffect(() => {
     const initiator = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeRef.current?.focus();
@@ -371,7 +372,24 @@ export function SettingsPanel({
             <strong>Local-first</strong>
             <span>ไฟล์เสียง คำถอดความ และโน้ตยังอยู่บนอุปกรณ์นี้</span>
           </div>
-          {appVersion && <span className="settings-drawer__version">รุ่น {appVersion}</span>}
+          <div className="settings-drawer__version">
+            {appVersion && <span>รุ่น {appVersion}</span>}
+            <button
+              className="settings-drawer__update"
+              type="button"
+              onClick={() => {
+                setReleasePageFailed(false);
+                openReleaseDownloadPage().catch(() => setReleasePageFailed(true));
+              }}
+            >
+              ตรวจสอบรุ่นใหม่
+            </button>
+            <span role="status">
+              {releasePageFailed
+                ? "เปิดเบราว์เซอร์ไม่สำเร็จ"
+                : "เปิดหน้าดาวน์โหลด เพื่อเทียบรุ่นล่าสุดกับรุ่นที่ติดตั้ง"}
+            </span>
+          </div>
         </footer>
       </section>
     </div>

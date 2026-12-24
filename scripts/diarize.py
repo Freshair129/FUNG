@@ -25,6 +25,10 @@ import os
 import site
 import sys
 
+# pyannote.audio reports usage metrics to its own server unless this is set before
+# it is imported. FUNG sends no usage data, so it is forced off for every run.
+os.environ["PYANNOTE_METRICS_ENABLED"] = "0"
+
 
 def add_addon_site() -> None:
     addon = os.environ.get("FUNG_DIARIZATION_SITE")

@@ -2,6 +2,7 @@ import { CheckCircle2, ExternalLink, KeyRound, LockKeyhole, ShieldCheck, X } fro
 import { useState } from "react";
 import { describeAccountPortalBuild, describeAccountPortalError } from "../lib/accountPortalStatus";
 import "./ExternalAccountPanel.css";
+import { DEFAULT_ACCOUNT_PORTAL_URL } from "../lib/release.ts";
 
 type ExternalAccountPanelProps = {
   onClose: () => void;
@@ -10,7 +11,7 @@ type ExternalAccountPanelProps = {
 };
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-const accountPortalUrl = import.meta.env.VITE_FUNG_WEB_APP_URL as string | undefined;
+const accountPortalUrl = (import.meta.env.VITE_FUNG_WEB_APP_URL as string | undefined) || DEFAULT_ACCOUNT_PORTAL_URL;
 
 /**
  * A browser-safe account surface. Authentication is intentionally not started

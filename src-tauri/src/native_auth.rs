@@ -236,8 +236,19 @@ pub(crate) fn open_google_authorize(app: tauri::AppHandle, code_challenge: &str)
         .map_err(|error| AppError::InvalidInput(format!("could not open authorize url: {error}")))
 }
 
+/// The hosted account page. An installed app has no `.env` and no process
+/// variable, so without a built-in value the portal button could never work.
+const DEFAULT_ACCOUNT_PORTAL_URL: &str = "https://fung-seven.vercel.app/app";
+
+/// `FUNG_WEB_APP_URL` overrides the built-in page; blank counts as unset.
+fn account_portal_url(configured: Option<String>) -> String {
+    configured
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_ACCOUNT_PORTAL_URL.to_owned())
+}
+
 pub(crate) fn open_trusted_account_portal(app: tauri::AppHandle) -> AppResult<()> {
-    let raw = env::var("FUNG_WEB_APP_URL").map_err(|_| AppError::InvalidInput("FUNG_WEB_APP_URL is not configured".to_owned()))?;
+    let raw = account_portal_url(env::var("FUNG_WEB_APP_URL").ok());
     let url = Url::parse(raw.trim()).map_err(|_| AppError::InvalidInput("FUNG_WEB_APP_URL is invalid".to_owned()))?;
     if url.scheme() != "https" || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() { return Err(AppError::InvalidInput("FUNG_WEB_APP_URL must be a trusted https URL".to_owned())); }
     app.opener().open_url(url.as_str(), None::<&str>).map_err(|error| AppError::InvalidInput(format!("could not open account portal: {error}")))
@@ -269,6 +280,14 @@ mod configured_value_tests {
             Ok("https://baked.example".to_owned()),
             "blank environment values must not shadow the compile-time value"
         );
+    }
+
+    #[test]
+    fn the_account_portal_falls_back_to_the_hosted_page() {
+        use super::{account_portal_url, DEFAULT_ACCOUNT_PORTAL_URL};
+        assert_eq!(account_portal_url(None), DEFAULT_ACCOUNT_PORTAL_URL);
+        assert_eq!(account_portal_url(Some("  ".into())), DEFAULT_ACCOUNT_PORTAL_URL);
+        assert_eq!(account_portal_url(Some("https://own.example".into())), "https://own.example");
     }
 
     #[test]

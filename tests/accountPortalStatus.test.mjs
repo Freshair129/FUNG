@@ -49,3 +49,10 @@ test("the panel renders the wording from this module", () => {
   assert.match(panel, /describeAccountPortalError\(/);
   assert.doesNotMatch(panel, /browser preview has no auth endpoint/);
 });
+
+test("the native and web account portal defaults are the same page", () => {
+  const native = readFileSync("src-tauri/src/native_auth.rs", "utf8");
+  const web = readFileSync("src/lib/release.ts", "utf8");
+  const url = /DEFAULT_ACCOUNT_PORTAL_URL(?:: &str)? = "([^"]+)"/;
+  assert.equal(native.match(url)[1], web.match(url)[1]);
+});

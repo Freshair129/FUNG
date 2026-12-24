@@ -9,7 +9,7 @@ export const DESKTOP_RELEASE_SIZE_LABEL = "112 MB";
 // these, not the source version above, so the page never promises a build the
 // link cannot deliver. Raise them only after the matching release is public on
 // FUNG-Releases.
-export const DESKTOP_PUBLISHED_VERSION: string = "0.1.3";
+export const DESKTOP_PUBLISHED_VERSION: string = "0.1.4";
 export const DESKTOP_PUBLISHED_SIZE_LABEL = "112 MB";
 
 // v0.1.0 shipped a speech model in the installer; later releases do not.

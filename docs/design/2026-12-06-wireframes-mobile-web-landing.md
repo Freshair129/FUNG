@@ -1,7 +1,7 @@
 ---
-version: "1.0.0b"
+version: "1.1.0b"
 created_at: "2026-12-06,Claude"
-last_update: "2026-12-06,Claude"
+last_update: "2026-12-26,Claude"
 status: "beta"
 superseded_by: null
 attributes:
@@ -12,7 +12,7 @@ attributes:
 
 # FUNG wireframes — Boot, Landing, Web and Mobile
 
-Structural wireframes with state tables, derived from source on 2026-12-06
+Structural wireframes with state tables, derived from source on 2026-12-06 (section 2 on 2026-12-26)
 (`src/main.tsx`, `src/lib/bootstrap.ts`, `src/landing`, `src/web`, `src/mobile`).
 Labels are exact UI strings. This is not acceptance evidence: no device, browser
 auth or native run was made. Mobile physical-device gates stay in
@@ -39,27 +39,33 @@ into Mobile.
 
 ## 2. Landing page (`/`)
 
+Redrawn from source on 2026-12-26. Visual and copy rules are owned by
+[the landing DESIGN.md](../../src/landing/DESIGN.md) and [BRAND.md](../../BRAND.md).
+
 ```text
-[progress bar]
-FUNG   Product · How it works · Demo · Privacy   [APK Android (เร็ว ๆ นี้)]  [เข้าสู่ระบบ|avatar]  [เปิด FUNG]
-+- #top hero -----------------------------------------------+
-| ฟังสิ่งที่ไม่ได้พูด                                          |
-| [เข้าสู่ระบบด้วย Google]  [ดาวน์โหลด Android APK (เร็ว ๆ นี้)] [ดูวิธีทำงาน] |
-| wave button (aria "เล่นตัวอย่างเสียง") — no handler          |
-+- #how-it-works: 01 บันทึก · 02 เข้าใจ · 03 เชื่อมโยง ---------+
-+- #product: Local by default. Connected by choice. ----------+
-+- #demo: 3 cards (เปิด FUNG app · เริ่มพรีเซนต์ · ดาวน์โหลดสำหรับ Windows) +
-+- #privacy closing: [เข้าสู่ระบบ] [ดาวน์โหลดสำหรับ Windows]  --+
-footer: Product · Privacy · Documentation (-> /app)
+FUNG    วิธีทำงาน · ข้อมูลของคุณ · ดาวน์โหลด            [เข้าสู่ระบบ|avatar]  [เปิด FUNG]
++- #top hero -----------------------------------------------------------------+
+| (release line)  ประชุมจบ งานเดินต่อ เสียงไม่ออกจากเครื่อง                          |
+|                 lede: "ตามค่าเริ่มต้น ..." + ดูว่าข้อมูลไปไหนบ้าง -> #data          |
+|                 [ดูข้อจำกัดและดาวน์โหลด -> #download]  [ดูวิธีทำงาน]              |
+|                        memory ribbon (artwork, static)                      |
++- #how-it-works: บันทึก · ถอดเสียง · สรุป + example waveform (a drawing) ---------+
++- #data: Local by default. Connected by choice. + data-flow diagram ----------+
+|         สิ่งที่ FUNG ไม่ได้ควบคุม และสิ่งที่ยังไม่ได้พิสูจน์                           |
++- #download: readiness ledger -> limits list -> [ดาวน์โหลด FUNG สำหรับ Windows]  |
+|             -> Get-FileHash command + release notes link                    |
++- closing: ฟังให้ครบ เก็บไว้กับคุณ + release notes link --------------------------+
+footer: wordmark · release line · วิธีทำงาน · ข้อมูลของคุณ · ดาวน์โหลด
 ```
 
 | Control | State rule |
 | --- | --- |
-| Login buttons | only when Supabase configured and no user |
-| Avatar menu | "ตั้งค่าบัญชี" → `/app`; "ออกจากระบบ" |
-| Android APK | disabled chip, tooltip "APK สำหรับ Android ยังไม่เปิดให้ดาวน์โหลด" |
-| Windows download | shows version, size, notice "Public beta · ตัวติดตั้งยังไม่ได้เซ็นโค้ด Windows จึงอาจแสดงคำเตือน SmartScreen" |
-| Sample audio wave button | **inert** (known gap) |
+| Login button | only when Supabase configured and no user |
+| Avatar menu | "ตั้งค่าบัญชี" → `/app`; "ออกจากระบบ"; closes on outside click or Escape |
+| Header nav | hidden under 768px (the same links are in the footer) |
+| Hero primary button | scrolls to `#download`; does not start a download |
+| Windows download | version and size from `src/lib/release.ts`; limits list directly above the button |
+| Readiness label | "พร้อมใช้" only for claims approved in BRAND.md, otherwise "ทดลอง" |
 | Loading / error | none defined |
 
 ## 3. Auth gate and callback

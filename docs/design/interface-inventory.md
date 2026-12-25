@@ -125,7 +125,7 @@ The product UX specification defines M1-M8. Several screens currently share `src
 
 | ID | Entry | Owner | Boundary |
 | --- | --- | --- | --- |
-| W01 | `/` and unmatched browser paths | `src/web/LandingPage.tsx` | Landing; not native application evidence |
+| W01 | `/` and unmatched browser paths | `src/landing/LandingPage.tsx` | Landing; not native application evidence |
 | W02 | `/app` | `src/web/Dashboard.tsx`, `src/web/AuthGuard.tsx` | Requires configured Supabase/session; no real sign-in performed in current flow audit |
 | W03 | `/auth/callback` | `src/web/AuthCallback.tsx` | Configuration and OAuth callback boundary; real provider ceremony remains separate |
 | W04 | `/app?surface=desktop` or `mobile` | `src/main.tsx`, `src/lib/bootstrap.ts` | Desktop browser preview has no native bridge; Mobile browser route requires configured Supabase |

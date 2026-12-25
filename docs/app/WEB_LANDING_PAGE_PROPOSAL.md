@@ -13,6 +13,10 @@ attributes:
 
 # FUNG Web Landing Page Proposal
 
+> Note, 2026-12-26: the landing page no longer follows the scroll-driven
+> narrative proposed here. Its current rules are in
+> [the landing DESIGN.md](../../src/landing/DESIGN.md).
+
 ## Decision request
 
 Approve a new public, scroll-driven landing page for the Vercel deployment while preserving the existing FUNG web app and desktop entry paths.

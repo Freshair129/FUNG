@@ -24,6 +24,8 @@ and the linked verification reports.
 | Shared visual rules and semantic tokens | [Quiet Archive Design System](../FUNG_Design_System_v0.1.0/README.md) | JSON token source and generated CSS stay in their existing package path |
 | Desktop glass, motion and fallbacks | [Liquid Glass addendum](../FUNG_Design_System_v0.1.0/LIQUID_GLASS_DESKTOP_ADAPTATION.md) | Material rules; Studio frame section is scoped evidence, not native acceptance |
 | Brand asset geometry | [Brand kit](../brand-kit/README.md) | Logo assets/identity; do not duplicate semantic token authority |
+| Brand identity: strategy, voice, identity colours and type, claims | [BRAND.md](../../BRAND.md) | Survives a redesign; surface rules live in each DESIGN.md |
+| Public landing page visual and copy rules | [Landing DESIGN.md](../../src/landing/DESIGN.md) | Applies BRAND.md to `/`; not the app UI |
 | Capture input routing | [Device routing](2026-09-20-live-capture-device-routing.md) | Microphone/system-source selection |
 | Meeting workflow MVP amendment and visual references | [MVP design amendment](2026-10-22-desktop-meeting-workflow-mvp.md), [mockup evidence](mockups/2026-10-22-desktop-mvp/README.md) | Live system/app source routing, PCM-derived channel waveforms, horizontal settings tabs; runtime status is recorded separately |
 | Output destination | [Recording output](2026-09-20-recording-output-destination.md) | New-file root selection and custody of existing roots |

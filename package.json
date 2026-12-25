@@ -27,7 +27,7 @@
     "test:device-reconcile": "node --test --experimental-strip-types tests/deviceReconcile.test.mjs",
     "test:recovery": "node --test --experimental-strip-types tests/recoveryFlow.test.mjs",
     "test:desktop-bootstrap": "node --test --experimental-strip-types tests/desktopBootstrap.test.mjs",
-    "test:release": "node --test --experimental-strip-types tests/releaseDistribution.test.mjs",
+    "test:release": "node --test --experimental-strip-types tests/releaseDistribution.test.mjs tests/installerHooks.test.mjs",
     "test:meeting-intelligence-contract": "node --test --experimental-strip-types tests/meetingIntelligenceContract.test.mjs tests/meetingIntelligenceUi.test.mjs",
     "test:voice-identity-contract": "node --test tests/voiceIdentityContract.test.mjs",
     "test:voice-identity-qualification": "python tests/voiceIdentityQualification.test.py",

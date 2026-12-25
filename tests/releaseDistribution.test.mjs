@@ -219,15 +219,20 @@ test("an upgrade replaces every installer-owned resource directory", async () =>
 
   const hooks = await readFile(new URL("../src-tauri/windows/installer-hooks.nsh", import.meta.url), "utf8");
   const preinstall = hooks.match(/!macro NSIS_HOOK_PREINSTALL([\s\S]*?)!macroend/)?.[1] ?? "";
-  const removed = [...preinstall.matchAll(/^\s*RMDir \/r "\$INSTDIR\\([^"\\]+)"\s*$/gm)].map((m) => m[1]).sort();
-  assert.deepEqual(removed, ownedDirectories);
+  const resources = hooks.match(/!macro FUNG_REMOVE_RESOURCES([\s\S]*?)!macroend/)?.[1] ?? "";
+  assert.ok(preinstall.includes("!insertmacro FUNG_REMOVE_RESOURCES"));
+  // The runtime directories go wholesale. `scripts` may be the user's own folder,
+  // so installerHooks.test.mjs checks that it is emptied file by file.
+  const removed = [...resources.matchAll(/^\s*RMDir \/r "\$INSTDIR\\([^"\\]+)"\s*$/gm)].map((m) => m[1]).sort();
+  assert.deepEqual(removed, ownedDirectories.filter((name) => name !== "scripts"));
+  assert.ok(resources.includes("!insertmacro FUNG_REMOVE_SCRIPTS"));
 
   // Never the install root itself, only after the running-app check, and only
   // over an existing FUNG install.
   assert.doesNotMatch(preinstall, /RMDir \/r "\$INSTDIR"/);
   assert.ok(
     preinstall.indexOf("CheckIfAppIsRunning") !== -1 &&
-      preinstall.indexOf("CheckIfAppIsRunning") < preinstall.indexOf("RMDir"),
+      preinstall.indexOf("CheckIfAppIsRunning") < preinstall.indexOf("!insertmacro FUNG_REMOVE_RESOURCES"),
   );
   assert.match(preinstall, /\$\{FileExists\} "\$INSTDIR\\\$\{MAINBINARYNAME\}\.exe"/);
 });
@@ -324,10 +329,8 @@ test("uninstall removes the installer-owned folders that Python writes caches in
   const hooks = await readFile(new URL("../src-tauri/windows/installer-hooks.nsh", import.meta.url), "utf8");
   const postuninstall = hooks.slice(hooks.indexOf("!macro NSIS_HOOK_POSTUNINSTALL"));
   assert.ok(postuninstall.startsWith("!macro NSIS_HOOK_POSTUNINSTALL"), "post-uninstall hook is missing");
-  for (const folder of [".venv-whisper", "knowledge-parser-runtime", "scripts"]) {
-    assert.ok(postuninstall.includes(`RMDir /r "$INSTDIR\\${folder}"`), `${folder} must be removed`);
-  }
-  assert.doesNotMatch(postuninstall, /RMDir \/r "\$INSTDIR"/);
+  assert.ok(postuninstall.includes("!insertmacro FUNG_REMOVE_RESOURCES"));
+  assert.doesNotMatch(hooks, /RMDir \/r "\$INSTDIR"/);
 });
 
 // The web deploy drops whatever .vercelignore matches. A stylesheet that

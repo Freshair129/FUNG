@@ -84,6 +84,7 @@ jobs:
       - run: npm run test:device-authority
       - run: npm run test:audio-viz
       - run: npm run test:transcribe-concat
+      - run: npm run test:media-fetch
 
   rust:
     runs-on: windows-latest

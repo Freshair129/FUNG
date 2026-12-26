@@ -731,8 +731,16 @@ export type MediaFetchReadiness = {
     | "dependenciesMissing"
     | "consentWithheld"
     | null;
-  /** Stable code for the same blocker; branch on this, never on `detail`. */
-  blockerCode: string | null;
+  /**
+   * Stable code for the same blocker; branch on this, never on `detail`.
+   * Spelled snake_case (`MediaFetchBlocker::code`), unlike `blocker` above.
+   */
+  blockerCode:
+    | "runtime_missing"
+    | "worker_missing"
+    | "dependencies_missing"
+    | "consent_withheld"
+    | null;
   detail: string | null;
   runtimePresent: boolean;
   workerPresent: boolean;

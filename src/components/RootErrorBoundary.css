@@ -1,0 +1,54 @@
+/* Opaque: the desktop window is transparent and has no frame of its own. */
+.root-error {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  height: 100vh;
+  padding: 24px;
+  background: var(--fung-bg-inset, #f4f1ea);
+  color: var(--fung-text-primary, #1f2421);
+  font-family: "IBM Plex Sans Thai", "DM Sans", system-ui, sans-serif;
+  text-align: center;
+}
+
+.root-error h1 {
+  font-size: 20px;
+  margin: 0;
+}
+
+.root-error p {
+  margin: 0;
+  font-size: 14px;
+}
+
+.root-error textarea {
+  width: min(640px, 100%);
+  height: 180px;
+  font: 12px/1.4 ui-monospace, Consolas, monospace;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  padding: 8px;
+}
+
+.root-error__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.root-error__actions button {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}

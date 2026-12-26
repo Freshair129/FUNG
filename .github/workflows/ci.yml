@@ -34,6 +34,7 @@ jobs:
       - run: npm run test:live-capture-routing
       - run: npm run test:callmd-contracts
       - run: npm run test:callmd-shell
+      - run: npm run test:error-boundary
       - run: npm run test:callmd-live
       - run: npm run test:callmd-history
       - run: npm run test:callmd-integration

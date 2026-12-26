@@ -17,6 +17,7 @@ attributes:
 
 ## จุดอ้างอิงหลัก
 
+- [Root error boundary](2026-12-26-error-boundary.md) — candidate; a recovery screen instead of an empty window (ENG-08). Unit-tested; seen in the running app, opening the log folder and copy not verified.
 - [Log to disk and export diagnostics](2026-12-26-diagnostic-logs.md) — candidate; redacted rotating log and a user-saved diagnostics zip (ENG-07). Unit-tested; export also run once in the app.
 - [Capture safety](2026-12-26-capture-safety.md) — candidate; block sleep while recording, ask before closing, one disk-space guard for every audio writer, and no 512 MiB cap on audio export (CAP-01 to CAP-04). Unit-tested; the sleep block and close dialog were also checked in the running app.
 - [fung-cli read-only commands](2026-12-03-fung-cli-read-commands.md) — beta; `project list`, `transcript show`, `job list`, `summary list` over four new token-gated, loopback-only contract read routes; no write commands, GAP-11 scope still open.

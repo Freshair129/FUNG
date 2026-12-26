@@ -145,6 +145,9 @@ struct AdmissionState {
     capture: CapturePhase,
     playback_open: bool,
     playback_generation: u64,
+    /// Keeps the PC awake from admission until the audio is final. Both
+    /// capture engines are admitted here, so neither can record without it.
+    awake: Option<crate::power_guard::AwakeHold>,
 }
 
 /// Serializes the native capture and playback ownership boundary.
@@ -170,6 +173,7 @@ impl Default for NativeCaptureGuard {
                 capture: CapturePhase::Inactive,
                 playback_open: false,
                 playback_generation: 0,
+                awake: None,
             }),
         }
     }
@@ -212,6 +216,7 @@ impl NativeCaptureGuard {
             return Err(AdmissionError::CaptureActive);
         }
         state.capture = CapturePhase::Starting;
+        state.awake = crate::power_guard::AwakeHold::acquire();
         Ok(())
     }
 
@@ -229,9 +234,27 @@ impl NativeCaptureGuard {
         }
     }
 
+    /// The audio of this capture is written and nothing more will be
+    /// recorded, so the PC may sleep again. Admission stays closed: the owner
+    /// may still be transcribing what it recorded.
+    pub(crate) fn mark_audio_final(&self) {
+        let mut state = self.inner.lock().expect("capture admission mutex poisoned");
+        state.awake = None;
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn keeps_pc_awake(&self) -> bool {
+        self.inner
+            .lock()
+            .expect("capture admission mutex poisoned")
+            .awake
+            .is_some()
+    }
+
     pub(crate) fn release_capture(&self) {
         let mut state = self.inner.lock().expect("capture admission mutex poisoned");
         state.capture = CapturePhase::Inactive;
+        state.awake = None;
     }
 
     #[cfg(test)]
@@ -301,11 +324,11 @@ impl NativeCaptureGuard {
             != CapturePhase::Inactive
     }
 
-    #[cfg(test)]
+    /// Readable even after a panic elsewhere: closing the window asks this.
     pub(crate) fn capture_phase(&self) -> CapturePhase {
         self.inner
             .lock()
-            .expect("capture admission mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .capture
     }
 
@@ -1714,6 +1737,35 @@ mod tests {
             "INVALID_ARGUMENT"
         );
         assert_eq!(validate_limit(None).unwrap(), DEFAULT_PAGE_LIMIT);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_pc_is_kept_awake_from_admission_until_the_audio_is_final() {
+        let guard = std::sync::Arc::new(NativeCaptureGuard::default());
+        assert!(!guard.keeps_pc_awake());
+
+        // A start that fails gives it back.
+        let reservation = NativeCaptureGuard::reserve_capture(guard.clone()).unwrap();
+        assert!(guard.keeps_pc_awake());
+        drop(reservation);
+        assert!(!guard.keeps_pc_awake());
+
+        // Stopping is not final yet; transcription afterwards is.
+        NativeCaptureGuard::reserve_capture(guard.clone())
+            .unwrap()
+            .commit_active();
+        guard.mark_capture_stopping();
+        assert!(guard.keeps_pc_awake());
+        guard.mark_audio_final();
+        assert!(!guard.keeps_pc_awake());
+        assert!(guard.capture_is_active());
+        guard.release_capture();
+
+        // A capture that only releases its admission gives it back too.
+        guard.try_start_capture().unwrap();
+        guard.release_capture();
+        assert!(!guard.keeps_pc_awake());
     }
 
     #[test]

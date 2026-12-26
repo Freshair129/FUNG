@@ -12,7 +12,8 @@ import io
 import sys
 from pathlib import Path
 
-MAX_OUTPUT_BYTES = 512 * 1024 * 1024
+# The most a WAV file can declare. The caller passes what the disk can take.
+MAX_OUTPUT_BYTES = 2**32 - 1
 
 
 class BoundedOutput(io.FileIO):

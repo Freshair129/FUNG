@@ -873,6 +873,7 @@ pub(crate) fn download_to_file(
     if !status.is_success() {
         return Err(format!("zoom download returned {status}"));
     }
+    crate::disk_guard::ensure_room_for(dest, response.content_length().unwrap_or(0))?;
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -880,7 +881,7 @@ pub(crate) fn download_to_file(
         .truncate(!append)
         .open(dest)
         .map_err(|e| e.to_string())?;
-    std::io::copy(&mut response, &mut file)
+    crate::disk_guard::copy_with_room(&mut response, &mut file, dest)
         .map_err(|e| format!("zoom download write failed: {e}"))?;
     Ok(())
 }
@@ -934,6 +935,7 @@ pub(crate) fn zoom_import_recording(
             .map_err(AppError::InvalidInput)?;
         output_root.join("projects").join(&project_id)
     };
+    crate::disk_guard::ensure_room_for(&storage_root, 0).map_err(AppError::InvalidInput)?;
     let storage_path = storage_root.display().to_string();
     let base_dir = storage_root
         .join("zoom")
@@ -1080,6 +1082,7 @@ fn run_import_worker(ctx: ImportContext, meeting: ZoomMeetingRecording) {
             }
         }
         let _ = crate::set_job_status(&ctx.storage, &ctx.job_id, "running", Some(30), None);
+        crate::note_low_disk_space(&ctx.storage, &ctx.job_id, &ctx.base_dir);
         Ok(participants)
     })();
 

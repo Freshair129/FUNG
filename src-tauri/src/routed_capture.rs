@@ -10,6 +10,7 @@ use crate::{
         CaptureSourceWriter, CaptureSourceWriterGroup, SourcePacketDisposition, SourcePcmPacket,
         SourceWriterOptions, SourceWriterReport, WriterProgressHandle,
     },
+    disk_guard::{self, DiskSpace},
     endpoint_packet_sink::{self as sink, EndpointPacket, EndpointPacketReceiver, SinkRead},
     genesis_adapter as ga,
     live_meeting::CaptureEvent,
@@ -42,6 +43,7 @@ const NATIVE_EVENT_QUEUE_CAPACITY: usize = 64;
 const COALESCE_FRAMES: usize = RATE as usize / 4;
 const MAX_SOURCE_FRAMES: u64 = RATE as u64 * 86400;
 const GUARD_INTERVAL: Duration = Duration::from_millis(100);
+const DISK_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -656,6 +658,7 @@ pub(crate) fn start_with_level_sink(
     let reservation = NativeCaptureGuard::reserve_capture(capture_guard.clone())
         .map_err(|error| format!("capture admission: {error:?}"))?;
     let root = project_root(&storage, &project_id)?;
+    disk_guard::ensure_can_start_recording(&root)?;
     if ga::active_capture(&storage, &project_id)?.is_some() {
         return Err("project already has an unfinished recording".into());
     }
@@ -773,6 +776,41 @@ impl Drop for ReleaseGuard {
             reservation.commit_active();
         }
         self.guard.release_capture();
+    }
+}
+
+/// Watches the free space of a running capture.
+#[derive(Default)]
+struct DiskWatch {
+    last_check: Option<Instant>,
+    warned: bool,
+}
+impl DiskWatch {
+    fn check(&mut self, shared: &Shared, root: &Path) {
+        if self
+            .last_check
+            .is_some_and(|last| last.elapsed() < DISK_CHECK_INTERVAL)
+        {
+            return;
+        }
+        self.last_check = Some(Instant::now());
+        match disk_guard::check(root) {
+            DiskSpace::Exhausted(free) => {
+                // An ordinary stop, not a failure: everything up to here is
+                // drained and finalised, so the recording stays usable.
+                lock(&shared.status)
+                    .warnings
+                    .push(disk_guard::exhausted_message(free));
+                shared.cancel();
+            }
+            DiskSpace::Low(free) if !self.warned => {
+                self.warned = true;
+                lock(&shared.status)
+                    .warnings
+                    .push(disk_guard::low_space_message(free));
+            }
+            DiskSpace::Low(_) | DiskSpace::Enough => {}
+        }
     }
 }
 
@@ -912,6 +950,7 @@ fn coordinate(
             .commit_active();
         shared.armed.store(true, Ordering::SeqCst);
         lock(&shared.status).phase = "recording".into();
+        let mut disk = DiskWatch::default();
         while !shared.stop.load(Ordering::SeqCst) {
             let check = Instant::now();
             validate_runtime(&observer, &plan, &shared, &sink_faults)
@@ -919,6 +958,7 @@ fn coordinate(
             if qpc()? >= origin.saturating_add(86400 * 10_000_000) {
                 return Err("maximum 24-hour capture reached".into());
             }
+            disk.check(&shared, &project_root);
             let live_progress = progress_handles
                 .iter()
                 .map(|(source_id, handle)| (source_id.clone(), handle.snapshot()))

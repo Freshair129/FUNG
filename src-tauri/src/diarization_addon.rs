@@ -212,7 +212,7 @@ pub(crate) fn install(
     fs::create_dir_all(&root)?;
     let total_bytes: u64 = manifest.wheels.iter().map(|w| w.size).sum();
     let needed = total_bytes.saturating_mul(1 + UNPACK_FACTOR);
-    if let Some(free) = crate::live_meeting::free_disk_bytes(&root) {
+    if let Some(free) = crate::disk_guard::free_disk_bytes(&root) {
         if free < needed {
             return Err(InstallError::InsufficientDisk { needed, free });
         }

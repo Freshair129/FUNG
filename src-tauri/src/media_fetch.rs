@@ -301,7 +301,9 @@ pub(crate) fn fetch(
     let script = worker_script(runtime).ok_or("could not resolve the fetch worker script")?;
     let packages = packages_dir(runtime).ok_or("could not resolve the staged fetch packages")?;
 
+    crate::disk_guard::ensure_room_for(dest_dir, 0)?;
     let max_duration = MAX_FETCH_DURATION_S.to_string();
+    let min_free = crate::disk_guard::MIN_FREE_BYTES_TO_CONTINUE.to_string();
     let raw_output = crate::run_python_worker(
         runtime,
         &script,
@@ -313,6 +315,8 @@ pub(crate) fn fetch(
             &packages.display().to_string(),
             "--max-duration-s",
             &max_duration,
+            "--min-free-bytes",
+            &min_free,
         ],
         // yt-dlp finds `deno` by executable lookup, so the staged copy has to
         // be on the child's PATH. Absent, this is `None` and YouTube fails

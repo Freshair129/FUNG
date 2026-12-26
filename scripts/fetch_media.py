@@ -30,6 +30,7 @@ yields invalid JSON.
 import argparse
 import json
 import os
+import shutil
 import sys
 import urllib.parse
 
@@ -41,6 +42,19 @@ FETCH_PROGRESS_CEILING = 99
 
 def report(pct: float) -> None:
     print(f"PROGRESS {max(0, min(100, round(pct)))}", file=sys.stderr, flush=True)
+
+
+def require_free_space(dest_dir: str, min_free_bytes: int) -> None:
+    """Stops the download before it fills the volume.
+
+    The size of a stream is often unknown up front, so this runs while the
+    transfer does. The caller removes the partial file with its directory.
+    """
+    free = shutil.disk_usage(dest_dir).free
+    if free < min_free_bytes:
+        raise SystemExit(
+            f"พื้นที่ดิสก์ไม่พอ: เหลือ {free / 1024**3:.1f} GB — ปล่อยพื้นที่แล้วลองใหม่"
+        )
 
 
 def require_http_url(raw: str) -> str:
@@ -78,6 +92,12 @@ def main() -> int:
         default=6 * 60 * 60,
         help="Refuse media longer than this, before downloading it",
     )
+    parser.add_argument(
+        "--min-free-bytes",
+        type=int,
+        default=0,
+        help="Stop the download when the destination volume has less free space than this",
+    )
     args = parser.parse_args()
 
     url = require_http_url(args.url)
@@ -104,6 +124,7 @@ def main() -> int:
     def hook(status: dict) -> None:
         if status.get("status") != "downloading":
             return
+        require_free_space(dest_dir, args.min_free_bytes)
         total = status.get("total_bytes") or status.get("total_bytes_estimate")
         downloaded = status.get("downloaded_bytes") or 0
         if total:

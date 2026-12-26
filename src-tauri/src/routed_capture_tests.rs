@@ -524,6 +524,73 @@ fn stop_joins_coordinator_before_releasing_exclusive_capture() {
     );
     guard.release_capture();
 }
+fn recording_shared() -> Shared {
+    Shared {
+        status: Mutex::new(RoutedCaptureStatus {
+            project_id: "p".into(),
+            recording_id: "r".into(),
+            phase: "recording".into(),
+            duration_ms: 0,
+            sources: vec![],
+            first_failure: None,
+            warnings: vec![],
+        }),
+        first: Mutex::new(state::FailureLedger::default()),
+        armed: AtomicBool::new(true),
+        cancel_requested: AtomicBool::new(false),
+        stop: Arc::new(AtomicBool::new(false)),
+        observer: Mutex::new(None),
+    }
+}
+#[test]
+fn a_filling_disk_warns_once_and_then_stops_without_a_failure() {
+    use disk_guard::{test_override, LOW_DISK_WARN_BYTES, MIN_FREE_BYTES_TO_CONTINUE};
+    let dir = tempfile::tempdir().unwrap();
+    let shared = recording_shared();
+    let mut disk = DiskWatch::default();
+    let low = test_override::set(dir.path(), LOW_DISK_WARN_BYTES - 1);
+    disk.check(&shared, dir.path());
+    disk.last_check = None;
+    disk.check(&shared, dir.path());
+    assert_eq!(lock(&shared.status).warnings.len(), 1);
+    assert!(!shared.stop.load(Ordering::SeqCst));
+    drop(low);
+
+    let _full = test_override::set(dir.path(), MIN_FREE_BYTES_TO_CONTINUE - 1);
+    disk.check(&shared, dir.path());
+    assert!(
+        !shared.stop.load(Ordering::SeqCst),
+        "not due before the next interval"
+    );
+    disk.last_check = None;
+    disk.check(&shared, dir.path());
+    assert!(shared.stop.load(Ordering::SeqCst));
+    assert!(!shared.failed(), "the audio so far must stay usable");
+    assert_eq!(lock(&shared.status).warnings.len(), 2);
+}
+#[test]
+fn a_full_disk_refuses_the_start_before_any_recording_exists() {
+    let f = fixture();
+    let _full = disk_guard::test_override::set(&f.root, disk_guard::MIN_FREE_BYTES_TO_START - 1);
+    let guard = Arc::new(NativeCaptureGuard::default());
+    let error = match start(
+        f.storage.clone(),
+        f.project.clone(),
+        plan(),
+        None,
+        guard.clone(),
+    ) {
+        Err(routing::RouteStartError::Message(message)) => message,
+        Err(other) => panic!("unexpected rejection {other:?}"),
+        Ok(_) => panic!("a full disk must refuse the start"),
+    };
+    assert!(error.contains("พื้นที่ดิสก์เหลือ"), "{error}");
+    assert!(!guard.capture_is_active());
+    assert!(ga::query_all(&f.storage, "recordings", &["id"], vec![])
+        .unwrap()
+        .is_empty());
+    assert!(!f.root.join("live").exists());
+}
 #[test]
 fn group_failure_is_monotonic_and_source_failure_remains_original() {
     let shared = Shared {

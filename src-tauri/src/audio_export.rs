@@ -17,14 +17,14 @@ use uuid::Uuid;
 use crate::scoped_fs::pin_directory;
 use crate::scoped_fs::{is_reparse, open_relative, pin_ancestors};
 
+/// Read size for hashing exports, which can be gigabytes long.
+const DIGEST_BUFFER_BYTES: usize = 64 * 1024;
+
 fn digest_locked_file(file: &mut std::fs::File) -> Result<(u64, String), String> {
     let size = file.metadata().map_err(|e| e.to_string())?.len();
-    if size > MAX_AUDIO_EXPORT_BYTES {
-        return Err("source export exceeds 512 MiB ceiling".into());
-    }
     file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
     let mut hash = Sha256::new();
-    let mut buffer = [0u8; 8192];
+    let mut buffer = [0u8; DIGEST_BUFFER_BYTES];
     loop {
         let count = file.read(&mut buffer).map_err(|e| e.to_string())?;
         if count == 0 {
@@ -46,6 +46,33 @@ fn routed_manifest_hash(
     let encoded = serde_json::to_vec(&(&source.id, source.epoch, source.sample_rate, chunks))
         .map_err(|e| e.to_string())?;
     Ok(format!("{:x}", Sha256::digest(encoded)))
+}
+
+/// What the exported WAV files will take, checked against the WAV format's
+/// own limit so an impossible export fails before it writes anything.
+fn routed_export_bytes(
+    sources: &[crate::completed_source_media::CompletedSource],
+) -> Result<u64, String> {
+    let mut total = 0u64;
+    for source in sources {
+        let frames = source
+            .chunks
+            .last()
+            .ok_or("source export has no chunks")?
+            .chunk
+            .end_frame;
+        let bytes = u64::try_from(frames)
+            .ok()
+            .and_then(|frames| frames.checked_mul(2))
+            .ok_or("source export size invalid")?;
+        if bytes > local_api::MAX_WAV_DATA_BYTES {
+            return Err("source export is longer than one WAV file can hold (4 GiB)".into());
+        }
+        total = total
+            .checked_add(bytes)
+            .ok_or("source export size overflow")?;
+    }
+    Ok(total)
 }
 
 fn routed_artifact_id(project: &str, recording: &str, source: &str, epoch: i64) -> String {
@@ -203,7 +230,7 @@ fn reuse_routed_exports(
             return Err("source export file identity changed".into());
         }
         let mut hash = Sha256::new();
-        let mut buffer = [0u8; 8192];
+        let mut buffer = [0u8; DIGEST_BUFFER_BYTES];
         loop {
             let n = file.read(&mut buffer).map_err(|e| e.to_string())?;
             if n == 0 {
@@ -320,6 +347,7 @@ where
     {
         return Ok(existing);
     }
+    crate::disk_guard::ensure_room_for(&exports_dir, routed_export_bytes(&manifest.sources)?)?;
     // The unique directory is unpublished until the metadata transaction.
     // It remains at this path throughout; rename would invalidate pinning.
     let staging_path = exports_dir.join(format!("source-set-{}", Uuid::new_v4()));
@@ -338,7 +366,6 @@ where
         let mut prepared = Vec::new();
         let mut held_source_files = Vec::new();
         let mut locked_outputs = Vec::new();
-        let mut total = 0u64;
         for source in &manifest.sources {
             if !lease.is_available() {
                 return Err("source export revoked".into());
@@ -349,18 +376,6 @@ where
                 .ok_or("source export has no chunks")?
                 .chunk
                 .end_frame;
-            let estimated = u64::try_from(last)
-                .map_err(|_| "source export size invalid")?
-                .checked_mul(2)
-                .and_then(|bytes| bytes.checked_add(128))
-                .ok_or("source export size overflow")?;
-            if total
-                .checked_add(estimated)
-                .ok_or("source export size overflow")?
-                > MAX_AUDIO_EXPORT_BYTES
-            {
-                return Err("source export exceeds 512 MiB ceiling".into());
-            }
             let filename = format!("source-{}-epoch-{}.wav", source.id, source.epoch);
             let destination = staging_path.join(&filename);
             let mut file = open_relative(
@@ -411,10 +426,10 @@ where
                     c.sequence,
                     &cancel,
                 )?;
+                if !lease.is_available() {
+                    return Err("source export revoked".into());
+                }
                 for sample in reader.samples::<i16>() {
-                    if !lease.is_available() {
-                        return Err("source export revoked".into());
-                    }
                     written_frames = written_frames
                         .checked_add(1)
                         .ok_or("source export size overflow")?;
@@ -438,12 +453,6 @@ where
             }
             writer.finalize().map_err(|e| e.to_string())?;
             let (size, checksum) = digest_locked_file(&mut file)?;
-            total = total
-                .checked_add(size)
-                .ok_or("source export size overflow")?;
-            if total > MAX_AUDIO_EXPORT_BYTES {
-                return Err("source export exceeds 512 MiB ceiling".into());
-            }
             prepared.push((source.id.clone(), source.epoch, filename, size, checksum));
             locked_outputs.push(file);
         }
@@ -612,6 +621,8 @@ where
     let exports_dir = snapshot.root.join("exports");
     std::fs::create_dir_all(&exports_dir)
         .map_err(|error| format!("create exports dir failed: {error}"))?;
+    let source_bytes = snapshot.chunks.iter().map(|chunk| chunk.bytes).sum();
+    crate::disk_guard::ensure_room_for(&exports_dir, source_bytes)?;
     let mut staging = ExportStage(
         exports_dir.join(format!(".audio-stage-{}", Uuid::new_v4())),
         false,
@@ -631,22 +642,10 @@ where
         })
         .collect();
     let mut prepared = Vec::new();
-    let mut output_bytes = 0u64;
     for channel in &snapshot.channels {
-        // Retain only one renderer result at a time, not a Vec of channel PCM.
-        let audio = build_snapshot_audio(&snapshot, channel)?;
-        if audio.missing_chunks > 0 {
-            return Err(format!(
-                "ไฟล์เสียงช่อง {channel} ยังไม่ครบ — หาย {} chunk",
-                audio.missing_chunks
-            ));
-        }
-        let kind = match audio.mime {
-            "audio/wav" => "wav",
-            "audio/mpeg" => "mp3",
-            _ => "mp3",
-        };
-        if multichannel && audio.mime != "audio/wav" {
+        let mime = snapshot_mime(&snapshot, channel)?;
+        let kind = if mime == "audio/wav" { "wav" } else { "mp3" };
+        if multichannel && kind != "wav" {
             return Err(
                 "multichannel source export ต้องเป็น WAV แยกช่อง; ไม่รวม/แปลงเสียงโดยปริยาย".into(),
             );
@@ -657,30 +656,24 @@ where
             format!("audio-{stem}.{kind}")
         };
         let candidate = staging.0.join(&filename);
-        if matches!(audio.mime, "audio/wav" | "audio/mpeg") {
-            std::fs::write(&candidate, &audio.bytes)
-                .map_err(|error| format!("write audio stage failed: {error}"))?;
+        if channel != "file" {
+            stitch_snapshot_channel(&snapshot, channel, &candidate)?;
         } else {
-            if snapshot.source == "desktop" || snapshot.source == "microphone" {
-                return Err("ไม่สามารถ transcode live capture ที่ไม่มี source file เดียวได้".into());
-            }
             let source = snapshot_import_path(&snapshot)?;
-            transcode_source(
-                runtime,
-                &source,
-                &candidate,
-                kind,
-                MAX_AUDIO_EXPORT_BYTES - output_bytes,
-            )?;
+            if matches!(mime, "audio/wav" | "audio/mpeg") {
+                std::fs::copy(&source, &candidate)
+                    .map_err(|error| format!("write audio stage failed: {error}"))?;
+            } else {
+                if snapshot.source == "desktop" || snapshot.source == "microphone" {
+                    return Err("ไม่สามารถ transcode live capture ที่ไม่มี source file เดียวได้".into());
+                }
+                let limit = crate::disk_guard::writable_bytes(&candidate)
+                    .unwrap_or(u64::MAX)
+                    .min(MAX_TRANSCODE_BYTES);
+                transcode_source(runtime, &source, &candidate, kind, limit)?;
+            }
         }
-        drop(audio);
         let (size, checksum) = digest_file(&candidate)?;
-        output_bytes = output_bytes
-            .checked_add(size)
-            .ok_or("audio export byte count overflow")?;
-        if output_bytes > MAX_AUDIO_EXPORT_BYTES {
-            return Err("audio export exceeds 512 MiB byte ceiling".into());
-        }
         prepared.push(PreparedAudio {
             channel: channel.clone(),
             kind,
@@ -849,7 +842,8 @@ where
     metadata_result
 }
 
-const MAX_AUDIO_EXPORT_BYTES: u64 = 512 * 1024 * 1024;
+/// The transcoder's own ceiling (`MAX_OUTPUT_BYTES` in `transcode_audio.py`).
+const MAX_TRANSCODE_BYTES: u64 = u32::MAX as u64;
 
 struct ExportStage(PathBuf, bool);
 impl Drop for ExportStage {
@@ -897,50 +891,49 @@ fn snapshot_import_path(snapshot: &SourceSnapshot) -> Result<PathBuf, String> {
         .ok_or_else(|| "validated source audio is no longer in project custody".into())
 }
 
-fn build_snapshot_audio(
+fn snapshot_mime(snapshot: &SourceSnapshot, channel: &str) -> Result<&'static str, String> {
+    if channel == "file" {
+        Ok(local_api::mime_for(&snapshot_import_path(snapshot)?))
+    } else {
+        Ok("audio/wav")
+    }
+}
+
+/// Writes one live channel straight to `target`, chunk by chunk.
+fn stitch_snapshot_channel(
     snapshot: &SourceSnapshot,
     channel: &str,
-) -> Result<local_api::Audio, String> {
-    if channel == "file" {
-        let path = snapshot_import_path(snapshot)?;
-        let mut bytes = Vec::new();
-        std::fs::File::open(&path)
-            .map_err(|error| error.to_string())?
-            .take(MAX_AUDIO_EXPORT_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|error| error.to_string())?;
-        if bytes.len() as u64 > MAX_AUDIO_EXPORT_BYTES {
-            return Err("audio source exceeds 512 MiB byte ceiling".into());
-        }
-        return Ok(local_api::Audio {
-            bytes,
-            mime: local_api::mime_for(&path),
-            missing_chunks: 0,
-        });
-    }
+    target: &Path,
+) -> Result<(), String> {
     let chunks = snapshot
         .chunks
         .iter()
         .filter(|chunk| local_api::channel_of(&chunk.path) == channel)
         .map(|chunk| (chunk.ordinal, chunk.path.clone()))
         .collect::<Vec<_>>();
-    local_api::stitch_wav_with_limit(
+    let mut file = std::fs::File::create(target)
+        .map_err(|error| format!("write audio stage failed: {error}"))?;
+    let missing = local_api::stitch_wav_into(
         &snapshot.root,
         &chunks,
-        Some(MAX_AUDIO_EXPORT_BYTES as usize),
+        &mut file,
+        local_api::MAX_WAV_DATA_BYTES,
     )
-    .map_err(|error| format!("เตรียมไฟล์เสียงช่อง {channel} ส่งออกไม่สำเร็จ: {error:?}"))
+    .map_err(|error| format!("เตรียมไฟล์เสียงช่อง {channel} ส่งออกไม่สำเร็จ: {error:?}"))?;
+    if missing > 0 {
+        return Err(format!(
+            "ไฟล์เสียงช่อง {channel} ยังไม่ครบ — หาย {missing} chunk"
+        ));
+    }
+    Ok(())
 }
 
 fn digest_file(path: &Path) -> Result<(u64, String), String> {
     let mut file =
         std::fs::File::open(path).map_err(|error| format!("read export file failed: {error}"))?;
     let size = file.metadata().map_err(|error| error.to_string())?.len();
-    if size > MAX_AUDIO_EXPORT_BYTES {
-        return Err("audio export exceeds 512 MiB byte ceiling".into());
-    }
     let mut hash = Sha256::new();
-    let mut buffer = [0u8; 8192];
+    let mut buffer = [0u8; DIGEST_BUFFER_BYTES];
     loop {
         let count = file.read(&mut buffer).map_err(|error| error.to_string())?;
         if count == 0 {
@@ -986,7 +979,6 @@ fn source_channels(
         )],
     )?;
     let mut paths = Vec::new();
-    let mut bytes = 0u64;
     let mut chunks = Vec::new();
     let mut timelines = std::collections::BTreeMap::<&str, Vec<(u32, i64, i64)>>::new();
     for row in rows {
@@ -997,12 +989,6 @@ fn source_channels(
         let size = std::fs::metadata(&resolved)
             .map_err(|error| error.to_string())?
             .len();
-        bytes = bytes
-            .checked_add(size)
-            .ok_or("audio source byte count overflow")?;
-        if bytes > MAX_AUDIO_EXPORT_BYTES {
-            return Err("audio source exceeds 512 MiB byte ceiling".into());
-        }
         let channel = local_api::channel_of(&path);
         let start = genesis_adapter::integer(&row, "audio_chunks.start_ms")?;
         let end = genesis_adapter::integer(&row, "audio_chunks.end_ms")?;
@@ -1135,7 +1121,7 @@ fn transcode_source(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use genesis_block_native::{OpenOptions, Storage};
     use std::path::{Path, PathBuf};
@@ -1461,6 +1447,129 @@ mod tests {
         writer.finalize().unwrap();
     }
 
+    /// A mono WAV of any length without writing it sample by sample: only the
+    /// header and the first sample are written, the rest reads as silence.
+    pub(crate) fn write_long_wav(path: &Path, rate: u32, first_sample: i16, frames: u32) {
+        use std::io::Write;
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: rate,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut header = std::io::Cursor::new(Vec::new());
+        hound::WavWriter::new(&mut header, spec)
+            .unwrap()
+            .finalize()
+            .unwrap();
+        let mut bytes = header.into_inner();
+        let data = frames * 2;
+        let size_field = bytes.len() - 4;
+        let riff = (bytes.len() as u32 - 8) + data;
+        bytes[4..8].copy_from_slice(&riff.to_le_bytes());
+        bytes[size_field..].copy_from_slice(&data.to_le_bytes());
+        let total = bytes.len() as u64 + u64::from(data);
+        bytes.extend_from_slice(&first_sample.to_le_bytes());
+        let mut file = std::fs::File::create(path).unwrap();
+        file.write_all(&bytes).unwrap();
+        file.set_len(total).unwrap();
+    }
+
+    /// A finished live capture of two 48 kHz channels in 8-second chunks. The
+    /// first sample of every chunk is its ordinal.
+    fn seed_long_capture(storage: &Storage, project_path: &Path, minutes: u32) {
+        const CHUNK_SECONDS: u32 = 8;
+        const RATE: u32 = 48_000;
+        let chunks_dir = project_path.join("live/r1/chunks");
+        std::fs::create_dir_all(&chunks_dir).unwrap();
+        genesis_adapter::commit_rows(storage, vec![
+            genesis_adapter::upsert("projects", serde_json::json!({"id":"p1","name":"Meeting","storage_path":project_path.display().to_string(),"active_recording_id":"r1","created_at":"t","updated_at":"t"})),
+            genesis_adapter::upsert("recordings", serde_json::json!({"id":"r1","project_id":"p1","source":"desktop","input_path":null,"canonical_audio_path":chunks_dir.display().to_string(),"status":"completed","duration_ms":minutes * 60_000,"created_at":"t","updated_at":"t"})),
+        ]).unwrap();
+        let mut rows = Vec::new();
+        for (lane, channel) in ["mic", "system"].into_iter().enumerate() {
+            for index in 0..minutes * 60 / CHUNK_SECONDS {
+                let path = chunks_dir.join(format!("{channel}-{:05}.wav", index + 1));
+                write_long_wav(&path, RATE, index as i16 + 1, CHUNK_SECONDS * RATE);
+                rows.push(genesis_adapter::upsert("audio_chunks", serde_json::json!({
+                    "id":format!("{channel}-{index}"),"recording_id":"r1","sequence_no":index * 2 + lane as u32 + 1,
+                    "file_path":path.display().to_string(),"start_ms":index * CHUNK_SECONDS * 1000,
+                    "end_ms":(index + 1) * CHUNK_SECONDS * 1000,"byte_size":std::fs::metadata(&path).unwrap().len(),
+                    "checksum":"fixture","created_at":"t","transcribed_at":"t"
+                })));
+            }
+        }
+        for batch in rows.chunks(200) {
+            genesis_adapter::commit_rows(storage, batch.to_vec()).unwrap();
+        }
+    }
+
+    fn assert_long_capture_exports(minutes: u32) {
+        let (path, storage) = open_storage();
+        seed_long_capture(&storage, &path.join("project"), minutes);
+        let started = std::time::Instant::now();
+        let exports = render_source_audio_channels(&storage, &test_runtime(), "p1", "r1");
+        eprintln!("{minutes} min x 2 channels: {:?}", started.elapsed());
+        let exports = exports.unwrap();
+        assert_eq!(exports.len(), 2);
+        for export in &exports {
+            let mut wav = hound::WavReader::open(&export.file_path).unwrap();
+            assert_eq!(wav.duration(), minutes * 60 * 48_000);
+            for index in [0, 1, minutes * 60 / 8 - 1] {
+                wav.seek(index * 8 * 48_000).unwrap();
+                let sample = wav.samples::<i16>().next().unwrap().unwrap();
+                assert_eq!(sample, index as i16 + 1, "chunk {index} is out of place");
+            }
+        }
+        drop(storage);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    #[ignore = "writes about 1.4 GB; run explicitly for CAP-04 evidence"]
+    fn a_60_minute_two_channel_capture_exports() {
+        assert_long_capture_exports(60);
+    }
+
+    #[test]
+    #[ignore = "writes about 4.2 GB; run explicitly for CAP-04 evidence"]
+    fn a_3_hour_two_channel_capture_exports() {
+        assert_long_capture_exports(180);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "writes about 2.1 GB; run explicitly for CAP-04 evidence"]
+    fn a_1_hour_three_source_routed_capture_exports() {
+        const MINUTE: i64 = 60 * 48_000;
+        // Two-second chunks, as routed capture writes them: the number of
+        // chunks, not only the bytes, is what a long meeting stresses.
+        let f = crate::completed_source_media::tests::Fixture::build(3, 1800, 96_000, true);
+        let started = std::time::Instant::now();
+        crate::capture_source_custody::require_capture_source_access(&f.storage, &f.recording)
+            .unwrap();
+        eprintln!("one full ledger validation: {:?}", started.elapsed());
+        let started = std::time::Instant::now();
+        let exports = render_routed_source_audio_channels(
+            &f.storage,
+            f.temp.path(),
+            &f.project,
+            &f.recording,
+        );
+        eprintln!("60 min x 3 routed sources: {:?}", started.elapsed());
+        let exports = exports.unwrap();
+        assert_eq!(exports.len(), 3);
+        let mut names = Vec::new();
+        for export in &exports {
+            let mut wav = hound::WavReader::open(&export.file_path).unwrap();
+            assert_eq!(i64::from(wav.duration()), 60 * MINUTE);
+            wav.seek(59 * MINUTE as u32).unwrap();
+            names.push(wav.samples::<i16>().next().unwrap().unwrap());
+        }
+        names.sort();
+        assert_eq!(names, [111, 222, 333]);
+    }
+
     fn update_fixture_interval(storage: &Storage, source: &Path, start: i64, end: i64) {
         genesis_adapter::commit_rows(storage, vec![genesis_adapter::upsert("audio_chunks", serde_json::json!({
             "id":"c1", "recording_id":"r1", "sequence_no":1, "file_path":source.display().to_string(),
@@ -1594,13 +1703,14 @@ mod tests {
             "input_refs_json":["r1"],"output_refs_json":[],"provider_id":null,"error_code":null,"error_message":null,
             "attempt_no":1,"started_at":"t","finished_at":null,"created_at":"t","updated_at":"t"
         }))]).unwrap();
-        let bounded = local_api::stitch_wav_with_limit(
+        let bounded = local_api::stitch_wav_into(
             &project_path,
             &[(1, source.display().to_string())],
-            Some(6),
+            &mut std::io::Cursor::new(Vec::new()),
+            6,
         );
         assert!(
-            matches!(bounded, Err(local_api::AudioError::Unsupported(message)) if message.contains("byte ceiling"))
+            matches!(bounded, Err(local_api::AudioError::Unsupported(message)) if message.contains("4 GiB"))
         );
         let exports = render_source_audio_channels(&storage, &test_runtime(), "p1", "r1").unwrap();
         assert_eq!(exports.len(), 1);
@@ -1726,25 +1836,26 @@ mod tests {
     }
 
     #[test]
-    fn source_budget_and_publication_failure_are_honest_before_artifact_commit() {
-        for oversized in [false, true] {
+    fn a_full_disk_and_a_publication_failure_are_honest_before_artifact_commit() {
+        for disk_full in [false, true] {
             let (path, storage) = open_storage();
             let project_path = path.join("project");
             let source = seed_wav(&storage, &project_path);
-            if oversized {
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(source)
-                    .unwrap()
-                    .set_len(MAX_AUDIO_EXPORT_BYTES + 1)
-                    .unwrap();
+            let mut _free = None;
+            if disk_full {
+                // One byte short of the source plus the reserve.
+                let needed = std::fs::metadata(source).unwrap().len();
+                _free = Some(crate::disk_guard::test_override::set(
+                    &project_path,
+                    needed + crate::disk_guard::MIN_FREE_BYTES_TO_CONTINUE - 1,
+                ));
             } else {
                 std::fs::write(project_path.join("exports"), b"unrelated existing file").unwrap();
             }
             let error =
                 render_source_audio_channels(&storage, &test_runtime(), "p1", "r1").unwrap_err();
-            if oversized {
-                assert!(error.contains("byte ceiling"));
+            if disk_full {
+                assert!(error.contains("พื้นที่ดิสก์ไม่พอ"), "{error}");
             } else {
                 assert_eq!(
                     std::fs::read(project_path.join("exports")).unwrap(),

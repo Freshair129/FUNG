@@ -223,3 +223,15 @@ test("the settings panel shows the version of the running app", async () => {
   assert.match(appSource, /<SettingsPanel[\s\S]*?appVersion=\{health\?\.version\}/);
   assert.match(settingsSource, /appVersion && [\s\S]{0,120}รุ่น \{appVersion\}/);
 });
+
+test("settings can export diagnostics through the registered native command", async () => {
+  const [settings, bridge, native] = await Promise.all(
+    ["../src/components/SettingsPanel.tsx", "../src/tauri.ts", "../src-tauri/src/lib.rs"].map((path) =>
+      readFile(new URL(path, import.meta.url), "utf8"),
+    ),
+  );
+  assert.match(settings, /ส่งออกข้อมูลวินิจฉัย\s*<\/button>/);
+  assert.match(settings, /await exportDiagnostics\(\)/);
+  assert.match(bridge, /invoke<string \| null>\("export_diagnostics"\)/);
+  assert.match(native, /diagnostics::export_diagnostics,/);
+});

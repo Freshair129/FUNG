@@ -201,7 +201,7 @@ pub(crate) fn fungwire_server_set_enabled(
                         if let Err(e) =
                             handle_connection(stream, &storage, &app_data, &runtime, &jobs)
                         {
-                            eprintln!("fungwire connection ended: {e}");
+                            crate::logging::log_line!("fungwire connection ended: {e}");
                         }
                     });
                 }
@@ -379,7 +379,7 @@ fn sweep_stale_job_dirs(app_data: &Path, ttl: Duration) {
         // error worth logging.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
         Err(e) => {
-            eprintln!(
+            crate::logging::log_line!(
                 "fungwire: stale-job-dir sweep could not read {}: {e}",
                 jobs_root.display()
             );
@@ -391,7 +391,9 @@ fn sweep_stale_job_dirs(app_data: &Path, ttl: Duration) {
         let entry = match entry {
             Ok(entry) => entry,
             Err(e) => {
-                eprintln!("fungwire: stale-job-dir sweep could not read a dir entry: {e}");
+                crate::logging::log_line!(
+                    "fungwire: stale-job-dir sweep could not read a dir entry: {e}"
+                );
                 continue;
             }
         };
@@ -399,7 +401,7 @@ fn sweep_stale_job_dirs(app_data: &Path, ttl: Duration) {
         let metadata = match entry.metadata() {
             Ok(m) => m,
             Err(e) => {
-                eprintln!(
+                crate::logging::log_line!(
                     "fungwire: stale-job-dir sweep could not stat {}: {e}",
                     path.display()
                 );
@@ -412,7 +414,7 @@ fn sweep_stale_job_dirs(app_data: &Path, ttl: Duration) {
         let modified = match metadata.modified() {
             Ok(m) => m,
             Err(e) => {
-                eprintln!(
+                crate::logging::log_line!(
                     "fungwire: stale-job-dir sweep could not read mtime of {}: {e}",
                     path.display()
                 );
@@ -427,8 +429,10 @@ fn sweep_stale_job_dirs(app_data: &Path, ttl: Duration) {
         };
         if is_expired(age, ttl) {
             match fs::remove_dir_all(&path) {
-                Ok(()) => eprintln!("fungwire: swept stale job dir {}", path.display()),
-                Err(e) => eprintln!(
+                Ok(()) => {
+                    crate::logging::log_line!("fungwire: swept stale job dir {}", path.display())
+                }
+                Err(e) => crate::logging::log_line!(
                     "fungwire: stale-job-dir sweep could not remove {}: {e}",
                     path.display()
                 ),
@@ -505,7 +509,7 @@ pub(crate) fn run_job_loop(
     device_id: &str,
     jobs: &Arc<AtomicUsize>,
 ) -> Result<(), String> {
-    eprintln!("fungwire job loop starting for device {device_id}");
+    crate::logging::log_line!("fungwire job loop starting for device {device_id}");
     loop {
         let control = match channel.recv_control() {
             Ok(c) => c,

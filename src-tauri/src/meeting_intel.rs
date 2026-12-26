@@ -121,7 +121,7 @@ pub(crate) fn spawn_topic_tracker(
                         },
                     );
                 }
-                Err(error) => eprintln!("[topic-tracker] skipped tick: {error}"),
+                Err(error) => crate::logging::log_line!("[topic-tracker] skipped tick: {error}"),
             }
         }
     });

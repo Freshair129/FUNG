@@ -643,7 +643,7 @@ pub(crate) fn run_restore_job_from_envelope_with_owner(
                     &crate::meeting_intelligence_schema::OsVoiceBiometricKeyBackend,
                     &protected,
                 ) {
-                    eprintln!("[voice] post-restore reconcile failed: {error}");
+                    crate::logging::log_line!("[voice] post-restore reconcile failed: {error}");
                 }
             }
             let restored_private_storage = payload

@@ -500,7 +500,7 @@ pub(crate) fn queue_graph_build(
         return;
     };
     let Some(trigger_job_id) = trigger_job_id else {
-        eprintln!("[jobs] graph build could not be queued: {message}");
+        crate::logging::log_line!("[jobs] graph build could not be queued: {message}");
         return;
     };
     let _ = genesis_adapter::commit_rows(

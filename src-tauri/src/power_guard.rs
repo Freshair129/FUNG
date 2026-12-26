@@ -21,7 +21,7 @@ impl AwakeHold {
         match PowerRequest::new("FUNG is recording a meeting") {
             Ok(request) => Some(Self { _request: request }),
             Err(error) => {
-                eprintln!("[power] recording without a sleep block: {error}");
+                crate::logging::log_line!("[power] recording without a sleep block: {error}");
                 None
             }
         }

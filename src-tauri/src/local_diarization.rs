@@ -342,7 +342,7 @@ fn cleanup(work_dir: &std::path::Path) {
     if let Err(error) = std::fs::remove_dir_all(work_dir) {
         // Losing the temporary audio matters less than losing the result, so
         // this is reported and not raised.
-        eprintln!("[diarize] could not remove {}: {error}", work_dir.display());
+        crate::logging::log_line!("[diarize] could not remove {}: {error}", work_dir.display());
     }
 }
 

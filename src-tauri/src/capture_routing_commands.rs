@@ -193,7 +193,7 @@ pub(crate) fn stop_routed_for_close(state: &crate::AppState) {
         return;
     }
     if let Err(error) = stop_and_queue_transcription(&mut slot, &state.jobs) {
-        eprintln!("[exit] routed recording did not stop cleanly: {error}");
+        crate::logging::log_line!("[exit] routed recording did not stop cleanly: {error}");
     }
 }
 
@@ -232,7 +232,9 @@ pub(crate) fn shutdown_routed_capture(state: &crate::AppState) -> bool {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             Err(std::sync::TryLockError::WouldBlock) => {
-                eprintln!("[capture] routed control operation still draining during shutdown");
+                crate::logging::log_line!(
+                    "[capture] routed control operation still draining during shutdown"
+                );
                 return false;
             }
         }
@@ -247,7 +249,9 @@ pub(crate) fn shutdown_routed_capture(state: &crate::AppState) -> bool {
         } else {
             // Drop transfers unfinished work to its reaper; the native capture
             // reservation remains owned until the real clients have terminated.
-            eprintln!("[capture] routed shutdown still draining; completion is unproven");
+            crate::logging::log_line!(
+                "[capture] routed shutdown still draining; completion is unproven"
+            );
             return false;
         }
     }

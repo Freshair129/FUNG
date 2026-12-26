@@ -1,16 +1,16 @@
 export const DESKTOP_RELEASE_VERSION = "0.1.6";
 
-// Installer size shown in the download CTA copy: the v0.1.5 installer is
-// about 111.6 MB. Update this alongside DESKTOP_RELEASE_VERSION whenever a new build changes the size
+// Installer size shown in the download CTA copy: the v0.1.6 installer is
+// about 110.1 MB. Update this alongside DESKTOP_RELEASE_VERSION whenever a new build changes the size
 // meaningfully, so the two facts stay in one place instead of drifting.
-export const DESKTOP_RELEASE_SIZE_LABEL = "112 MB";
+export const DESKTOP_RELEASE_SIZE_LABEL = "110 MB";
 
 // What the download link below actually serves today. The landing page shows
 // these, not the source version above, so the page never promises a build the
 // link cannot deliver. Raise them only after the matching release is public on
 // FUNG-Releases.
-export const DESKTOP_PUBLISHED_VERSION: string = "0.1.5";
-export const DESKTOP_PUBLISHED_SIZE_LABEL = "112 MB";
+export const DESKTOP_PUBLISHED_VERSION: string = "0.1.6";
+export const DESKTOP_PUBLISHED_SIZE_LABEL = "110 MB";
 
 // v0.1.0 shipped a speech model in the installer; later releases do not.
 export const DESKTOP_PUBLISHED_BUNDLES_MODEL = DESKTOP_PUBLISHED_VERSION === "0.1.0";

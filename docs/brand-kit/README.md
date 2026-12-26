@@ -4,6 +4,9 @@ Concept: **Quiet Archive** — a private, local-first voice capture and notes ap
 
 The shared token authority is [fung.tokens.json](../FUNG_Design_System_v0.1.0/tokens/fung.tokens.json). It owns the approved beta palette, typography, spacing, radius, semantic themes and material values. This directory contains the logo and a generated CSS compatibility export.
 
+Brand strategy, voice, identity colours and approved claims are in
+[BRAND.md](../../BRAND.md).
+
 ## Contents
 
 | File | Role |

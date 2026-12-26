@@ -1,25 +1,11 @@
 import { useEffect, useState } from "react";
-import {
-  ArrowDown,
-  ArrowUpRight,
-  AudioLines,
-  ChevronDown,
-  Cloud,
-  Database,
-  Download,
-  FileText,
-  Fingerprint,
-  LockKeyhole,
-  LogIn,
-  LogOut,
-  Network,
-  Settings,
-} from "lucide-react";
-import ribbonAsset from "./assets/porcelain-memory-ribbon.png";
+import { ChevronDown, Download, LogIn, LogOut, Settings } from "lucide-react";
+import ribbonAsset from "./assets/porcelain-memory-ribbon.webp";
 import { supabaseConfigured } from "../lib/bootstrap";
 import { supabase } from "../lib/supabase";
 import {
   DESKTOP_RELEASE_DOWNLOAD_URL,
+  DESKTOP_RELEASE_PAGE_URL,
   DESKTOP_PUBLISHED_SIZE_LABEL,
   DESKTOP_PUBLISHED_VERSION,
   DESKTOP_PUBLISHED_BUNDLES_MODEL,
@@ -27,72 +13,155 @@ import {
 import type { User } from "@supabase/supabase-js";
 import "./landing.css";
 
-const waveform = Array.from({ length: 54 }, (_, index) => {
-  const center = Math.abs(index - 27) / 27;
-  return Math.round(18 + (1 - center) * 36 + Math.sin(index * 1.73) * 15);
-});
+// Visual and copy rules for this page: src/landing/DESIGN.md and BRAND.md.
+// Every statement about the product below must stay within BRAND.md,
+// Governance > Claims. A row may be marked "ready" only when that file lists
+// the claim as approved.
 
-const graphNodes = [
-  { label: "ความตั้งใจ", x: 50, y: 48, primary: true },
-  { label: "ความเงียบ", x: 24, y: 22 },
-  { label: "สิ่งที่ไม่ได้พูด", x: 76, y: 22 },
-  { label: "บริบทก่อนหน้า", x: 18, y: 72 },
-  { label: "สิ่งที่ต้องการ", x: 79, y: 73 },
+const PAGE_TITLE = "FUNG (ฟัง) — ถอดเสียงประชุมภาษาไทยบนเครื่องของคุณ";
+
+type Readiness = "ready" | "trial";
+
+const READINESS_LABEL: Record<Readiness, { mark: string; text: string }> = {
+  ready: { mark: "●", text: "พร้อมใช้" },
+  trial: { mark: "◐", text: "ทดลอง" },
+};
+
+const steps = [
+  {
+    title: "บันทึก",
+    body: "อัดเสียงประชุมจากไมโครโฟนของเครื่องคุณ ไม่มีบอตเข้าห้องประชุม",
+  },
+  {
+    title: "ถอดเสียง",
+    body: "ถอดเสียงสดภาษาไทยบนเครื่องด้วย OpenThai Edge ซึ่งรันบน CPU โมเดลนี้รองรับภาษาไทยอย่างเดียว และไม่ใส่เครื่องหมายวรรคตอน",
+  },
+  {
+    title: "สรุป",
+    body: "สรุปด้วยโมเดลของคุณเอง ผ่าน Ollama ที่รันบนเครื่อง ตัวติดตั้งไม่มีโมเดลสรุปมาให้",
+  },
 ];
 
-function ArrowIcon() {
-  return <ArrowUpRight aria-hidden="true" size={17} strokeWidth={1.6} />;
+const localItems = [
+  "อัดเสียงจากไมโครโฟนของเครื่อง",
+  "ถอดเสียงด้วย OpenThai Edge หรือ Whisper",
+  "ส่งข้อความให้โปรแกรมโมเดลที่คุณติดตั้งเอง เช่น Ollama ผ่านที่อยู่ภายในเครื่อง",
+  "เก็บไฟล์เสียง ข้อความถอดเสียง และสรุป",
+];
+
+const outboundPaths = [
+  {
+    to: "Hugging Face",
+    what: "ดาวน์โหลดไฟล์โมเดลถอดเสียง ปลายทางเห็นหมายเลข IP และไฟล์ที่ขอ ไม่มีเสียงหรือข้อความประชุมแนบไป",
+    when: "เมื่อคุณกดดาวน์โหลดและยืนยัน",
+  },
+  {
+    to: "ผู้ให้บริการคลาวด์ที่คุณเลือก",
+    what: "งานถอดเสียงหรือประมวลผลข้อความบางประเภท ส่งไป OpenAI, Anthropic หรือปลายทางที่คุณกำหนด",
+    when: "ปิดอยู่ตามค่าเริ่มต้น เปิดเมื่อคุณเปิดเองและใส่คีย์ของคุณเอง",
+  },
+  {
+    to: "บริการบัญชีของ FUNG",
+    what: "อีเมล ชื่อที่แสดง และข้อมูลอุปกรณ์ ส่วนนี้ไม่ได้ออกแบบให้เก็บเสียงหรือข้อความประชุม",
+    when: "เมื่อคุณเข้าสู่ระบบหรือจับคู่อุปกรณ์",
+  },
+  {
+    to: "เครื่องมือที่คุณเชื่อมเอง",
+    what: "รายการงานที่คุณยืนยันแล้ว เช่น ชื่องานและผู้รับผิดชอบ ไปยัง Trello, Notion หรือ Zuri Mission Control",
+    when: "เมื่อคุณตั้งค่าบริการและกดส่ง",
+  },
+];
+
+const ledger: Array<{ feature: string; readiness: Readiness; note: string }> = [
+  {
+    feature: "ติดตั้งบน Windows x64",
+    readiness: "ready",
+    note: "ทดสอบบนตัวติดตั้งแล้ว ตัวติดตั้งยังไม่มีลายเซ็นโค้ด",
+  },
+  {
+    feature: "อัดเสียงจากไมโครโฟน",
+    readiness: "ready",
+    note: "ทดสอบบนตัวติดตั้งแล้ว",
+  },
+  {
+    feature: "ถอดเสียงสดภาษาไทย",
+    readiness: "ready",
+    note: "ใช้ OpenThai Edge บน CPU รองรับภาษาไทยอย่างเดียว",
+  },
+  {
+    feature: "สรุปการประชุมด้วยโมเดลของคุณเอง",
+    readiness: "trial",
+    note: "ต้องติดตั้ง Ollama และโมเดลเอง",
+  },
+  {
+    feature: "อัดเสียงระบบ",
+    readiness: "trial",
+    note: "ยังไม่ได้ทดสอบบนตัวติดตั้งที่เผยแพร่ มีปัญหาที่ทราบเรื่องเวลาของช่องเสียง",
+  },
+  {
+    feature: "ส่งออกข้อความและรายการงาน",
+    readiness: "trial",
+    note: "ยังไม่ได้ทดสอบบนตัวติดตั้งที่เผยแพร่",
+  },
+  {
+    feature: "ถอดเสียงภาษาอื่นและนำเข้าไฟล์เสียงด้วย Whisper",
+    readiness: "trial",
+    note: "การดาวน์โหลดโมเดลนี้จากในแอปยังไม่ได้ทดสอบยืนยัน",
+  },
+];
+
+const limits = [
+  "ยังเป็น public beta ควรสำรองข้อมูลก่อนอัปเกรด",
+  "ใช้ได้บน Windows x64 เท่านั้น",
+  "ตัวติดตั้งยังไม่มีลายเซ็นโค้ด Windows SmartScreen อาจเตือน ตรวจ SHA-256 ก่อนติดตั้ง",
+  DESKTOP_PUBLISHED_BUNDLES_MODEL
+    ? "ตัวติดตั้งรุ่นนี้มีโมเดลถอดเสียงมาด้วย"
+    : "ต้องดาวน์โหลดโมเดลถอดเสียงในแอปก่อนใช้ครั้งแรก ขนาดของแต่ละโมเดลอยู่ในบันทึกรุ่น",
+  "การสรุปและถามตอบต้องมี Ollama และโมเดลที่คุณติดตั้งเอง",
+  "เรายังไม่เผยแพร่ตัวเลขความแม่นยำ ลองกับเสียงของคุณเองได้ฟรี",
+  "การขอความยินยอมอัดเสียงเป็นหน้าที่ของคุณ",
+];
+
+// A drawing of a finished recording, not live audio. The shape is fixed.
+const exampleWaveform = Array.from({ length: 64 }, (_, index) => {
+  const center = Math.abs(index - 32) / 32;
+  return Math.round(22 + (1 - center) * 44 + Math.sin(index * 1.73) * 16);
+});
+
+const exampleTimeMarks = ["00:00", "00:10", "00:20", "00:30"];
+
+function FungMark() {
+  return (
+    <svg className="landing-mark" viewBox="0 0 100 100" aria-hidden="true">
+      <path
+        fill="currentColor"
+        fillRule="evenodd"
+        d="M32 8H68A24 24 0 0 1 92 32V68A24 24 0 0 1 68 92H32A24 24 0 0 1 8 68V32A24 24 0 0 1 32 8ZM47 22H53A14 14 0 0 1 67 36V64A14 14 0 0 1 53 78H47A14 14 0 0 1 33 64V36A14 14 0 0 1 47 22Z"
+      />
+    </svg>
+  );
 }
 
-function useScrollNarrative() {
-  useEffect(() => {
-    const root = document.documentElement;
-    const sections = Array.from(document.querySelectorAll<HTMLElement>("[data-scroll-scene]"));
-    let frame = 0;
-
-    const update = () => {
-      const viewport = window.innerHeight;
-      const pageRange = Math.max(document.documentElement.scrollHeight - viewport, 1);
-      root.style.setProperty("--landing-scroll", String(window.scrollY / pageRange));
-
-      sections.forEach((section) => {
-        const rect = section.getBoundingClientRect();
-        const range = rect.height + viewport;
-        const progress = Math.min(1, Math.max(0, (viewport - rect.top) / range));
-        section.style.setProperty("--progress", progress.toFixed(4));
-      });
-      frame = 0;
-    };
-
-    const requestUpdate = () => {
-      if (!frame) frame = window.requestAnimationFrame(update);
-    };
-
-    update();
-    window.addEventListener("scroll", requestUpdate, { passive: true });
-    window.addEventListener("resize", requestUpdate);
-    return () => {
-      window.removeEventListener("scroll", requestUpdate);
-      window.removeEventListener("resize", requestUpdate);
-      if (frame) window.cancelAnimationFrame(frame);
-      root.style.removeProperty("--landing-scroll");
-    };
-  }, []);
+function ReadinessLabel({ readiness }: { readiness: Readiness }) {
+  const label = READINESS_LABEL[readiness];
+  return (
+    <span className={`readiness readiness-${readiness}`}>
+      <span aria-hidden="true">{label.mark}</span> {label.text}
+    </span>
+  );
 }
 
 export function LandingPage() {
-  useScrollNarrative();
-
   useEffect(() => {
     const previousTitle = document.title;
-    document.title = "FUNG — ฟังสิ่งที่ไม่ได้พูด";
+    document.title = PAGE_TITLE;
     return () => {
       document.title = previousTitle;
     };
   }, []);
 
   const [user, setUser] = useState<User | null>(null);
-  const [avatarDropdownOpen, setAvatarDropdownOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -101,11 +170,18 @@ export function LandingPage() {
   }, []);
 
   useEffect(() => {
-    if (!avatarDropdownOpen) return;
-    const close = () => setAvatarDropdownOpen(false);
+    if (!accountMenuOpen) return;
+    const close = () => setAccountMenuOpen(false);
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setAccountMenuOpen(false);
+    };
     document.addEventListener("click", close);
-    return () => document.removeEventListener("click", close);
-  }, [avatarDropdownOpen]);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("click", close);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [accountMenuOpen]);
 
   const handleLogin = () => {
     void supabase.auth.signInWithOAuth({
@@ -120,339 +196,300 @@ export function LandingPage() {
     });
   };
 
+  const releaseLine = `FUNG v${DESKTOP_PUBLISHED_VERSION} · Windows x64 · public beta`;
+
   return (
     <main className="landing-page" data-fung-root="true" data-theme="light">
-      <div className="landing-progress" aria-hidden="true" />
-
       <header className="landing-header">
-        <a className="landing-wordmark" href="#top" aria-label="FUNG หน้าแรก">
-          FUNG
+        <a className="landing-brand" href="#top" aria-label="FUNG หน้าแรก">
+          <FungMark />
+          <span className="landing-wordmark">FUNG</span>
         </a>
         <nav className="landing-nav" aria-label="เมนูหลัก">
-          <a href="#product">Product</a>
-          <a href="#how-it-works">How it works</a>
-          <a href="#demo">Demo</a>
-          <a href="#privacy">Privacy</a>
+          <a href="#how-it-works">วิธีทำงาน</a>
+          <a href="#data">ข้อมูลของคุณ</a>
+          <a href="#download">ดาวน์โหลด</a>
         </nav>
-        <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
-          <span
-            className="landing-header-cta landing-cta-disabled"
-            aria-disabled="true"
-            title="APK สำหรับ Android ยังไม่เปิดให้ดาวน์โหลด"
-            style={{ background: "rgba(111, 137, 126, 0.12)", color: "#3d4f82", border: "1px solid rgba(61, 79, 130, 0.2)" }}
-          >
-            <Download size={15} style={{ marginRight: 6 }} /> APK Android (เร็ว ๆ นี้)
-          </span>
+        <div className="landing-account">
           {user ? (
-            <div
-              className="landing-avatar-btn"
-              role="button"
-              tabIndex={0}
-              onClick={(e) => {
-                e.stopPropagation();
-                setAvatarDropdownOpen((prev) => !prev);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setAvatarDropdownOpen((prev) => !prev);
-                }
-              }}
-            >
-              {user.user_metadata?.avatar_url ? (
-                <img src={user.user_metadata.avatar_url} alt="" referrerPolicy="no-referrer" />
-              ) : (
-                <LogIn size={16} />
-              )}
-              <ChevronDown size={14} />
-              {avatarDropdownOpen && (
-                <div className="landing-avatar-dropdown">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      window.location.href = "/app";
-                    }}
-                  >
-                    <Settings size={15} /> ตั้งค่าบัญชี
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleSignOut();
-                    }}
-                  >
-                    <LogOut size={15} /> ออกจากระบบ
+            <div className="landing-account-menu">
+              <button
+                className="landing-account-toggle"
+                type="button"
+                aria-haspopup="true"
+                aria-expanded={accountMenuOpen}
+                aria-label="เมนูบัญชี"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setAccountMenuOpen((open) => !open);
+                }}
+              >
+                {user.user_metadata?.avatar_url ? (
+                  <img src={user.user_metadata.avatar_url} alt="" referrerPolicy="no-referrer" />
+                ) : (
+                  <LogIn aria-hidden="true" size={16} />
+                )}
+                <ChevronDown aria-hidden="true" size={14} />
+              </button>
+              {accountMenuOpen && (
+                <div className="landing-account-dropdown">
+                  <a href="/app">
+                    <Settings aria-hidden="true" size={15} /> ตั้งค่าบัญชี
+                  </a>
+                  <button type="button" onClick={handleSignOut}>
+                    <LogOut aria-hidden="true" size={15} /> ออกจากระบบ
                   </button>
                 </div>
               )}
             </div>
           ) : supabaseConfigured ? (
-            <button className="landing-login-btn" type="button" onClick={handleLogin}>
-              <LogIn size={15} /> เข้าสู่ระบบ
+            <button className="landing-text-button" type="button" onClick={handleLogin}>
+              <LogIn aria-hidden="true" size={15} /> เข้าสู่ระบบ
             </button>
           ) : null}
-          <a className="landing-header-cta" href="/app">
-            เปิด FUNG <ArrowIcon />
+          <a className="landing-button landing-button-secondary landing-button-compact" href="/app">
+            เปิด FUNG
           </a>
         </div>
       </header>
 
-      <section id="top" className="hero-scene" data-scroll-scene>
-        <div className="hero-sticky">
-          <img className="hero-ribbon" src={ribbonAsset} alt="" aria-hidden="true" />
-          <div className="hero-copy">
-            <h1>
-              <span><strong>FUNG</strong> ในสิ่งที่เค้าไม่ได้พูด</span>
-              <span>แล้วเราจะได้ยินสิ่งที่เค้าต้องการ</span>
+      <section id="top" className="landing-hero" aria-labelledby="landing-hero-title">
+        <div className="landing-entry">
+          <div className="landing-rail" aria-hidden="true" />
+          <div className="landing-column">
+            <p className="landing-meta">{releaseLine}</p>
+            <h1 id="landing-hero-title">
+              <span>ประชุมจบ</span> <span>งานเดินต่อ</span> <span>เสียงไม่ออกจากเครื่อง</span>
             </h1>
-            <p>
-              จับบริบทจากเสียง ความเงียบ และสิ่งที่เชื่อมโยงกัน
-              <br />โดยข้อมูลหลักยังอยู่บนอุปกรณ์ของคุณ
+            <p className="landing-lede">
+              FUNG (ฟัง) อัดและถอดเสียงประชุมภาษาไทยบนเครื่อง Windows ของคุณ แล้วสรุปด้วยโมเดลที่คุณเลือกเอง
+              ตามค่าเริ่มต้น เสียงและข้อความประชุมอยู่บนเครื่องคุณ
+              คลาวด์เป็นตัวเลือกที่คุณเปิดเองด้วยคีย์ของคุณเอง <a href="#data">ดูว่าข้อมูลไปไหนบ้าง</a>
             </p>
-            <div className="hero-actions">
-              <a className="landing-button landing-button-primary" href="/app">
-                เปิด FUNG <ArrowIcon />
+            <div className="landing-actions">
+              <a className="landing-button landing-button-primary" href="#download">
+                ดูข้อจำกัดและดาวน์โหลด
               </a>
-              {!user && supabaseConfigured && (
-                <button className="hero-login-btn" type="button" onClick={handleLogin}>
-                  <svg className="google-icon" viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z" fill="#4285F4"/>
-                    <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
-                    <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/>
-                    <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/>
-                  </svg>
-                  เข้าสู่ระบบด้วย Google
-                </button>
-              )}
-              <span
-                className="landing-button landing-button-secondary landing-cta-disabled"
-                aria-disabled="true"
-                title="APK สำหรับ Android ยังไม่เปิดให้ดาวน์โหลด"
-                style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
-              >
-                <Download size={18} /> ดาวน์โหลด Android APK (เร็ว ๆ นี้)
-              </span>
               <a className="landing-button landing-button-secondary" href="#how-it-works">
-                ดูวิธีทำงาน <ArrowDown aria-hidden="true" size={17} strokeWidth={1.6} />
+                ดูวิธีทำงาน
               </a>
             </div>
           </div>
+        </div>
+        <img
+          className="landing-ribbon"
+          src={ribbonAsset}
+          alt=""
+          aria-hidden="true"
+          width={1672}
+          height={941}
+          decoding="async"
+        />
+      </section>
 
-          <div className="hero-signal hero-signal-a" aria-hidden="true">
-            <span>ช่วงเงียบ 2.4 วินาที</span>
-            <div className="signal-dash" />
-          </div>
-          <div className="hero-signal hero-signal-b" aria-hidden="true">
-            <small>00:08:11</small>
-            <p>ถ้าเราย้อนกลับไปดู<br />จะเห็นสิ่งที่เชื่อมโยงกัน</p>
-            <div className="mini-wave">
-              {waveform.slice(5, 26).map((height, index) => (
-                <i key={index} style={{ height: `${Math.max(8, height * 0.35)}px` }} />
+      <section id="how-it-works" className="landing-section" aria-labelledby="landing-how-title">
+        <div className="landing-entry">
+          <p className="landing-rail landing-meta" aria-hidden="true">01</p>
+          <div className="landing-column">
+            <h2 id="landing-how-title">จากเสียงประชุม สู่งานที่ทำต่อได้</h2>
+            <ol className="landing-steps">
+              {steps.map((step) => (
+                <li key={step.title}>
+                  <h3>{step.title}</h3>
+                  <p>{step.body}</p>
+                </li>
               ))}
-            </div>
-          </div>
-          <div className="hero-next-preview" aria-hidden="true">
-            <small>01</small>
-            <strong>บันทึกความคิด<br />ด้วยเสียงของคุณ</strong>
-            <div>
-              <time>00:27</time>
-              <span className="preview-wave">
-                {waveform.slice(8, 40).map((height, index) => (
-                  <i key={index} style={{ height: `${Math.max(8, height * 0.45)}px` }} />
-                ))}
-              </span>
-            </div>
-          </div>
-          <p className="hero-scroll-cue" aria-hidden="true">
-            Scroll to listen <ArrowDown size={15} />
-          </p>
-        </div>
-      </section>
-
-      <section id="how-it-works" className="knowledge-scene" data-scroll-scene>
-        <div className="knowledge-sticky">
-          <div className="section-index" aria-hidden="true">02 / 04</div>
-          <div className="knowledge-heading">
-            <h2>จากเสียงหนึ่งช่วงเวลา<br />สู่ความรู้ที่ย้อนกลับไป<br />หาแหล่งจริงได้</h2>
-            <p>FUNG ไม่ได้หยุดอยู่แค่การฟัง แต่รักษาเส้นทางจากข้อสังเกตกลับไปยังเสียงต้นทางเสมอ</p>
-          </div>
-
-          <div className="knowledge-ribbon" aria-hidden="true" />
-
-          <article className="story-step story-capture">
-            <div className="story-label"><b>01</b><span>บันทึก</span></div>
-            <p>เก็บเสียงและจังหวะเงียบ<br />อย่างละเอียดบนอุปกรณ์</p>
-            <div className="capture-wave" aria-label="ตัวอย่างคลื่นเสียง">
-              <button type="button" aria-label="เล่นตัวอย่างเสียง"><AudioLines size={22} /></button>
-              <div className="wave-bars" aria-hidden="true">
-                {waveform.map((height, index) => <i key={index} style={{ height: `${height}%` }} />)}
-              </div>
-              <time>00:28:17</time>
-            </div>
-          </article>
-
-          <article className="story-step story-understand">
-            <div className="story-label"><b>02</b><span>เข้าใจ</span></div>
-            <p>ถอดความเป็นข้อความ<br />พร้อมเวลาและผู้พูด</p>
-            <div className="transcript-sheet">
-              <small>00:02:31&nbsp;&nbsp; ผู้ดำเนินรายการ</small>
-              <p>ช่วยอธิบายภาพรวมของสิ่งที่เรายังไม่ได้พูดถึงครับ</p>
-              <small>00:02:38&nbsp;&nbsp; คุณวิทยา</small>
-              <p>บางครั้งช่วงที่เงียบก็บอกบริบทได้มากกว่าคำตอบ</p>
-            </div>
-          </article>
-
-          <article className="story-step story-connect">
-            <div className="story-label"><b>03</b><span>เชื่อมโยง</span></div>
-            <p>เชื่อมแนวคิดจากเนื้อหา<br />สู่ความรู้ที่อ้างอิงแหล่งจริง</p>
-            <div className="graph" aria-label="ตัวอย่างความเชื่อมโยงของความรู้">
-              <svg viewBox="0 0 100 100" aria-hidden="true">
-                <line x1="50" y1="48" x2="24" y2="22" />
-                <line x1="50" y1="48" x2="76" y2="22" />
-                <line x1="50" y1="48" x2="18" y2="72" />
-                <line x1="50" y1="48" x2="79" y2="73" />
-                <line x1="24" y1="22" x2="76" y2="22" />
-              </svg>
-              {graphNodes.map((node) => (
-                <span
-                  key={node.label}
-                  className={node.primary ? "graph-node graph-node-primary" : "graph-node"}
-                  style={{ left: `${node.x}%`, top: `${node.y}%` }}
-                >
-                  {node.label}
-                </span>
-              ))}
-            </div>
-            <div className="provenance-line"><Fingerprint size={15} /> อ้างอิง 00:02:38 · ผู้พูด 02</div>
-          </article>
-        </div>
-      </section>
-
-      <section id="product" className="architecture-scene" data-scroll-scene>
-        <div className="architecture-sticky">
-          <div className="section-index" aria-hidden="true">03 / 04</div>
-          <div className="architecture-copy">
-            <h2>Local by default.<br />Connected by choice.</h2>
-            <p>ข้อมูลหลักอยู่ใกล้คุณเสมอ<br />ส่วน Cloud เปิดใช้เมื่อคุณเลือก</p>
-          </div>
-
-          <div className="architecture-map">
-            <div className="device-inputs">
-              <span><AudioLines /> Audio</span>
-              <span><FileText /> Notes</span>
-              <span><FileText /> Transcript</span>
-              <span><Network /> Graph</span>
-              <span><Fingerprint /> Provenance</span>
-            </div>
-
-            <div className="local-device">
-              <div className="device-bezel">
-                <div className="device-layer device-layer-1" />
-                <div className="device-layer device-layer-2" />
-                <div className="device-core">
-                  <Database aria-hidden="true" />
-                  <strong>GenesisBlockDB</strong>
-                  <span>Your data. Your rules.</span>
-                </div>
-              </div>
-              <p>FUNG Desktop + GenesisBlockDB</p>
-            </div>
-
-            <div className="cloud-stack">
-              <p>Optional cloud</p>
-              <div><Cloud /><span><strong>Supabase</strong><small>Auth · Metadata · RLS</small></span></div>
-              <div><span className="vercel-mark" /><span><strong>Vercel</strong><small>Web UI</small></span></div>
-            </div>
-
-            <div className="optional-connector" aria-hidden="true"><i /></div>
-          </div>
-
-          <div className="local-assurance">
-            <LockKeyhole aria-hidden="true" size={20} />
-            <span><strong>ใช้งานแบบ Local ได้โดยไม่ต้องมีบัญชี</strong><small>Cloud ไม่ใช่เงื่อนไขของการเก็บและค้นคืนความคิด</small></span>
-          </div>
-        </div>
-      </section>
-
-      <section id="demo" className="demo-scene">
-        <div className="demo-shell">
-          <div className="demo-heading">
-            <span>04 / Demo-ready</span>
-            <h2>พรีเซนต์จากเว็บ<br />แล้วพาไปถึงเดโมจริง<br />โดยไม่เสียจังหวะ</h2>
+            </ol>
             <p>
-              หน้าเว็บนี้ใช้เล่า product story ได้ทันที จากนั้นค่อยพาเข้าหน้า app หรือ desktop demo
-              ตาม flow ของห้องพรีเซนต์ โดยไม่ต้องอธิบาย architecture ยาวเกินจำเป็น
+              ส่วนอื่นของแอปและสถานะของแต่ละส่วนอยู่ใน <a href="#download">ตารางสถานะ</a>
+            </p>
+            <figure className="landing-example">
+              <div className="landing-waveform" aria-hidden="true">
+                {exampleWaveform.map((height, index) => (
+                  <i key={index} style={{ height: `${height}%` }} />
+                ))}
+              </div>
+              <div className="landing-time-marks landing-meta" aria-hidden="true">
+                {exampleTimeMarks.map((mark) => (
+                  <span key={mark}>{mark}</span>
+                ))}
+              </div>
+              <figcaption className="landing-meta">ภาพวาดตัวอย่างของการบันทึกหนึ่งชิ้น ไม่ใช่เสียงจริง</figcaption>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <section id="data" className="landing-section" aria-labelledby="landing-data-title">
+        <div className="landing-entry">
+          <p className="landing-rail landing-meta" aria-hidden="true">02</p>
+          <div className="landing-column">
+            <h2 id="landing-data-title" className="landing-display-latin" lang="en">
+              Local by default. Connected by choice.
+            </h2>
+            <p className="landing-lede">
+              ตามค่าเริ่มต้น FUNG อัดเสียง ถอดเสียง และสรุปบนเครื่องของคุณ
+              ทางหลักที่ข้อมูลออกจากเครื่องได้มีตามแผนภาพนี้
             </p>
           </div>
+        </div>
 
-          <div className="demo-grid">
-            <article className="demo-card">
-              <small>Story</small>
-              <h3>Scroll เพื่อขาย vision</h3>
-              <p>เล่าให้เห็นว่าจากเสียง ความเงียบ และบริบท FUNG เปลี่ยนเป็น knowledge ที่อ้างอิงย้อนกลับได้อย่างไร</p>
-              <a href="#top">เริ่มพรีเซนต์จากหน้าแรก <ArrowIcon /></a>
-            </article>
+        <figure className="landing-sheet landing-dataflow" aria-labelledby="landing-dataflow-caption">
+          <div className="dataflow-local">
+            <h3>เครื่องของคุณ</h3>
+            <p className="path-label path-local">
+              <i className="local-lamp" aria-hidden="true" /> อยู่บนเครื่องตามค่าเริ่มต้น
+            </p>
+            <ul>
+              {localItems.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          </div>
+          <ul className="dataflow-paths">
+            {outboundPaths.map((path) => (
+              <li key={path.to}>
+                <span className="dataflow-connector" aria-hidden="true" />
+                <div>
+                  <h3>{path.to}</h3>
+                  <p className="path-label path-optional">ออกจากเครื่อง: {path.when}</p>
+                  <p>{path.what}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <figcaption id="landing-dataflow-caption" className="landing-meta">
+            เส้นทึบคือสิ่งที่อยู่บนเครื่อง เส้นประคือทางที่ออกจากเครื่องเมื่อคุณเปิดเอง
+            อ้างอิงจากการอ่านโค้ดเป็นหลัก
+          </figcaption>
+        </figure>
 
-            <article className="demo-card">
-              <small>Product</small>
-              <h3>เปิด app surface ต่อทันที</h3>
-              <p>กระโดดเข้าหน้า product เพื่อโชว์ capture, transcript, summary และ runtime control โดยไม่ต้องออกจาก flow</p>
-              <a href="/app">เปิด FUNG app <ArrowIcon /></a>
-            </article>
-
-            <article className="demo-card demo-card-highlight">
-              <small>Desktop demo</small>
-              <h3>ดาวน์โหลด FUNG สำหรับ Windows</h3>
-              <p>เวอร์ชัน {DESKTOP_PUBLISHED_VERSION} สำหรับ Windows x64 · ขนาดดาวน์โหลดประมาณ {DESKTOP_PUBLISHED_SIZE_LABEL} {DESKTOP_PUBLISHED_BUNDLES_MODEL ? "พร้อม Live Meeting และโมเดลถอดเสียงในเครื่อง" : "พร้อม Live Meeting ดาวน์โหลดโมเดลถอดเสียงในแอปหลังติดตั้ง"} ข้อมูลเสียงไม่ต้องส่งขึ้น cloud</p>
-              <p className="release-notice">Public beta · ตัวติดตั้งยังไม่ได้เซ็นโค้ด Windows จึงอาจแสดงคำเตือน SmartScreen</p>
-              <a href={DESKTOP_RELEASE_DOWNLOAD_URL}>ดาวน์โหลด FUNG สำหรับ Windows <Download size={17} /></a>
-            </article>
+        <div className="landing-entry">
+          <div className="landing-rail" aria-hidden="true" />
+          <div className="landing-column">
+            <h3>สิ่งที่ FUNG ไม่ได้ควบคุม และสิ่งที่ยังไม่ได้พิสูจน์</h3>
+            <ul className="landing-plain-list">
+              <li>WebView2 ซึ่งเป็นตัวแสดงหน้าจอของ Microsoft ที่แอปใช้ อาจติดต่อบริการของ Microsoft เอง</li>
+              <li>
+                ถ้าคุณเลือกโมเดลชนิดที่โปรแกรมโมเดลประมวลผลบนคลาวด์
+                ข้อความอาจออกจากเครื่องผ่านโปรแกรมนั้น ควรเลือกโมเดลที่ดาวน์โหลดไว้ในเครื่อง
+              </li>
+              <li>
+                ส่วนทดลองบางส่วนมีทางออกจากเครื่องเพิ่ม เช่น ส่วนเสริมแยกผู้พูด การนำเข้าจาก Zoom
+                และเครื่องมือเชื่อมต่อภายนอก หน้ารายละเอียดฉบับเต็มยังไม่ได้เผยแพร่
+              </li>
+              <li>เรายังไม่ได้ทดสอบด้วยเครื่องมือจับข้อมูลเครือข่ายครบทุกฟังก์ชันบนตัวติดตั้งที่เผยแพร่</li>
+              <li>เรายังไม่ได้ทดสอบการอัดและสรุปโดยตัดอินเทอร์เน็ตทั้งหมด</li>
+            </ul>
           </div>
         </div>
       </section>
 
-      <section id="privacy" className="closing-scene" data-scroll-scene>
-        <div className="closing-ribbon" aria-hidden="true"><div className="memory-mark"><i /></div></div>
-        <div className="closing-copy">
-          <span className="closing-wordmark">FUNG</span>
-          <h2>เก็บความคิดไว้ใกล้ตัว</h2>
-          <p>เริ่มจากเสียงหนึ่งประโยค แล้วปล่อยให้ FUNG ช่วยรักษาบริบทที่เหลือ</p>
-          <div className="closing-actions">
-            <a className="landing-button landing-button-indigo" href="/app">เปิด FUNG <ArrowIcon /></a>
-            {!user && supabaseConfigured && (
-              <button
-                className="landing-text-link"
-                type="button"
-                onClick={handleLogin}
-                style={{ background: "none", border: "none", cursor: "pointer", fontFamily: "inherit", fontSize: "inherit", color: "inherit", display: "inline-flex", alignItems: "center", gap: 4 }}
-              >
-                เข้าสู่ระบบ <ArrowIcon />
-              </button>
-            )}
-            <a className="landing-text-link" href={DESKTOP_RELEASE_DOWNLOAD_URL}>ดาวน์โหลดสำหรับ Windows <ArrowIcon /></a>
+      <section id="download" className="landing-section" aria-labelledby="landing-download-title">
+        <div className="landing-entry">
+          <p className="landing-rail landing-meta" aria-hidden="true">03</p>
+          <div className="landing-column">
+            <h2 id="landing-download-title">
+              <span>สถานะของแต่ละส่วน</span> <span>และดาวน์โหลด</span>
+            </h2>
+            <p>
+              ป้าย “ทดลอง” หมายถึงส่วนที่ยังไม่ผ่านการตรวจรับ สถานะนี้เป็นของรุ่น {DESKTOP_PUBLISHED_VERSION}
+            </p>
           </div>
-          <div className="privacy-note"><LockKeyhole size={17} /> ใช้งานแบบ Local ได้โดยไม่ต้องมีบัญชี</div>
+        </div>
+
+        <div className="landing-sheet landing-ledger">
+          <table role="table">
+            <caption className="landing-meta">สถานะตามบันทึกรุ่น v{DESKTOP_PUBLISHED_VERSION}</caption>
+            <thead role="rowgroup">
+              <tr role="row">
+                <th role="columnheader" scope="col">ส่วนของแอป</th>
+                <th role="columnheader" scope="col">สถานะ</th>
+                <th role="columnheader" scope="col">หมายเหตุ</th>
+              </tr>
+            </thead>
+            <tbody role="rowgroup">
+              {ledger.map((row) => (
+                <tr key={row.feature} role="row">
+                  <th role="rowheader" scope="row">
+                    {row.feature}
+                  </th>
+                  <td role="cell">
+                    <ReadinessLabel readiness={row.readiness} />
+                  </td>
+                  <td role="cell">{row.note}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="landing-entry">
+          <div className="landing-rail" aria-hidden="true" />
+          <div className="landing-column">
+            <div className="landing-limits">
+              <h3>สิ่งที่ควรรู้ก่อนติดตั้ง</h3>
+              <ul>
+                {limits.map((limit) => (
+                  <li key={limit}>{limit}</li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="landing-download">
+              <h3>ดาวน์โหลด FUNG สำหรับ Windows</h3>
+              <p className="landing-meta">
+                v{DESKTOP_PUBLISHED_VERSION} · Windows x64 · ประมาณ {DESKTOP_PUBLISHED_SIZE_LABEL}
+                {DESKTOP_PUBLISHED_BUNDLES_MODEL ? "" : " · ไม่รวมโมเดลถอดเสียง"}
+              </p>
+              <a className="landing-button landing-button-primary" href={DESKTOP_RELEASE_DOWNLOAD_URL}>
+                <Download aria-hidden="true" size={17} /> ดาวน์โหลด FUNG สำหรับ Windows
+              </a>
+            </div>
+
+            <div className="landing-checksum">
+              <h3>ตรวจ SHA-256 ก่อนติดตั้ง</h3>
+              <p>
+                รันคำสั่งนี้ใน PowerShell แล้วเทียบค่ากับที่อยู่ใน{" "}
+                <a href={DESKTOP_RELEASE_PAGE_URL}>บันทึกรุ่นบน GitHub</a>
+              </p>
+              <pre className="landing-meta">
+                <code>Get-FileHash .\FUNG-windows-x64-setup.exe -Algorithm SHA256</code>
+              </pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="landing-section landing-closing" aria-labelledby="landing-closing-title">
+        <div className="landing-entry">
+          <div className="landing-rail" aria-hidden="true" />
+          <div className="landing-column">
+            <h2 id="landing-closing-title">ฟังให้ครบ เก็บไว้กับคุณ</h2>
+            <p>
+              ทุกรุ่นมีรายการสิ่งที่ยังไม่ได้แก้และยังไม่ได้ทดสอบ{" "}
+              <a href={DESKTOP_RELEASE_PAGE_URL}>อ่านบันทึกรุ่นล่าสุดบน GitHub</a>
+            </p>
+          </div>
         </div>
       </section>
 
       <footer className="landing-footer">
-        <div className="footer-brand">
-          <strong>FUNG</strong>
-          <p>ระบบบันทึกเสียงที่เข้าใจบริบท<br />ทำงานในเครื่อง เคารพความเป็นส่วนตัว</p>
-          <small>Built local-first</small>
-        </div>
-        <nav aria-label="เมนูส่วนท้าย">
-          <a href="#product">Product <ArrowIcon /></a>
-          <a href="#privacy">Privacy <ArrowIcon /></a>
-          <a href="/app">Documentation <ArrowIcon /></a>
-        </nav>
-        <div className="footer-status">
-          <small>SYSTEM STATUS</small>
-          <p><i /> All Systems Local</p>
-          <span>© FUNG. All rights reserved.</span>
+        <div className="landing-entry">
+          <p className="landing-rail">
+            <span className="landing-wordmark">FUNG</span>
+          </p>
+          <div className="landing-column">
+            <p>FUNG อ่านว่า ฟัง</p>
+            <p className="landing-meta">
+              {releaseLine} · ข้อมูลในหน้านี้เป็นสถานะของรุ่นที่ระบุ ไม่ใช่คำรับรองผลลัพธ์
+            </p>
+            <nav aria-label="เมนูส่วนท้าย">
+              <a href="#how-it-works">วิธีทำงาน</a>
+              <a href="#data">ข้อมูลของคุณ</a>
+              <a href="#download">ดาวน์โหลด</a>
+            </nav>
+          </div>
         </div>
       </footer>
     </main>

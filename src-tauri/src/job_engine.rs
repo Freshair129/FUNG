@@ -645,7 +645,7 @@ impl JobEngine {
                         "interrupted: {} was still running when FUNG last exited — retrying as attempt {next}",
                         job.kind.as_str()
                     ))) {
-                        eprintln!("[jobs] could not re-queue {}: {error}", job.id);
+                        crate::logging::log_line!("[jobs] could not re-queue {}: {error}", job.id);
                         continue;
                     }
                 }
@@ -1053,7 +1053,7 @@ impl JobEngine {
         match outcome {
             JoinOutcome::Joined => true,
             JoinOutcome::Panicked => {
-                eprintln!("job engine worker panicked during shutdown");
+                crate::logging::log_line!("job engine worker panicked during shutdown");
                 true
             }
             JoinOutcome::TimedOut => false,
@@ -1390,7 +1390,7 @@ fn run_one(engine: &JobEngine, app: &tauri::AppHandle, job_id: &str) {
         // report against.
         Ok(None) => return,
         Err(error) => {
-            eprintln!("[jobs] could not load {job_id}: {error}");
+            crate::logging::log_line!("[jobs] could not load {job_id}: {error}");
             return;
         }
     };
@@ -1398,7 +1398,7 @@ fn run_one(engine: &JobEngine, app: &tauri::AppHandle, job_id: &str) {
     if let Err(error) =
         crate::set_job_status(&engine.inner.storage, &job.id, "running", Some(0), None)
     {
-        eprintln!("[jobs] could not claim {job_id}: {error}");
+        crate::logging::log_line!("[jobs] could not claim {job_id}: {error}");
         return;
     }
     emit(app, &job, "running", 0, None);
@@ -1479,7 +1479,10 @@ fn run_one(engine: &JobEngine, app: &tauri::AppHandle, job_id: &str) {
                 delay.as_secs()
             );
             if let Err(error) = engine.write_attempt(&job, "retrying", attempt_no, Some(&detail)) {
-                eprintln!("[jobs] could not schedule retry for {}: {error}", job.id);
+                crate::logging::log_line!(
+                    "[jobs] could not schedule retry for {}: {error}",
+                    job.id
+                );
                 let _ = crate::set_job_status(
                     &engine.inner.storage,
                     &job.id,

@@ -70,7 +70,7 @@ pub(crate) fn diarization_addon_install(
                 detail: None,
             },
             Err(error) => {
-                eprintln!("[diarization-addon] install stopped: {}", error.code());
+                crate::logging::log_line!("[diarization-addon] install stopped: {}", error.code());
                 InstallFinished {
                     ok: false,
                     code: Some(error.code().to_string()),
@@ -220,7 +220,7 @@ pub(crate) async fn diarization_fetch_model(
         },
         Err(error) => {
             let code = fetch_error_code(&error);
-            eprintln!("[diarization-setup] model fetch failed: {code}");
+            crate::logging::log_line!("[diarization-setup] model fetch failed: {code}");
             if token_is_unusable(code) {
                 // A stored token counts as "ready" (the first job would
                 // fetch the model), so a token Hugging Face just refused

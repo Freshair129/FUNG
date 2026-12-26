@@ -145,7 +145,7 @@ pub(crate) fn asr_model_download(
                 detail: None,
             },
             Err(error) => {
-                eprintln!(
+                crate::logging::log_line!(
                     "[asr-model] download of {} stopped: {}",
                     spec.id,
                     error.code()

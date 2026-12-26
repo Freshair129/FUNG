@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState, type KeyboardEvent as Reac
 import { Activity, Cloud, Link2, LockKeyhole, SlidersHorizontal, UserCircle, Volume2, X, Workflow } from "lucide-react";
 import * as QRCode from "qrcode";
 import type { InvokeFn } from "../lib/backupFlow";
-import { openReleaseDownloadPage, setLocalApiLan, startLocalApi, type Job, type LocalApiInfo } from "../tauri";
+import { exportDiagnostics, openReleaseDownloadPage, setLocalApiLan, startLocalApi, type Job, type LocalApiInfo } from "../tauri";
 import { supabaseConfigured } from "../lib/bootstrap";
 import { FungLogo } from "./FungLogo";
 import "./SettingsPanel.css";
@@ -100,6 +100,21 @@ export function SettingsPanel({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const [releasePageFailed, setReleasePageFailed] = useState(false);
+  const [diagnosticsNote, setDiagnosticsNote] = useState<string | null>(null);
+  const [diagnosticsBusy, setDiagnosticsBusy] = useState(false);
+
+  const saveDiagnostics = async () => {
+    setDiagnosticsBusy(true);
+    setDiagnosticsNote(null);
+    try {
+      const saved = await exportDiagnostics();
+      setDiagnosticsNote(saved ? `บันทึกแล้ว: ${saved}` : null);
+    } catch {
+      setDiagnosticsNote("ส่งออกไม่สำเร็จ ลองเลือกที่บันทึกอื่น");
+    } finally {
+      setDiagnosticsBusy(false);
+    }
+  };
   useEffect(() => {
     const initiator = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeRef.current?.focus();
@@ -294,6 +309,22 @@ export function SettingsPanel({
                 <div className="settings-runtime">
                   <AsrModelPanel />
                   <DiarizationSetupPanel />
+                  <section className="settings-local-api" aria-label="ข้อมูลวินิจฉัย">
+                    <h4>ข้อมูลวินิจฉัยสำหรับแจ้งปัญหา</h4>
+                    <p className="settings-local-api-note">
+                      ไฟล์ zip มีบันทึกการทำงานของแอป เลขรุ่น และข้อมูลเครื่อง ไม่มีไฟล์เสียงหรือคำถอดความ
+                      FUNG ไม่ส่งให้ใครเอง คุณเป็นคนเลือกว่าจะแนบไปหรือไม่
+                    </p>
+                    <button
+                      type="button"
+                      className="settings-runtime-start"
+                      onClick={() => void saveDiagnostics()}
+                      disabled={diagnosticsBusy || !invoke}
+                    >
+                      ส่งออกข้อมูลวินิจฉัย
+                    </button>
+                    {diagnosticsNote && <p role="status">{diagnosticsNote}</p>}
+                  </section>
                   <p>Local API runtime status: <strong>{apiRunning ? "Running" : "Stopped"}</strong></p>
                   <button type="button" className="settings-runtime-start" onClick={onStartApi} disabled={apiRunning}>
                     Start local API

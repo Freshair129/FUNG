@@ -950,7 +950,7 @@ fn capture_selected_inner(
                 }
                 let observed_now_hns = qpc_hns(frequency)?;
                 if clock.last_index.is_none() {
-                    eprintln!("SYSTEM_FIRST_PACKET timestamp={timestamp} now={observed_now_hns} origin={origin_hns} index={index} frames={frames} flags={flags:#x} latency_hns={latency_hns} buffer_frames={buffer_frames} last_empty_hns={} startup_buffer_hns={buffer_duration_hns}", clock.latest_empty_hns);
+                    crate::logging::log_line!("SYSTEM_FIRST_PACKET timestamp={timestamp} now={observed_now_hns} origin={origin_hns} index={index} frames={frames} flags={flags:#x} latency_hns={latency_hns} buffer_frames={buffer_frames} last_empty_hns={} startup_buffer_hns={buffer_duration_hns}", clock.latest_empty_hns);
                 }
                 let (first_sample, silence_before) = clock.position(
                     timestamp,

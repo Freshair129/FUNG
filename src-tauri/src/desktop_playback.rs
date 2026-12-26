@@ -2351,7 +2351,7 @@ fn finish_lease_close_attempt(
     let mut root = match registry.slot.lock() {
         Ok(root) => root,
         Err(_) => {
-            eprintln!("process playback close remains owned by poisoned root");
+            crate::logging::log_line!("process playback close remains owned by poisoned root");
             return;
         }
     };
@@ -2483,7 +2483,9 @@ impl ProcessCleanupSupervisor {
                                 }
                             }));
                         if !matches!(result, Ok(Ok(()))) {
-                            eprintln!("playback supervisor retained failed cleanup");
+                            crate::logging::log_line!(
+                                "playback supervisor retained failed cleanup"
+                            );
                         }
                         // A close wake can be dropped when the bounded queue is
                         // full. Recheck the authoritative root after every job
@@ -7737,7 +7739,7 @@ fn spawn_session_cleanup(
                 .map(|lease| lease.offer());
             match cleanup_session(session) {
                 Ok(()) => playback.mark_closed(handle, owner, adoption),
-                Err(error) => eprintln!("playback cleanup failed: {}", error.code),
+                Err(error) => crate::logging::log_line!("playback cleanup failed: {}", error.code),
             }
         })
         .map_err(|_| {
@@ -7930,13 +7932,13 @@ fn spawn_process_open_reaper_with_spawn(
             cleanup_ok &= join.join().is_ok();
         }
         if !cleanup_ok {
-            eprintln!("playback open cleanup failed: owner thread panicked");
+            crate::logging::log_line!("playback open cleanup failed: owner thread panicked");
             return;
         }
         if let Err(error) =
             finish_process_open_reap(&playback, &guard, guard_token, &identity, has_worker)
         {
-            eprintln!("playback open cleanup owner retained: {}", error.code);
+            crate::logging::log_line!("playback open cleanup owner retained: {}", error.code);
         }
     });
     permit.spawn_with(job, spawn).map_err(|_| {
@@ -8003,7 +8005,7 @@ fn spawn_open_reaper_impl(
         if !cleanup_ok {
             // A panicked owner cannot prove that all native resources were
             // destroyed. Preserve the admission/opening reservation.
-            eprintln!("playback open cleanup failed: owner thread panicked");
+            crate::logging::log_line!("playback open cleanup failed: owner thread panicked");
             return;
         }
         if let Some(identity) = identity {
@@ -8011,12 +8013,15 @@ fn spawn_open_reaper_impl(
                 Ok(true) => {}
                 Ok(false) => return,
                 Err(error) => {
-                    eprintln!("playback open cleanup owner retained: {}", error.code);
+                    crate::logging::log_line!(
+                        "playback open cleanup owner retained: {}",
+                        error.code
+                    );
                     return;
                 }
             }
         } else if guard.try_release_playback_token(guard_token) != Ok(true) {
-            eprintln!("playback open cleanup failed: stale or poisoned guard");
+            crate::logging::log_line!("playback open cleanup failed: stale or poisoned guard");
             return;
         }
         playback.abort_open(generation);
@@ -8310,7 +8315,7 @@ fn open_playback_owned(task: OpenPlaybackTask) -> Result<PlaybackState, ReviewEr
                     identity: reaper_identity.clone(),
                 },
             ) {
-                eprintln!(
+                crate::logging::log_line!(
                     "playback open cleanup could not be scheduled: {}",
                     cleanup_error.code
                 );
@@ -8452,7 +8457,7 @@ fn open_playback_owned(task: OpenPlaybackTask) -> Result<PlaybackState, ReviewEr
                 identity: reaper_identity.clone(),
             },
         ) {
-            eprintln!(
+            crate::logging::log_line!(
                 "playback open cleanup could not be scheduled: {}",
                 cleanup_error.code
             );
@@ -8478,7 +8483,7 @@ fn open_playback_owned(task: OpenPlaybackTask) -> Result<PlaybackState, ReviewEr
                     identity: reaper_identity.clone(),
                 },
             ) {
-                eprintln!(
+                crate::logging::log_line!(
                     "playback open cleanup could not be scheduled: {}",
                     cleanup_error.code
                 );
@@ -8511,7 +8516,7 @@ fn open_playback_owned(task: OpenPlaybackTask) -> Result<PlaybackState, ReviewEr
                     identity: reaper_identity.clone(),
                 },
             ) {
-                eprintln!(
+                crate::logging::log_line!(
                     "playback open cleanup could not be scheduled: {}",
                     cleanup_error.code
                 );
@@ -8542,7 +8547,7 @@ fn open_playback_owned(task: OpenPlaybackTask) -> Result<PlaybackState, ReviewEr
                 identity: reaper_identity.clone(),
             },
         ) {
-            eprintln!(
+            crate::logging::log_line!(
                 "playback open cleanup could not be scheduled: {}",
                 cleanup_error.code
             );
@@ -8575,7 +8580,7 @@ fn open_playback_owned(task: OpenPlaybackTask) -> Result<PlaybackState, ReviewEr
                 identity: reaper_identity.clone(),
             },
         ) {
-            eprintln!(
+            crate::logging::log_line!(
                 "playback adoption setup cleanup could not be scheduled: {}",
                 cleanup_error.code
             );
@@ -8694,7 +8699,7 @@ fn open_playback_owned(task: OpenPlaybackTask) -> Result<PlaybackState, ReviewEr
                     }
                 } else if let Some(session) = legacy_session.take() {
                     if let Err(cleanup_error) = spawn_session_cleanup(playback.clone(), session) {
-                        eprintln!(
+                        crate::logging::log_line!(
                             "source playback cleanup could not be scheduled: {}",
                             cleanup_error.code
                         );
@@ -8734,7 +8739,7 @@ fn open_playback_owned(task: OpenPlaybackTask) -> Result<PlaybackState, ReviewEr
         drop(source_gate);
         let PlaybackInstallFailure { error, session } = *failure;
         if let Err(cleanup_error) = spawn_session_cleanup(playback.clone(), session) {
-            eprintln!(
+            crate::logging::log_line!(
                 "late playback install cleanup could not be scheduled: {}",
                 cleanup_error.code
             );
@@ -8815,7 +8820,9 @@ impl Drop for OpenDispatchGuard {
                     self.installed_handle.take(),
                 );
                 #[cfg(not(test))]
-                eprintln!("playback cleanup has no process owner; admission remains retained");
+                crate::logging::log_line!(
+                    "playback cleanup has no process owner; admission remains retained"
+                );
             }
         }
     }
@@ -8845,7 +8852,7 @@ fn schedule_open_dispatch_cleanup(
             if let Err(error) =
                 tauri::async_runtime::block_on(dispatch_owned_close(playback, owner, &handle))
             {
-                eprintln!(
+                crate::logging::log_line!(
                     "late playback delivery cleanup could not be completed: {}",
                     error.code
                 );
@@ -8856,7 +8863,7 @@ fn schedule_open_dispatch_cleanup(
         .name("fung-late-playback-delivery-cleanup".into())
         .spawn(cleanup)
     {
-        eprintln!("late playback delivery cleanup could not be scheduled: {error}");
+        crate::logging::log_line!("late playback delivery cleanup could not be scheduled: {error}");
     }
 }
 
@@ -9146,7 +9153,10 @@ fn prepare_process_open(
         Ok(claim) => claim,
         Err(error) => {
             if let Err(cleanup_error) = root.registry.cancel_unclaimed(playback, lease.generation) {
-                eprintln!("playback admission owner retained: {}", cleanup_error.code);
+                crate::logging::log_line!(
+                    "playback admission owner retained: {}",
+                    cleanup_error.code
+                );
             }
             return Err(error);
         }
@@ -9643,7 +9653,7 @@ fn dispatch_owned_close_impl(
                             }))
                         });
                         if !matches!(queued, Some(Ok(()))) {
-                            eprintln!("playback shutdown cleanup remains pending");
+                            crate::logging::log_line!("playback shutdown cleanup remains pending");
                         }
                     }
                 }

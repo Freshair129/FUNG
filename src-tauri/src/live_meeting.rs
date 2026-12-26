@@ -1071,14 +1071,14 @@ pub(crate) fn warm_up_live_thai(runtime: WhisperRuntime) {
         match LiveWorker::spawn(&runtime, Some("th")) {
             Ok(mut worker) => {
                 let ready = worker.wait_ready();
-                eprintln!(
+                crate::logging::log_line!(
                     "[live-worker] warm-up finished after {:.1}s: {ready:?}",
                     started.elapsed().as_secs_f32()
                 );
                 worker.shutdown();
             }
             // Expected on a machine without the model yet.
-            Err(error) => eprintln!("[live-worker] warm-up skipped: {error}"),
+            Err(error) => crate::logging::log_line!("[live-worker] warm-up skipped: {error}"),
         }
     });
 }
@@ -1164,7 +1164,10 @@ impl LiveWorker {
                 crate::append_bounded(&mut tail, &line);
             }
             if !tail.trim().is_empty() {
-                eprintln!("[live-worker stderr tail]\n{}", tail.trim());
+                crate::logging::log_line!(
+                    "[live-worker stderr tail]\n{}",
+                    crate::logging::external_text(tail.trim())
+                );
             }
         });
 
@@ -1402,7 +1405,7 @@ fn update_revisioned_session_state(
                 .and_then(serde_json::Value::as_str)
                 .is_some_and(|state| state == "unavailable"),
             Err(error) => {
-                eprintln!(
+                crate::logging::log_line!(
                     "[live-transcript] could not read source state before session close: {error}"
                 );
                 continue;
@@ -1421,7 +1424,9 @@ fn update_revisioned_session_state(
         ));
     }
     if let Err(error) = genesis_adapter::commit_rows(storage, mutations) {
-        eprintln!("[live-transcript] could not update revisioned session state: {error}");
+        crate::logging::log_line!(
+            "[live-transcript] could not update revisioned session state: {error}"
+        );
     }
 }
 
@@ -1446,7 +1451,7 @@ fn update_revisioned_source_state(
             }),
         )],
     ) {
-        eprintln!("[live-transcript] could not update source state: {error}");
+        crate::logging::log_line!("[live-transcript] could not update source state: {error}");
     }
 }
 
@@ -1985,7 +1990,7 @@ fn commit_revisioned_sources(
             persisted_revision,
             &candidate.hypothesis.text,
         ) {
-            eprintln!(
+            crate::logging::log_line!(
                 "[live-transcript] committed revision could not update in-memory tracker: {error}"
             );
         }
@@ -2857,7 +2862,7 @@ fn spawn_coordinator(
                 let started = Instant::now();
                 let mut worker = LiveWorker::spawn(&runtime, language.as_deref())?;
                 worker.wait_ready()?;
-                eprintln!(
+                crate::logging::log_line!(
                     "[live-worker] ready for capture after {:.1}s",
                     started.elapsed().as_secs_f32()
                 );
@@ -3295,7 +3300,10 @@ fn spawn_coordinator(
             match active_worker.transcribe_chunk(&chunk) {
                 Ok(response) => {
                     if let Some(error) = response.error {
-                        eprintln!("[live-worker] chunk {} failed: {error}", chunk.chunk_id);
+                        crate::logging::log_line!(
+                            "[live-worker] chunk {} failed: {error}",
+                            chunk.chunk_id
+                        );
                         continue;
                     }
                     persist_and_emit_segments(
@@ -4926,7 +4934,7 @@ fn persist_and_emit_segments<R: tauri::Runtime>(
             // The transcript is already safe; failing to record that fact
             // only costs a repeated pass, so it is reported rather than
             // treated as a transcription failure.
-            eprintln!(
+            crate::logging::log_line!(
                 "[live] could not mark chunk {} transcribed: {error}",
                 chunk.chunk_id
             );
@@ -4940,7 +4948,7 @@ fn persist_and_emit_segments<R: tauri::Runtime>(
         return;
     }
     if let Err(error) = genesis_adapter::commit_rows(storage, mutations) {
-        eprintln!("[live] transcript segment commit failed: {error}");
+        crate::logging::log_line!("[live] transcript segment commit failed: {error}");
         return;
     }
     stamp(storage);
@@ -5619,7 +5627,7 @@ fn spawn_capture_cleanup(coordinator: JoinHandle<()>) -> Option<JoinHandle<()>> 
         }) {
         Ok(cleanup) => Some(cleanup),
         Err(error) => {
-            eprintln!("live capture cleanup could not be scheduled: {error}");
+            crate::logging::log_line!("live capture cleanup could not be scheduled: {error}");
             // The coordinator was not joined, so the admission lease remains
             // closed. Releasing it here would permit a late stream to overlap
             // a new capture.
@@ -5657,7 +5665,9 @@ fn shutdown_capture(
         // No handle means ownership could not be proven quiescent.  Keep the
         // admission lease closed rather than allowing a late coordinator to
         // overlap a new native session.
-        eprintln!("live capture coordinator handle was unavailable during shutdown");
+        crate::logging::log_line!(
+            "live capture coordinator handle was unavailable during shutdown"
+        );
         None
     }
 }
@@ -5665,7 +5675,7 @@ fn shutdown_capture(
 pub(crate) fn shutdown(state: &AppState) {
     if let Some(cleanup) = shutdown_capture(&state.live, &state.native_capture) {
         if cleanup.join().is_err() {
-            eprintln!("live capture cleanup panicked during application shutdown");
+            crate::logging::log_line!("live capture cleanup panicked during application shutdown");
         }
     }
 }

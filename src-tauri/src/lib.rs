@@ -51,6 +51,7 @@ mod cloud_config;
 mod cloud_executor;
 mod desktop_playback;
 mod device_identity;
+mod diagnostics;
 mod diarization;
 mod diarization_addon;
 mod diarization_setup;
@@ -74,6 +75,7 @@ mod live_system_audio;
 mod live_transcript;
 mod local_api;
 mod local_diarization;
+mod logging;
 mod media_fetch;
 mod meet_link;
 mod meeting_adapter;
@@ -1312,7 +1314,9 @@ fn handle_main_close_requested(app: &tauri::AppHandle, api: &tauri::CloseRequest
             match app.get_webview_window("main") {
                 Some(window) => {
                     if let Err(error) = window.close() {
-                        eprintln!("[exit] could not close after the job finished: {error}");
+                        crate::logging::log_line!(
+                            "[exit] could not close after the job finished: {error}"
+                        );
                         app.exit(0);
                     }
                 }
@@ -1320,7 +1324,9 @@ fn handle_main_close_requested(app: &tauri::AppHandle, api: &tauri::CloseRequest
             }
         })
         .map(|_| ())
-        .unwrap_or_else(|error| eprintln!("[exit] could not start the close waiter: {error}"));
+        .unwrap_or_else(|error| {
+            crate::logging::log_line!("[exit] could not start the close waiter: {error}")
+        });
 }
 
 /// Asks whether to end the recording. The answer arrives on its own thread;
@@ -1408,7 +1414,9 @@ fn close_when_recording_is_final(app: &tauri::AppHandle) {
             match app.get_webview_window("main") {
                 Some(window) => {
                     if let Err(error) = window.close() {
-                        eprintln!("[exit] could not close after the recording: {error}");
+                        crate::logging::log_line!(
+                            "[exit] could not close after the recording: {error}"
+                        );
                         app.exit(0);
                     }
                 }
@@ -1418,7 +1426,7 @@ fn close_when_recording_is_final(app: &tauri::AppHandle) {
     if let Err(error) = spawned {
         exit.recording_waiter_started
             .store(false, Ordering::Release);
-        eprintln!("[exit] could not start the recording waiter: {error}");
+        crate::logging::log_line!("[exit] could not start the recording waiter: {error}");
     }
 }
 
@@ -4436,7 +4444,7 @@ fn meeting_people_profile_archive(
     let result = voice_identity::PersonArchiveVoiceResult::from(&voice);
     if result.undecryptable_consents_revoked > 0 {
         // Counts only; never ids or subjects.
-        eprintln!(
+        crate::logging::log_line!(
             "[voice] archive revoked {} consent(s) or lineage(s) with no readable consent",
             result.undecryptable_consents_revoked
         );
@@ -8180,7 +8188,7 @@ pub fn __debug_live_smoke(
         report.push_str(line);
         report.push('\n');
         let _ = std::fs::write(&report_path, report.as_bytes());
-        eprintln!("[smoke] {line}");
+        crate::logging::log_line!("[smoke] {line}");
     };
 
     // Whisper worker FIRST: its first run may download the model, and that
@@ -8565,7 +8573,9 @@ fn shutdown_native_state(state: &AppState, job_wait: Option<std::time::Duration>
     // wait instead.
     let jobs_quiescent = state.jobs.shutdown_and_wait_within(job_wait);
     if !routed_quiescent {
-        eprintln!("[storage] orderly checkpoint deferred: routed capture termination unproven");
+        crate::logging::log_line!(
+            "[storage] orderly checkpoint deferred: routed capture termination unproven"
+        );
         return;
     }
     if !jobs_quiescent {
@@ -8578,19 +8588,21 @@ fn shutdown_native_state(state: &AppState, job_wait: Option<std::time::Duration>
         // The job row stays `running`; on the next launch recovery leaves
         // engine jobs alone and `JobEngine::adopt_pending` re-queues it as a
         // new attempt, or marks it failed when no attempts are left.
-        eprintln!(
+        crate::logging::log_line!(
             "[storage] orderly checkpoint deferred: job worker still busy after {:?}",
             job_wait.unwrap_or_default()
         );
         return;
     }
     match checkpoint_genesis_once(&state.genesis, &state.genesis_checkpoint_started) {
-        Ok(true) => eprintln!(
+        Ok(true) => crate::logging::log_line!(
             "[storage] Genesis shutdown checkpoint completed at frontier {}",
             state.genesis.stable_frontier()
         ),
         Ok(false) => {}
-        Err(error) => eprintln!("[storage] Genesis shutdown checkpoint failed: {error}"),
+        Err(error) => {
+            crate::logging::log_line!("[storage] Genesis shutdown checkpoint failed: {error}")
+        }
     }
 }
 
@@ -8604,7 +8616,13 @@ pub fn run() {
         .plugin(native_recorder::init())
         .plugin(on_device_ai::init())
         .setup(|app| {
-            let state = app_state(app)?;
+            // First, so a failure to open the app is on record too.
+            if let Ok(data_root) = app.path().app_data_dir() {
+                logging::init(diagnostics::logs_dir(&data_root));
+            }
+            logging::log_line!("[app] FUNG {} started", env!("CARGO_PKG_VERSION"));
+            let state = app_state(app)
+                .inspect_err(|error| logging::log_line!("[app] cannot start: {error}"))?;
             // Recovery runs before the window is usable so a crashed session
             // is never presented as a healthy one. Detection only: stale jobs
             // are terminalized and interrupted recordings are recorded, while
@@ -8612,7 +8630,7 @@ pub fn run() {
             match recovery::scan(&state.genesis) {
                 Ok(report) => {
                     if report.needs_attention() || report.stale_jobs_failed > 0 {
-                        eprintln!(
+                        crate::logging::log_line!(
                             "[recovery] {} interrupted recording(s), {} stale job(s) closed",
                             report.interrupted.len(),
                             report.stale_jobs_failed
@@ -8621,7 +8639,7 @@ pub fn run() {
                 }
                 // A failed scan must not stop the app from opening — the user
                 // still needs access to their existing projects.
-                Err(error) => eprintln!("[recovery] startup scan failed: {error}"),
+                Err(error) => crate::logging::log_line!("[recovery] startup scan failed: {error}"),
             }
             // Voice shredding and the destroy_pending reconciler run whether
             // or not the voice_identity flag is on (lifecycle.flag_off).
@@ -8632,10 +8650,12 @@ pub fn run() {
                 // The report holds counts and error codes only, never ids,
                 // keys or paths.
                 Ok(report) if report != voice_identity::ReconcileReport::default() => {
-                    eprintln!("[voice] startup reconcile: {report:?}");
+                    crate::logging::log_line!("[voice] startup reconcile: {report:?}");
                 }
                 Ok(_) => {}
-                Err(error) => eprintln!("[voice] startup reconcile failed: {error}"),
+                Err(error) => {
+                    crate::logging::log_line!("[voice] startup reconcile failed: {error}")
+                }
             }
             live_meeting::warm_up_live_thai(state.whisper_runtime_clone());
             app.manage(state);
@@ -8683,15 +8703,21 @@ pub fn run() {
                             .0
                             .store(true, std::sync::atomic::Ordering::Release);
                     }
-                    Err(error) => eprintln!("[tray] system tray unavailable: {error}"),
+                    Err(error) => {
+                        crate::logging::log_line!("[tray] system tray unavailable: {error}")
+                    }
                 }
             } else {
-                eprintln!("[tray] FUNG has no default icon; tray mode is unavailable");
+                crate::logging::log_line!(
+                    "[tray] FUNG has no default icon; tray mode is unavailable"
+                );
             }
             app.manage(filesystem_backup::FilesystemBackupState::default());
             app.manage(backup::BackupJobState::default());
             if let Err(error) = auth_session::startup_recover() {
-                eprintln!("[auth-session] deterministic startup recovery failed: {error}");
+                crate::logging::log_line!(
+                    "[auth-session] deterministic startup recovery failed: {error}"
+                );
             }
 
             // The worker starts only now: its handlers reach back into
@@ -8702,11 +8728,13 @@ pub fn run() {
             engine.start_worker(app.handle().clone());
             match engine.adopt_pending() {
                 Ok(0) => {}
-                Ok(count) => eprintln!("[jobs] resumed {count} pending job(s)"),
+                Ok(count) => crate::logging::log_line!("[jobs] resumed {count} pending job(s)"),
                 // A failed adoption leaves the rows exactly as they were, so
                 // the next launch tries again — but it must not be silent,
                 // because until then that work is stalled.
-                Err(error) => eprintln!("[jobs] could not resume pending jobs: {error}"),
+                Err(error) => {
+                    crate::logging::log_line!("[jobs] could not resume pending jobs: {error}")
+                }
             }
             Ok(())
         })
@@ -8715,6 +8743,7 @@ pub fn run() {
             desktop_window_set_glass,
             desktop_window_hide_to_tray,
             desktop_close_now,
+            diagnostics::export_diagnostics,
             create_project,
             list_projects,
             list_meeting_action_items,
@@ -8955,8 +8984,9 @@ pub fn run() {
             // queued in the ledger and is adopted on the next launch —
             // shutdown is not cancellation.
             tauri::RunEvent::ExitRequested { .. } => {
+                logging::log_line!("[app] exit requested");
                 if let Err(error_code) = auth_session::shutdown() {
-                    eprintln!("{error_code}");
+                    crate::logging::log_line!("{error_code}");
                 }
                 if let Some(state) = app.try_state::<AppState>() {
                     shutdown_native_state(&state, forced_exit_job_wait(app));

@@ -1303,6 +1303,11 @@ export async function openExternalAccountPortal(): Promise<void> {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
+/** Saves logs and a machine summary where the user chooses; null if cancelled. */
+export async function exportDiagnostics(): Promise<string | null> {
+  return invoke<string | null>("export_diagnostics");
+}
+
 /** Opens the public release page in the system browser; fetches nothing. */
 export async function openReleaseDownloadPage(): Promise<void> {
   if (canInvoke()) {

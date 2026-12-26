@@ -122,8 +122,8 @@ pub(crate) fn asr_model_download(
             *last = (std::time::Instant::now(), progress.done_files);
             let _ = progress_app.emit(PROGRESS_EVENT, progress);
         };
-        let free = crate::live_meeting::free_disk_bytes(&download::models_root(&data_root))
-            .or_else(|| crate::live_meeting::free_disk_bytes(&data_root));
+        let free = crate::disk_guard::free_disk_bytes(&download::models_root(&data_root))
+            .or_else(|| crate::disk_guard::free_disk_bytes(&data_root));
         let result = download::build_client(download::ALLOWED_HOSTS, false).and_then(|client| {
             download::install(
                 &data_root,

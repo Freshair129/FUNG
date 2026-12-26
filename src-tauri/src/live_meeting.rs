@@ -29,24 +29,11 @@ use sha2::{Digest, Sha256};
 use tauri::{Emitter, Manager, State};
 use uuid::Uuid;
 
+use crate::disk_guard::{self, DiskSpace};
 use crate::{genesis_adapter, meeting_intel, now, AppError, AppResult, AppState, WhisperRuntime};
 
 const CHUNK_MS: u64 = 8_000;
 
-/// Capture writes uncompressed 16-bit mono WAV per channel. At 48 kHz with a
-/// microphone plus system loopback that is roughly 690 MB/hour, so a long
-/// meeting is measured in gigabytes and an unguarded session can fill the
-/// volume. Nothing detected that before: a full disk surfaced as a chunk
-/// write failure with no explanation, and previously not even that.
-///
-/// Refuse to start below this.
-const MIN_FREE_BYTES_TO_START: u64 = 2 * 1024 * 1024 * 1024;
-/// Warn, once, below this while recording.
-const LOW_DISK_WARN_BYTES: u64 = 1024 * 1024 * 1024;
-/// Stop the session below this, while there is still room to close every
-/// chunk cleanly. Stopping with the audio intact beats writing until the
-/// volume is full.
-const MIN_FREE_BYTES_TO_CONTINUE: u64 = 256 * 1024 * 1024;
 /// Chunks between free-space checks. Two channels at 8s chunks produce ~15
 /// per minute, so this is about a one-minute cadence.
 const DISK_CHECK_EVERY_CHUNKS: usize = 16;
@@ -712,49 +699,6 @@ pub(crate) fn process_capture_sample_batch_with_gap_reason(
             samples_per_chunk,
         );
     }
-}
-
-/// Free bytes available on the volume that holds `path`.
-///
-/// `None` means "cannot tell" — an unsupported platform or a failed call. No
-/// caller may treat that as "full": refusing to record because a disk query
-/// failed would be worse than the problem it guards against.
-#[cfg(windows)]
-pub(crate) fn free_disk_bytes(path: &Path) -> Option<u64> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-
-    // The directory may not exist yet when this runs before a session; walk up
-    // to the nearest existing ancestor, which is on the same volume.
-    let mut probe = path;
-    while !probe.exists() {
-        probe = probe.parent()?;
-    }
-    let mut wide: Vec<u16> = probe.as_os_str().encode_wide().collect();
-    wide.push(0);
-
-    let mut available: u64 = 0;
-    // SAFETY: `wide` is a NUL-terminated UTF-16 path that outlives the call,
-    // and `available` is a valid writable u64. The other two out-params are
-    // optional per the API contract and passed as null.
-    let ok = unsafe {
-        GetDiskFreeSpaceExW(
-            wide.as_ptr(),
-            &mut available,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    (ok != 0).then_some(available)
-}
-
-#[cfg(not(windows))]
-pub(crate) fn free_disk_bytes(_path: &Path) -> Option<u64> {
-    None
-}
-
-fn human_gib(bytes: u64) -> String {
-    format!("{:.1} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
 }
 
 fn write_chunk_wav(
@@ -3174,8 +3118,8 @@ fn spawn_coordinator(
             chunks_since_disk_check += 1;
             if chunks_since_disk_check >= DISK_CHECK_EVERY_CHUNKS {
                 chunks_since_disk_check = 0;
-                if let Some(free) = free_disk_bytes(&session_dir) {
-                    if free < MIN_FREE_BYTES_TO_CONTINUE {
+                match disk_guard::check(&session_dir) {
+                    DiskSpace::Exhausted(free) => {
                         record_capture_fault(
                             &app,
                             &storage,
@@ -3184,29 +3128,25 @@ fn spawn_coordinator(
                             "live_meeting.disk_exhausted",
                             "session",
                             &format!("{free} bytes free"),
-                            format!(
-                                "พื้นที่ดิสก์เหลือ {} — หยุดบันทึกเพื่อรักษาเสียงที่บันทึกไว้แล้ว",
-                                human_gib(free)
-                            ),
+                            disk_guard::exhausted_message(free),
                         );
                         // Closes the capture threads; every chunk already cut
                         // stays on disk and in the ledger.
                         capture_lease.guard.mark_capture_stopping();
                         stop.store(true, Ordering::SeqCst);
-                    } else if free < LOW_DISK_WARN_BYTES && !low_disk_warned {
+                    }
+                    DiskSpace::Low(free) if !low_disk_warned => {
                         low_disk_warned = true;
                         emit_status(
                             &app,
                             &recording_id,
                             "degraded",
-                            Some(format!(
-                                "พื้นที่ดิสก์เหลือน้อย {} — บันทึกต่อได้อีกไม่นาน",
-                                human_gib(free)
-                            )),
+                            Some(disk_guard::low_space_message(free)),
                             None,
                             None,
                         );
                     }
+                    DiskSpace::Low(_) | DiskSpace::Enough => {}
                 }
             }
 
@@ -3499,6 +3439,8 @@ fn spawn_coordinator(
         {
             emit_status(&app, &recording_id, "error", Some(error), None, None);
         }
+        // The rest is transcription, which can resume after a sleep.
+        capture_lease.guard.mark_audio_final();
 
         // Catch-up transcription. The degraded-mode message tells the user the
         // audio "will be transcribed after it ends"; until this existed, the
@@ -5416,17 +5358,8 @@ pub(crate) fn live_meeting_start(
     let session_dir = storage_root.join("live").join(&recording_id);
     let chunks_dir = session_dir.join("chunks");
     std::fs::create_dir_all(&chunks_dir)?;
-    // Refuse rather than start a session the volume cannot hold. An unknown
-    // answer is not a refusal — see `free_disk_bytes`.
-    if let Some(free) = free_disk_bytes(&chunks_dir) {
-        if free < MIN_FREE_BYTES_TO_START {
-            return Err(AppError::InvalidInput(format!(
-                "พื้นที่ดิสก์เหลือ {} ซึ่งน้อยกว่าขั้นต่ำ {} สำหรับเริ่มบันทึก — ปล่อยพื้นที่ก่อนเริ่มประชุม",
-                human_gib(free),
-                human_gib(MIN_FREE_BYTES_TO_START)
-            )));
-        }
-    }
+    // Refuse rather than start a session the volume cannot hold.
+    disk_guard::ensure_can_start_recording(&chunks_dir).map_err(AppError::InvalidInput)?;
 
     // Written only after the disk check so a refused start leaves no stray file.
     if let Some((url, code)) = &meet_link {
@@ -5737,19 +5670,20 @@ pub(crate) fn shutdown(state: &AppState) {
     }
 }
 
+/// Asks the running session to stop and returns its recording id. The
+/// coordinator writes the rest of the audio on its own thread.
+pub(crate) fn request_stop(state: &AppState) -> Option<String> {
+    let live = state.live.lock().expect("live session mutex poisoned");
+    let session = live.as_ref()?;
+    session.stop.store(true, Ordering::SeqCst);
+    state.native_capture.mark_capture_stopping();
+    Some(session.recording_id.clone())
+}
+
 #[tauri::command]
 pub(crate) fn live_meeting_stop(state: State<'_, AppState>) -> AppResult<String> {
-    let live = state.live.lock().expect("live session mutex poisoned");
-    match live.as_ref() {
-        Some(session) => {
-            session.stop.store(true, Ordering::SeqCst);
-            state.native_capture.mark_capture_stopping();
-            Ok(session.recording_id.clone())
-        }
-        None => Err(AppError::InvalidInput(
-            "ไม่มีเซสชันประชุมสดที่กำลังทำงาน".to_string(),
-        )),
-    }
+    request_stop(&state)
+        .ok_or_else(|| AppError::InvalidInput("ไม่มีเซสชันประชุมสดที่กำลังทำงาน".to_string()))
 }
 
 #[tauri::command]
@@ -7268,50 +7202,6 @@ mod tests {
 
         let full = capture_outcome(60_000, 0, 0, 0, 0);
         assert!(!full.message.contains("ยังถอดความไม่ได้"));
-    }
-
-    // Threshold ordering is the whole guarantee, and it is knowable without
-    // running anything: the stop floor must sit above zero and below the
-    // warning, starting must demand more headroom than continuing, and the
-    // start floor must cover more than an hour of dual-channel WAV (~690
-    // MB/hour) so a normal meeting is never refused. Asserting it at compile
-    // time makes an unsafe edit fail the build rather than a test run.
-    const _: () = {
-        assert!(MIN_FREE_BYTES_TO_CONTINUE > 0);
-        assert!(LOW_DISK_WARN_BYTES > MIN_FREE_BYTES_TO_CONTINUE);
-        assert!(MIN_FREE_BYTES_TO_START > LOW_DISK_WARN_BYTES);
-        assert!(MIN_FREE_BYTES_TO_START > 690 * 1024 * 1024);
-    };
-
-    #[test]
-    fn free_space_is_readable_for_a_path_that_does_not_exist_yet() {
-        // The pre-start guard runs against a session directory that may not
-        // exist, so the probe has to walk up to a real ancestor rather than
-        // report "unknown" and silently disable the guard.
-        let temp = tempfile::tempdir().expect("temp dir");
-        let unborn = temp
-            .path()
-            .join("projects")
-            .join("p1")
-            .join("live")
-            .join("r1");
-        assert!(!unborn.exists());
-
-        match free_disk_bytes(&unborn) {
-            Some(free) => assert!(free > 0, "an existing volume reports some free space"),
-            // Non-Windows builds answer "unknown" by design; callers must not
-            // treat that as a refusal.
-            #[cfg(windows)]
-            None => panic!("windows must be able to report free space"),
-            #[cfg(not(windows))]
-            None => {}
-        }
-    }
-
-    #[test]
-    fn human_gib_is_readable_at_the_sizes_the_guard_reports() {
-        assert_eq!(human_gib(2 * 1024 * 1024 * 1024), "2.0 GB");
-        assert_eq!(human_gib(256 * 1024 * 1024), "0.2 GB");
     }
 
     #[test]

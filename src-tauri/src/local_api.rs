@@ -37,7 +37,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1202,6 +1202,15 @@ fn import_recording(
             )
         }
     };
+    // Twice the upload: the file written here is copied into the project.
+    if let Err(detail) =
+        crate::disk_guard::ensure_room_for(&output_root, 2 * request.body.len() as u64)
+    {
+        return Response::json(
+            "507 Insufficient Storage",
+            json!({"error": "DISK_FULL", "detail": detail}),
+        );
+    }
     let directory = output_root.join("imports").join("web");
     let path = directory.join(format!("{recording_id}.{extension}"));
     if let Err(error) = fs::create_dir_all(&directory).and_then(|_| fs::write(&path, &request.body))
@@ -1593,16 +1602,32 @@ pub(crate) fn build_audio(
 }
 
 fn stitch_wav(root: &Path, chunks: &[(u32, String)]) -> Result<Audio, AudioError> {
-    stitch_wav_with_limit(root, chunks, None)
+    let mut cursor = Cursor::new(Vec::new());
+    let missing_chunks = stitch_wav_into(root, chunks, &mut cursor, MAX_WAV_DATA_BYTES)?;
+    Ok(Audio {
+        bytes: cursor.into_inner(),
+        mime: "audio/wav",
+        missing_chunks,
+    })
 }
 
-pub(crate) fn stitch_wav_with_limit(
+/// The most audio one WAV file can declare: its size fields are 32 bits wide.
+/// About 12 hours of one 48 kHz channel. The margin covers the header.
+pub(crate) const MAX_WAV_DATA_BYTES: u64 = u32::MAX as u64 - 1024;
+
+/// Writes the chunks as one WAV and returns how many were missing on disk.
+///
+/// The PCM is copied through, never collected, so the length of a meeting
+/// costs disk space and not memory.
+pub(crate) fn stitch_wav_into(
     root: &Path,
     chunks: &[(u32, String)],
-    max_pcm_bytes: Option<usize>,
-) -> Result<Audio, AudioError> {
-    let mut spec: Option<hound::WavSpec> = None;
-    let mut samples: Vec<i16> = Vec::new();
+    output: &mut (impl Write + Seek),
+    max_pcm_bytes: u64,
+) -> Result<usize, AudioError> {
+    let internal = |error: std::io::Error| AudioError::Internal(error.to_string());
+    let mut format: Option<(hound::WavSpec, Vec<u8>)> = None;
+    let mut data_bytes = 0u64;
     let mut missing_chunks = 0;
 
     for (_, recorded) in chunks {
@@ -1610,7 +1635,7 @@ pub(crate) fn stitch_wav_with_limit(
             missing_chunks += 1;
             continue;
         };
-        let mut reader = hound::WavReader::open(&path)
+        let reader = hound::WavReader::open(&path)
             .map_err(|error| AudioError::Internal(format!("{}: {error}", path.display())))?;
         let this = reader.spec();
         if this.bits_per_sample != 16 || this.sample_format != hound::SampleFormat::Int {
@@ -1619,9 +1644,13 @@ pub(crate) fn stitch_wav_with_limit(
                 path.display()
             )));
         }
-        match spec {
-            None => spec = Some(this),
-            Some(first)
+        match &format {
+            None => {
+                let header = empty_wav_header(this)?;
+                output.write_all(&header).map_err(internal)?;
+                format = Some((this, header));
+            }
+            Some((first, _))
                 if first.sample_rate != this.sample_rate || first.channels != this.channels =>
             {
                 return Err(AudioError::Unsupported(format!(
@@ -1631,40 +1660,53 @@ pub(crate) fn stitch_wav_with_limit(
             }
             Some(_) => {}
         }
-        for sample in reader.samples::<i16>() {
-            if max_pcm_bytes
-                .is_some_and(|limit| samples.len() >= limit / std::mem::size_of::<i16>())
-            {
-                return Err(AudioError::Unsupported(
-                    "audio PCM exceeds export byte ceiling".into(),
-                ));
-            }
-            samples.push(sample.map_err(|error| AudioError::Internal(error.to_string()))?);
+        // `len` counts the samples of every channel, two bytes each. The
+        // reader hands the file back positioned on the first of them.
+        let expected = u64::from(reader.len()) * 2;
+        data_bytes += expected;
+        if data_bytes > max_pcm_bytes {
+            return Err(AudioError::Unsupported(
+                "audio is longer than one WAV file can hold (4 GiB)".into(),
+            ));
+        }
+        let copied =
+            std::io::copy(&mut reader.into_inner().take(expected), output).map_err(internal)?;
+        if copied != expected {
+            return Err(AudioError::Internal(format!(
+                "{} ends before its declared length",
+                path.display()
+            )));
         }
     }
 
-    let spec = spec.ok_or_else(|| {
+    let (_, header) = format.ok_or_else(|| {
         AudioError::NotFound(format!("none of the {} chunks are on disk", chunks.len()))
     })?;
+    let header_bytes = header.len() as u64;
+    // Both fit: `data_bytes` is at most MAX_WAV_DATA_BYTES.
+    let riff_size = (header_bytes - 8 + data_bytes) as u32;
+    output.seek(SeekFrom::Start(4)).map_err(internal)?;
+    output
+        .write_all(&riff_size.to_le_bytes())
+        .map_err(internal)?;
+    output
+        .seek(SeekFrom::Start(header_bytes - 4))
+        .map_err(internal)?;
+    output
+        .write_all(&(data_bytes as u32).to_le_bytes())
+        .map_err(internal)?;
+    output.flush().map_err(internal)?;
+    Ok(missing_chunks)
+}
 
-    let mut cursor = Cursor::new(Vec::new());
-    {
-        let mut writer = hound::WavWriter::new(&mut cursor, spec)
-            .map_err(|error| AudioError::Internal(error.to_string()))?;
-        for sample in &samples {
-            writer
-                .write_sample(*sample)
-                .map_err(|error| AudioError::Internal(error.to_string()))?;
-        }
-        writer
-            .finalize()
-            .map_err(|error| AudioError::Internal(error.to_string()))?;
-    }
-    Ok(Audio {
-        bytes: cursor.into_inner(),
-        mime: "audio/wav",
-        missing_chunks,
-    })
+/// The header `hound` writes for this format, with no audio in it. It ends
+/// with the size of the data that follows.
+fn empty_wav_header(spec: hound::WavSpec) -> Result<Vec<u8>, AudioError> {
+    let mut header = Cursor::new(Vec::new());
+    hound::WavWriter::new(&mut header, spec)
+        .and_then(|writer| writer.finalize())
+        .map_err(|error| AudioError::Internal(error.to_string()))?;
+    Ok(header.into_inner())
 }
 
 /// Single-range `bytes=` parsing per RFC 9110 §14.1.2, returning an inclusive

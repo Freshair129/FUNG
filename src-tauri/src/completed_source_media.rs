@@ -351,10 +351,10 @@ pub(crate) fn open_verified_chunk(
 ) -> Result<hound::WavReader<BufReader<File>>, String> {
     let deadline = Instant::now() + DEADLINE;
     check_open(cancel, deadline)?;
-    if custody::require_capture_source_access(storage, &manifest.recording_id)? != manifest.frontier
-    {
-        return Err("PLAYBACK_SOURCE_CHANGED".into());
-    }
+    // `completed_manifest` validated the whole ledger at this frontier, and
+    // every commit moves it. Validating it again for each chunk costs the
+    // square of the meeting length: an hour of three sources is 5,400 chunks.
+    check_frontier(storage, manifest.frontier)?;
     let source = manifest
         .sources
         .iter()
@@ -540,6 +540,11 @@ pub(crate) mod tests {
     }
     impl Fixture {
         pub(crate) fn new(complete: bool) -> Self {
+            Self::build(2, 1, 1, complete)
+        }
+        /// `sources` × `chunks` × `frames` at 48 kHz. The first sample of a
+        /// chunk names its source; the rest is silence.
+        pub(crate) fn build(sources: usize, chunks: i64, frames: i64, complete: bool) -> Self {
             let temp = tempfile::tempdir().unwrap();
             let root = temp.path().join("projects").join("fixture");
             fs::create_dir_all(&root).unwrap();
@@ -561,11 +566,12 @@ pub(crate) mod tests {
                 ga::upsert("recordings",json!({"id":recording,"project_id":project,"source":"microphone","canonical_audio_path":"unused","status":"recording","duration_ms":0,"created_at":"2026-10-29T00:00:00Z","updated_at":"2026-10-29T00:00:00Z"})),
                 ga::upsert("mobile_recording_checkpoints",json!({"id":recording,"recording_id":recording,"safe_offset_ms":0,"segment_count":0,"last_checksum":null,"updated_at":"t"}))
             ]).unwrap();
-            let regs = (0..2)
+            let regs = (0..sources)
                 .map(|n| custody::CaptureSourceRegistration {
                     id: Uuid::new_v4().to_string(),
                     epoch: 1,
-                    kind: "endpoint".into(),
+                    // Custody takes two endpoints and one microphone.
+                    kind: if n < 2 { "endpoint" } else { "microphone" }.into(),
                     endpoint_id: Some(format!("endpoint-{n}")),
                     label: format!("source-{n}"),
                     sample_rate: 48000,
@@ -582,6 +588,7 @@ pub(crate) mod tests {
             )
             .unwrap();
             let mut paths = Vec::new();
+            let mut rest = Vec::new();
             for (n, reg) in regs.iter().enumerate() {
                 let dir = root
                     .join("live")
@@ -590,41 +597,46 @@ pub(crate) mod tests {
                     .join(&reg.id)
                     .join("epoch-1");
                 fs::create_dir_all(&dir).unwrap();
-                let path = dir.join("chunk-1.wav");
-                let mut w = hound::WavWriter::create(
-                    &path,
-                    hound::WavSpec {
-                        channels: 1,
-                        sample_rate: 48000,
-                        bits_per_sample: 16,
-                        sample_format: hound::SampleFormat::Int,
-                    },
-                )
-                .unwrap();
-                w.write_sample((n as i16 + 1) * 111).unwrap();
-                w.finalize().unwrap();
-                let checksum = format!("{:x}", Sha256::digest(fs::read(&path).unwrap()));
-                custody::append_capture_source_chunk(
-                    &storage,
-                    &attempt(&storage),
-                    &project,
-                    &recording,
-                    &custody::CaptureSourceChunk {
+                for sequence in 1..=chunks {
+                    let path = dir.join(format!("chunk-{sequence}.wav"));
+                    crate::audio_export::tests::write_long_wav(
+                        &path,
+                        48_000,
+                        (n as i16 + 1) * 111,
+                        frames as u32,
+                    );
+                    let mut digest = Sha256::new();
+                    std::io::copy(&mut File::open(&path).unwrap(), &mut digest).unwrap();
+                    let (start, end) = ((sequence - 1) * frames, sequence * frames);
+                    let chunk = custody::CaptureSourceChunk {
                         id: Uuid::new_v4().to_string(),
                         source_id: reg.id.clone(),
                         epoch: 1,
-                        sequence: 1,
+                        sequence,
                         path: path.clone(),
-                        start_frame: 0,
-                        end_frame: 1,
-                        start_ms: 0,
-                        end_ms: 0,
-                        checksum,
-                    },
-                )
-                .unwrap();
-                paths.push(path);
+                        start_frame: start,
+                        end_frame: end,
+                        start_ms: start * 1000 / 48_000,
+                        end_ms: end * 1000 / 48_000,
+                        checksum: format!("{:x}", digest.finalize()),
+                    };
+                    if sequence == 1 {
+                        custody::append_capture_source_chunk(
+                            &storage,
+                            &attempt(&storage),
+                            &project,
+                            &recording,
+                            &chunk,
+                        )
+                        .unwrap();
+                    } else {
+                        let bytes = fs::metadata(&path).unwrap().len();
+                        rest.push((chunk, bytes));
+                    }
+                    paths.push(path);
+                }
             }
+            Self::seed_rest(&storage, &project, &recording, &regs, &rest);
             if complete {
                 custody::complete_capture_sources(&storage, &attempt(&storage), &recording)
                     .unwrap();
@@ -636,6 +648,49 @@ pub(crate) mod tests {
                 recording,
                 regs,
                 paths,
+            }
+        }
+        /// The rows `append_capture_source_chunk` writes, in large commits: one
+        /// commit per chunk takes many minutes for an hour of audio. A mistake
+        /// here cannot pass, because every reader validates the whole ledger.
+        fn seed_rest(
+            storage: &Storage,
+            project: &str,
+            recording: &str,
+            regs: &[custody::CaptureSourceRegistration],
+            rest: &[(custody::CaptureSourceChunk, u64)],
+        ) {
+            let Some((last, _)) = rest.last() else {
+                return;
+            };
+            let mut global = regs.len();
+            let mut mutations = Vec::new();
+            for (c, bytes) in rest {
+                global += 1;
+                let hash = format!(
+                    "{:x}",
+                    Sha256::digest(serde_json::to_vec(&(project, recording, c, bytes)).unwrap())
+                );
+                mutations.push(ga::upsert("audio_chunks", json!({"id":c.id,"recording_id":recording,"sequence_no":global,"file_path":c.path,"start_ms":c.start_ms,"end_ms":c.end_ms,"byte_size":bytes,"checksum":c.checksum,"created_at":"t"})));
+                mutations.push(ga::upsert("capture_source_chunks", json!({"id":c.id,"source_id":c.source_id,"recording_id":recording,"capture_epoch":c.epoch,"source_sequence":c.sequence,"global_sequence":global,"chunk_json":c,"payload_hash":hash,"byte_size":bytes,"attempt_id":"seed","created_at":"t"})));
+            }
+            for reg in regs {
+                let mut source = stored_row(storage, "capture_sources", &reg.id);
+                source["last_sequence"] = json!(last.sequence);
+                source["last_end_frame"] = json!(last.end_frame);
+                source["last_end_ms"] = json!(last.end_ms);
+                source["checkpoint_revision"] = json!(last.sequence);
+                mutations.push(ga::upsert("capture_sources", source));
+            }
+            let mut checkpoint = stored_row(storage, "mobile_recording_checkpoints", recording);
+            checkpoint["segment_count"] = json!(global);
+            checkpoint["safe_offset_ms"] = json!(last.end_ms);
+            mutations.push(ga::upsert("mobile_recording_checkpoints", checkpoint));
+            let mut row = stored_row(storage, "recordings", recording);
+            row["duration_ms"] = json!(last.end_ms);
+            mutations.push(ga::upsert("recordings", row));
+            for batch in mutations.chunks(400) {
+                ga::commit_rows(storage, batch.to_vec()).unwrap();
             }
         }
         fn manifest(&self) -> Manifest {

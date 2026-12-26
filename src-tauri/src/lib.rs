@@ -54,6 +54,7 @@ mod device_identity;
 mod diarization;
 mod diarization_addon;
 mod diarization_setup;
+mod disk_guard;
 /// Trusted in-process private PCM seam; no capture IPC is registered.
 pub mod endpoint_packet_sink;
 mod external_mcp;
@@ -96,6 +97,7 @@ mod native_auth;
 mod native_recorder;
 mod on_device_ai;
 mod policy;
+mod power_guard;
 mod recording_output;
 mod recording_review;
 mod recovery;
@@ -1186,6 +1188,30 @@ fn main_close_decision(force_exit: bool, job_running: bool) -> MainCloseDecision
     }
 }
 
+/// What a running recording means for a close request (CAP-02).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordingCloseDecision {
+    /// Nothing is being recorded, or the user chose "close now".
+    Proceed,
+    /// Sound is still coming in: only the user may end that.
+    Ask,
+    /// Already stopping: finish writing with the window open.
+    WaitUntilFinal,
+}
+
+fn recording_close_decision(
+    force_exit: bool,
+    phase: recording_review::CapturePhase,
+) -> RecordingCloseDecision {
+    use recording_review::CapturePhase;
+    match phase {
+        _ if force_exit => RecordingCloseDecision::Proceed,
+        CapturePhase::Inactive => RecordingCloseDecision::Proceed,
+        CapturePhase::Starting | CapturePhase::Active => RecordingCloseDecision::Ask,
+        CapturePhase::Stopping => RecordingCloseDecision::WaitUntilFinal,
+    }
+}
+
 /// How long shutdown may wait for the job worker. `None` waits for the job
 /// to finish, which is what an ordinary close does once it reaches shutdown.
 fn exit_job_wait(force_exit: bool) -> Option<std::time::Duration> {
@@ -1205,6 +1231,10 @@ struct DesktopExitState {
     force_exit: AtomicBool,
     /// One waiter thread per process closes the window when the job ends.
     waiter_started: AtomicBool,
+    /// The "still recording" question is on screen.
+    recording_question_open: AtomicBool,
+    /// One thread at a time closes the window once the recording is final.
+    recording_waiter_started: AtomicBool,
 }
 
 #[derive(Clone, Serialize)]
@@ -1225,6 +1255,21 @@ fn handle_main_close_requested(app: &tauri::AppHandle, api: &tauri::CloseRequest
         return;
     };
     let force_exit = exit.force_exit.load(Ordering::Acquire);
+    // Before the job engine is told to stop: a user who keeps recording must
+    // find everything as it was.
+    match recording_close_decision(force_exit, state.native_capture.capture_phase()) {
+        RecordingCloseDecision::Proceed => {}
+        RecordingCloseDecision::Ask => {
+            api.prevent_close();
+            ask_before_closing_a_recording(app, &exit);
+            return;
+        }
+        RecordingCloseDecision::WaitUntilFinal => {
+            api.prevent_close();
+            close_when_recording_is_final(app);
+            return;
+        }
+    }
     // Stopping new work and reading the running job happen under one lock:
     // an idle worker cannot pick up a queued job after this check, so an
     // ordinary close never ends up joining a job that started late. Queued
@@ -1278,6 +1323,105 @@ fn handle_main_close_requested(app: &tauri::AppHandle, api: &tauri::CloseRequest
         .unwrap_or_else(|error| eprintln!("[exit] could not start the close waiter: {error}"));
 }
 
+/// Asks whether to end the recording. The answer arrives on its own thread;
+/// a second close request while the question is open changes nothing.
+#[cfg(desktop)]
+fn ask_before_closing_a_recording(app: &tauri::AppHandle, exit: &DesktopExitState) {
+    use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
+    if exit.recording_question_open.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let mut dialog = app
+        .dialog()
+        .message("หยุดบันทึกแล้วปิด FUNG ไหม? เสียงที่บันทึกไว้แล้วจะถูกเก็บครบ")
+        .title("กำลังบันทึกประชุมอยู่")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "หยุดและปิด".into(),
+            "บันทึกต่อ".into(),
+        ));
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.parent(&window);
+    }
+    let app = app.clone();
+    dialog.show(move |stop_and_close| {
+        if let Some(exit) = app.try_state::<DesktopExitState>() {
+            exit.recording_question_open.store(false, Ordering::Release);
+        }
+        if stop_and_close {
+            close_when_recording_is_final(&app);
+        }
+    });
+}
+
+#[cfg(not(desktop))]
+fn ask_before_closing_a_recording(app: &tauri::AppHandle, _exit: &DesktopExitState) {
+    close_when_recording_is_final(app);
+}
+
+/// Stops the running recording, waits until nothing more is written, then
+/// closes the window. The window stays open meanwhile and says why.
+fn close_when_recording_is_final(app: &tauri::AppHandle) {
+    use tauri::Emitter;
+    let Some(exit) = app.try_state::<DesktopExitState>() else {
+        return;
+    };
+    let _ = app.emit(
+        APP_CLOSE_PENDING_EVENT,
+        AppClosePending {
+            job_label: "การบันทึกเสียงและถอดความ".into(),
+        },
+    );
+    if exit.recording_waiter_started.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let thread_app = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("fung-close-recording".into())
+        .spawn(move || {
+            let app = thread_app;
+            let (Some(state), Some(exit)) = (
+                app.try_state::<AppState>(),
+                app.try_state::<DesktopExitState>(),
+            ) else {
+                return;
+            };
+            // What the finished recording queues must stay in the ledger for
+            // the next launch, not start now and hold the close open.
+            state.jobs.stop_accepting_work();
+            while state.native_capture.capture_phase() != recording_review::CapturePhase::Inactive {
+                // "Close now" already took the window down its own way.
+                if exit.force_exit.load(Ordering::Acquire) {
+                    return;
+                }
+                // Repeated, because a recording that was still starting has
+                // no session to stop yet.
+                live_meeting::request_stop(&state);
+                #[cfg(windows)]
+                capture_routing_commands::stop_routed_for_close(&state);
+                std::thread::sleep(CLOSE_WAITER_POLL);
+            }
+            exit.recording_waiter_started
+                .store(false, Ordering::Release);
+            // Closing again finds no recording, so it takes the ordinary
+            // path, including the wait for a running job.
+            match app.get_webview_window("main") {
+                Some(window) => {
+                    if let Err(error) = window.close() {
+                        eprintln!("[exit] could not close after the recording: {error}");
+                        app.exit(0);
+                    }
+                }
+                None => app.exit(0),
+            }
+        });
+    if let Err(error) = spawned {
+        exit.recording_waiter_started
+            .store(false, Ordering::Release);
+        eprintln!("[exit] could not start the recording waiter: {error}");
+    }
+}
+
 /// "ปิดทันที": closes without waiting for the running job. Shutdown then
 /// gives the worker [`FORCED_EXIT_JOB_WAIT`] at most.
 ///
@@ -1319,6 +1463,31 @@ mod close_decision_tests {
             exit_job_wait(false),
             None,
             "an ordinary close joins without a bound"
+        );
+    }
+
+    #[test]
+    fn a_running_recording_is_never_closed_without_asking() {
+        use recording_review::CapturePhase;
+        for phase in [CapturePhase::Starting, CapturePhase::Active] {
+            assert_eq!(
+                recording_close_decision(false, phase),
+                RecordingCloseDecision::Ask
+            );
+        }
+        assert_eq!(
+            recording_close_decision(false, CapturePhase::Stopping),
+            RecordingCloseDecision::WaitUntilFinal,
+            "a recording that is being saved is waited for, not asked about"
+        );
+        assert_eq!(
+            recording_close_decision(false, CapturePhase::Inactive),
+            RecordingCloseDecision::Proceed
+        );
+        assert_eq!(
+            recording_close_decision(true, CapturePhase::Active),
+            RecordingCloseDecision::Proceed,
+            "\"close now\" is never held"
         );
     }
 
@@ -7035,6 +7204,7 @@ pub(crate) fn run_import_pipeline_as(
                 return;
             }
         };
+    note_low_disk_space(genesis, job_id, &storage_root);
     let stored_path = custodied.stored_path.display().to_string();
     let chunk_id = Uuid::new_v4().to_string();
 
@@ -7126,6 +7296,7 @@ fn fetch_and_transcribe(
     let url = media_fetch::require_http_url(&url)
         .map_err(AppError::InvalidInput)?
         .to_string();
+    disk_guard::ensure_room_for(&state.data_root, 0).map_err(AppError::InvalidInput)?;
 
     // The download lands here first, not in the project: custody is what
     // moves it in, and a fetch that fails halfway must not leave a partial
@@ -7192,6 +7363,33 @@ fn fetch_and_transcribe(
     });
 
     Ok(job)
+}
+
+/// Says on the job's event trail that space is running out, once the job has
+/// written its audio. Refusals are errors; this is only a warning.
+pub(crate) fn note_low_disk_space(
+    genesis: &genesis_block_native::Storage,
+    job_id: &str,
+    path: &std::path::Path,
+) {
+    let (disk_guard::DiskSpace::Low(free) | disk_guard::DiskSpace::Exhausted(free)) =
+        disk_guard::check(path)
+    else {
+        return;
+    };
+    let _ = genesis_adapter::commit_rows(
+        genesis,
+        vec![genesis_adapter::upsert(
+            "job_events",
+            serde_json::json!({
+                "id": Uuid::new_v4().to_string(),
+                "job_id": job_id,
+                "status": "running",
+                "message": format!("พื้นที่ดิสก์เหลือน้อย {}", disk_guard::human_gib(free)),
+                "created_at": now(),
+            }),
+        )],
+    );
 }
 
 /// Writes what the fetch resolved to onto the job's event trail: which

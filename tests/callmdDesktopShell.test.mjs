@@ -514,6 +514,26 @@ test("project loading, error, empty, and unavailable states remain distinct", ()
   assert.doesNotMatch(errorMarkup, /ยังไม่มีโครงการในเครื่อง/);
 });
 
+test("closing the app during a recording does not offer to keep recording", () => {
+  const markup = renderToStaticMarkup(
+    React.createElement(NavigationGuardDialog, {
+      dialogRef: { current: null },
+      destinationLabel: "ปิดแอป",
+      closesApp: true,
+      busy: false,
+      error: null,
+      onKeyDown: () => {},
+      onContinue: () => {},
+      onStop: () => {},
+      onStay: () => {},
+    }),
+  );
+  assert.doesNotMatch(markup, /อัดต่อและออกจากหน้านี้/);
+  assert.match(markup, /ปิดแอปแล้วจะบันทึกต่อไม่ได้/);
+  assert.match(markup, /หยุดและปิด/);
+  assert.match(markup, /data-guard-default="true"/);
+});
+
 test("navigation guard presents the three choices, focuses Stay by default, and keeps normalized failure visible", () => {
   const dialogMarkup = renderToStaticMarkup(
     React.createElement(NavigationGuardDialog, {

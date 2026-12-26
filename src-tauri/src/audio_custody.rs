@@ -49,6 +49,8 @@ pub(crate) enum CustodyError {
     SourceUnreadable,
     #[error("the project storage directory could not be prepared")]
     StorageUnavailable,
+    #[error("{0}")]
+    DiskFull(String),
     #[error("the imported copy could not be written")]
     CopyFailed,
     #[error("the imported copy did not match the file that was read")]
@@ -158,7 +160,13 @@ pub(crate) fn take_custody_of_import(
         }
     }
 
-    fs::copy(source, &destination).map_err(|_| CustodyError::CopyFailed)?;
+    crate::disk_guard::ensure_room_for(&destination, source_bytes)
+        .map_err(CustodyError::DiskFull)?;
+    fs::copy(source, &destination).map_err(|_| {
+        // A partial copy would only take space nothing refers to.
+        let _ = fs::remove_file(&destination);
+        CustodyError::CopyFailed
+    })?;
     let (stored_digest, stored_bytes) = digest_file(&destination).map_err(|_| {
         let _ = fs::remove_file(&destination);
         CustodyError::CopyFailed

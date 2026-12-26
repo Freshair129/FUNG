@@ -157,6 +157,8 @@ export function resolveStopAndLeaveError(
 type NavigationIntent = {
   label: string;
   leavesCaptureContext: boolean;
+  /** Recording cannot go on once the app is closed. */
+  closesApp?: boolean;
   action: () => void | Promise<void>;
 };
 
@@ -588,6 +590,7 @@ function LiveStatusNotice({ liveStatus }: LiveStatusNoticeProps) {
 type NavigationGuardDialogProps = {
   dialogRef: MutableRefObject<HTMLDivElement | null>;
   destinationLabel: string;
+  closesApp?: boolean;
   busy: boolean;
   error: ReviewError | null;
   onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
@@ -599,6 +602,7 @@ type NavigationGuardDialogProps = {
 export function NavigationGuardDialog({
   dialogRef,
   destinationLabel,
+  closesApp = false,
   busy,
   error,
   onKeyDown,
@@ -622,7 +626,9 @@ export function NavigationGuardDialog({
         <div className="desktop-shell__section-kicker">ต้องยืนยันก่อนออก</div>
         <h2 id="desktop-shell-guard-title">ยังบันทึกเสียงอยู่</h2>
         <p id="desktop-shell-guard-description">
-          ปลายทางคือ “{destinationLabel}” เลือกว่าจะบันทึกต่อ หยุดให้เรียบร้อยก่อนออก หรืออยู่หน้านี้
+          {closesApp
+            ? "ปิดแอปแล้วจะบันทึกต่อไม่ได้ เลือกหยุดแล้วปิด หรืออยู่หน้านี้เพื่อบันทึกต่อ"
+            : `ปลายทางคือ “${destinationLabel}” เลือกว่าจะบันทึกต่อ หยุดให้เรียบร้อยก่อนออก หรืออยู่หน้านี้`}
         </p>
         {error ? (
           <div className="desktop-shell__dialog-error" role="alert">
@@ -640,21 +646,23 @@ export function NavigationGuardDialog({
           >
             อยู่หน้านี้
           </button>
-          <button
-            className="desktop-shell__button desktop-shell__button--quiet"
-            type="button"
-            onClick={onContinue}
-            disabled={busy}
-          >
-            อัดต่อและออกจากหน้านี้
-          </button>
+          {closesApp ? null : (
+            <button
+              className="desktop-shell__button desktop-shell__button--quiet"
+              type="button"
+              onClick={onContinue}
+              disabled={busy}
+            >
+              อัดต่อและออกจากหน้านี้
+            </button>
+          )}
           <button
             className="desktop-shell__button desktop-shell__button--danger"
             type="button"
             onClick={onStop}
             disabled={busy}
           >
-            {busy ? "กำลังยืนยันการหยุด..." : "หยุดแล้วออก"}
+            {busy ? "กำลังยืนยันการหยุด..." : closesApp ? "หยุดและปิด" : "หยุดแล้วออก"}
           </button>
         </div>
         <p className="desktop-shell__dialog-help">Esc จะอยู่หน้านี้และคืนโฟกัสให้ปุ่มเดิม</p>
@@ -859,7 +867,7 @@ export function DesktopShell({
 
   const requestCloseWindow = (initiator: HTMLElement) => {
     requestNavigation(
-      { label: "ปิดแอป", leavesCaptureContext: true, action: actions.closeWindow },
+      { label: "ปิดแอป", leavesCaptureContext: true, closesApp: true, action: actions.closeWindow },
       initiator,
     );
   };
@@ -1128,6 +1136,7 @@ export function DesktopShell({
         <NavigationGuardDialog
           dialogRef={dialogRef}
           destinationLabel={pendingNavigation.label}
+          closesApp={pendingNavigation.closesApp}
           busy={guardBusy}
           error={guardError}
           onKeyDown={handleGuardKeyDown}

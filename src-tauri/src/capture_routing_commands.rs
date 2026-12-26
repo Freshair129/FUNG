@@ -145,6 +145,58 @@ pub(crate) fn capture_route_status(
     }
 }
 
+/// Stops the session, waits until its audio is final and queues its
+/// transcription.
+#[cfg(windows)]
+fn stop_and_queue_transcription(
+    slot: &mut Option<crate::routed_capture::RoutedCaptureHandle>,
+    jobs: &crate::job_engine::JobEngine,
+) -> Result<serde_json::Value, String> {
+    let session = slot.as_mut().ok_or("no routed recording is active")?;
+    let status = session.stop_and_join();
+    let (transcription_job_id, transcription_job_error) = if status.phase == "completed" {
+        match jobs.enqueue(
+            crate::job_engine::JobKind::TranscriptRetry,
+            &status.project_id,
+            Some(&status.recording_id),
+        ) {
+            Ok(job_id) => (Some(job_id), None),
+            Err(error) => (None, Some(error)),
+        }
+    } else {
+        (None, None)
+    };
+    let mut value = serde_json::to_value(status).map_err(|e| e.to_string())?;
+    let object = value
+        .as_object_mut()
+        .ok_or("routed capture status was not an object")?;
+    object.insert(
+        "transcriptionJobId".into(),
+        serde_json::to_value(transcription_job_id).map_err(|e| e.to_string())?,
+    );
+    object.insert(
+        "transcriptionJobError".into(),
+        serde_json::to_value(transcription_job_error).map_err(|e| e.to_string())?,
+    );
+    Ok(value)
+}
+
+/// The same stop as the button, for a close the user confirmed. Does nothing
+/// when no routed session is running. Blocks; not for the event loop.
+#[cfg(windows)]
+pub(crate) fn stop_routed_for_close(state: &crate::AppState) {
+    let mut slot = state
+        .routed_live
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if slot.as_ref().is_none_or(|session| session.is_finished()) {
+        return;
+    }
+    if let Err(error) = stop_and_queue_transcription(&mut slot, &state.jobs) {
+        eprintln!("[exit] routed recording did not stop cleanly: {error}");
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn capture_route_stop(
     state: tauri::State<'_, crate::AppState>,
@@ -157,33 +209,7 @@ pub(crate) async fn capture_route_stop(
             let mut slot = sessions
                 .lock()
                 .map_err(|_| "routed session mutex poisoned")?;
-            let session = slot.as_mut().ok_or("no routed recording is active")?;
-            let status = session.stop_and_join();
-            let (transcription_job_id, transcription_job_error) = if status.phase == "completed" {
-                match jobs.enqueue(
-                    crate::job_engine::JobKind::TranscriptRetry,
-                    &status.project_id,
-                    Some(&status.recording_id),
-                ) {
-                    Ok(job_id) => (Some(job_id), None),
-                    Err(error) => (None, Some(error)),
-                }
-            } else {
-                (None, None)
-            };
-            let mut value = serde_json::to_value(status).map_err(|e| e.to_string())?;
-            let object = value
-                .as_object_mut()
-                .ok_or("routed capture status was not an object")?;
-            object.insert(
-                "transcriptionJobId".into(),
-                serde_json::to_value(transcription_job_id).map_err(|e| e.to_string())?,
-            );
-            object.insert(
-                "transcriptionJobError".into(),
-                serde_json::to_value(transcription_job_error).map_err(|e| e.to_string())?,
-            );
-            Ok(value)
+            stop_and_queue_transcription(&mut slot, &jobs)
         })
         .await
         .map_err(|e| format!("routed stop worker: {e}"))?

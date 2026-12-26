@@ -1534,6 +1534,17 @@ pub(crate) fn confirmed_name_overrides<S>(
         .unwrap_or_default()
 }
 
+/// Warns on the export's own trail when it leaves the volume nearly full.
+fn note_export_disk_space(
+    storage: &genesis_block_native::Storage,
+    job_id: &str,
+    exports: &[crate::audio_export::AudioExport],
+) {
+    if let Some(export) = exports.first() {
+        crate::note_low_disk_space(storage, job_id, std::path::Path::new(&export.file_path));
+    }
+}
+
 fn confirmed_names_for_job(
     app: &tauri::AppHandle,
     storage: &Arc<genesis_block_native::Storage>,
@@ -1721,6 +1732,7 @@ fn dispatch(
                     recording_id,
                 )
                 .map_err(|reason| JobFailure::permanent("routed_export_failed", reason))?;
+                note_export_disk_space(storage, &job.id, &audio);
                 genesis_adapter::commit_rows(storage, vec![genesis_adapter::upsert(
                     "job_events", serde_json::json!({
                         "id": Uuid::new_v4().to_string(), "job_id": job.id,
@@ -1746,6 +1758,7 @@ fn dispatch(
                     &job.project_id,
                     recording_id,
                 )?;
+                note_export_disk_space(storage, &job.id, &audio);
                 let audio_detail = audio
                     .iter()
                     .map(|audio| format!(" และ {} {}", audio.kind, audio.file_path))

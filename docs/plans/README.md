@@ -1,7 +1,7 @@
 ---
-version: "0.1.5l"
+version: "0.1.5m"
 created_at: "2026-10-19"
-last_update: "2026-12-03"
+last_update: "2026-12-26"
 status: "beta"
 superseded_by: null
 attributes:
@@ -17,6 +17,7 @@ attributes:
 
 ## จุดอ้างอิงหลัก
 
+- [Capture safety](2026-12-26-capture-safety.md) — candidate; block sleep while recording, ask before closing, one disk-space guard for every audio writer, and no 512 MiB cap on audio export (CAP-01 to CAP-04). Unit-tested; the sleep block and close dialog were also checked in the running app.
 - [fung-cli read-only commands](2026-12-03-fung-cli-read-commands.md) — beta; `project list`, `transcript show`, `job list`, `summary list` over four new token-gated, loopback-only contract read routes; no write commands, GAP-11 scope still open.
 - [Product MCP MCP-05 — project, recording and transcript reads](2026-12-03-product-mcp-05-read-tools.md) — draft; `fung.project.list`, `fung.recording.list` and `fung.transcript.get` with grant-scoped bounded reads, sealed cursors and anonymous speaker labels. Summary/export lists deferred; MCP-05 stays IN_PROGRESS.
 - [Transcript export — TXT and JSON](2026-12-03-transcript-text-json-export.md) — beta; `export.render` also writes `transcript-<id>.txt/.json` (and `-named` only for opted-in unlocked runs) from the same cues as SRT/VTT.

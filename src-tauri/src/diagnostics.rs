@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
 
 use crate::logging;
 
@@ -175,6 +176,38 @@ pub(crate) fn logs_dir(data_root: &Path) -> PathBuf {
     data_root.join("logs")
 }
 
+/// Enough for a stack trace; the log rotates at 1 MiB.
+const MAX_UI_ERROR_CHARS: usize = 4000;
+
+/// A failed screen, for the log. The message can quote what was on it.
+fn ui_error_line(details: &str) -> String {
+    let cut: String = details.chars().take(MAX_UI_ERROR_CHARS).collect();
+    format!("[ui] {}", logging::external_text(&cut))
+}
+
+#[tauri::command]
+pub(crate) fn log_ui_error(details: String) {
+    logging::log_line!("{}", ui_error_line(&details));
+}
+
+/// Async, because the shell can hold a call open behind a dialog of its own.
+#[tauri::command]
+pub(crate) async fn open_logs_folder(app: tauri::AppHandle) -> Result<(), String> {
+    let data_root = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "diagnostics_no_data_folder".to_string())?;
+    let logs = logs_dir(&data_root);
+    std::fs::create_dir_all(&logs).map_err(|error| error.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        app.opener()
+            .open_path(logs.to_string_lossy(), None::<&str>)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|_| "diagnostics_open_interrupted".to_string())?
+}
+
 /// Asks where to save, then writes the bundle. `None` when the user cancels.
 /// Returns only the file name, which is all the screen needs to say.
 #[tauri::command]
@@ -269,6 +302,13 @@ mod tests {
         std::fs::create_dir_all(destination.join("child")).unwrap();
         assert!(write_bundle(&destination, root.path(), "s", None).is_err());
         assert!(!root.path().join("taken.zip.partial").exists());
+    }
+
+    #[test]
+    fn a_screen_error_is_cut_and_loses_what_it_quotes() {
+        let line = ui_error_line("Error: ชื่อลูกค้า at `secret plan`");
+        assert_eq!(line, "[ui] Error: <text> at `<text>`");
+        assert!(ui_error_line(&"x".repeat(9000)).len() <= MAX_UI_ERROR_CHARS + 5);
     }
 
     #[test]

@@ -8744,6 +8744,8 @@ pub fn run() {
             desktop_window_hide_to_tray,
             desktop_close_now,
             diagnostics::export_diagnostics,
+            diagnostics::log_ui_error,
+            diagnostics::open_logs_folder,
             create_project,
             list_projects,
             list_meeting_action_items,

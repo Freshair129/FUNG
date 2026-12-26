@@ -59,6 +59,7 @@
     "test:device-authority": "node --test --experimental-strip-types tests/deviceAuthority.test.mjs tests/pairingErrors.test.mjs",
     "test:audio-viz": "node --test --experimental-strip-types tests/audioViz.test.mjs",
     "test:transcribe-concat": "python tests/transcribeConcatOnly.test.py",
+    "test:media-fetch": "node --test tests/mediaFetchPanel.test.mjs",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",

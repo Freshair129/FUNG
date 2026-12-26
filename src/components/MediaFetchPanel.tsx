@@ -72,11 +72,11 @@ export function MediaFetchPanel({
     }
   };
 
-  const consentWithheld = readiness?.blockerCode === "consentWithheld";
+  const consentWithheld = readiness?.blockerCode === "consent_withheld";
   // Anything that is not consent is an installation problem, which no button
   // in this panel can fix — so it is stated, not offered as an action.
   const notInstalled = Boolean(
-    readiness && !readiness.available && readiness.blockerCode !== "consentWithheld",
+    readiness && !readiness.available && readiness.blockerCode !== "consent_withheld",
   );
 
   const content = (

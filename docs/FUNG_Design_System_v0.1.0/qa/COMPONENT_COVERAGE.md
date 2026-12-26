@@ -4,11 +4,11 @@ Generated from CSS under `src/` and the canonical generated token CSS. This is a
 
 ## Findings
 
-- Stylesheets scanned: **28**.
-- Stylesheets using at least one canonical `--fung-*` variable: **28/28**. A locally invented `--fung-*` alias does not count as a canonical token reference.
+- Stylesheets scanned: **29**.
+- Stylesheets using at least one canonical `--fung-*` variable: **29/29**. A locally invented `--fung-*` alias does not count as a canonical token reference.
 - Stylesheets with no canonical token reference: **0**.
 - Flat, single-color CSS declarations written as direct literals: **2**. Block comments are excluded; semantic UI colors should use a canonical token.
-- Embedded CSS color syntax occurrences: **72** across **21** unique hex values. This inventory includes token fallbacks, gradients, shadows, translucent materials, illustrations and third-party marks; inspect context before changing these effects.
+- Embedded CSS color syntax occurrences: **74** across **22** unique hex values. This inventory includes token fallbacks, gradients, shadows, translucent materials, illustrations and third-party marks; inspect context before changing these effects.
 - The board's rendered component specimens demonstrate token intent; they do not prove production component adoption.
 
 ## Canonical token references
@@ -26,6 +26,7 @@ Generated from CSS under `src/` and the canonical generated token CSS. This is a
 | `src/components/MediaFetchPanel.css` | `--fung-action-primary-bg`, `--fung-action-primary-fg`, `--fung-action-secondary-bg`, `--fung-bg-backdrop`, `--fung-bg-inset`, `--fung-bg-surface`, `--fung-border-strong`, `--fung-border-subtle`, `--fung-focus`, `--fung-state-danger-fg`, `--fung-state-pending-bg`, `--fung-state-pending-fg`, `--fung-text-primary`, `--fung-text-secondary` | 0 | 1 |
 | `src/components/MeetingIntelligencePanel.css` | `--fung-action-primary-bg`, `--fung-action-primary-fg`, `--fung-bg-canvas`, `--fung-bg-hover`, `--fung-bg-selected`, `--fung-bg-surface`, `--fung-border-strong`, `--fung-border-subtle`, `--fung-focus`, `--fung-focus-width`, `--fung-state-danger-bg`, `--fung-state-danger-fg`, `--fung-state-inferred-bg`, `--fung-state-local-bg`, `--fung-state-local-fg`, `--fung-state-pending-bg`, `--fung-text-primary`, `--fung-text-secondary` | 0 | 0 |
 | `src/components/RecoveryNotice.css` | `--fung-action-primary-fg` | 0 | 8 |
+| `src/components/RootErrorBoundary.css` | `--fung-bg-inset`, `--fung-text-primary` | 0 | 2 |
 | `src/components/SettingsPanel.css` | `--fung-action-primary-bg`, `--fung-action-primary-fg`, `--fung-bg-backdrop`, `--fung-bg-hover`, `--fung-bg-inset`, `--fung-bg-surface`, `--fung-border-strong`, `--fung-border-subtle`, `--fung-focus`, `--fung-focus-width`, `--fung-font-latin`, `--fung-font-mono`, `--fung-font-ui`, `--fung-glass-control`, `--fung-glass-edge`, `--fung-glass-radius-card`, `--fung-glass-solid`, `--fung-link`, `--fung-motion-hover`, `--fung-radius-md`, `--fung-shadow-overlay`, `--fung-state-danger-fg`, `--fung-state-local-bg`, `--fung-state-local-fg`, `--fung-text-primary`, `--fung-text-secondary`, `--fung-text-tertiary` | 2 | 13 |
 | `src/components/TtsProviderPanel.css` | `--fung-action-danger-bg`, `--fung-action-primary-bg`, `--fung-action-primary-fg`, `--fung-action-secondary-bg`, `--fung-bg-backdrop`, `--fung-bg-canvas`, `--fung-bg-elevated`, `--fung-bg-hover`, `--fung-bg-inset`, `--fung-bg-surface`, `--fung-border-subtle`, `--fung-state-danger-bg`, `--fung-state-danger-fg`, `--fung-state-inactive-fg`, `--fung-state-local-bg`, `--fung-state-local-fg`, `--fung-state-pending-bg`, `--fung-state-pending-fg`, `--fung-text-primary`, `--fung-text-secondary` | 0 | 2 |
 | `src/components/ZoomPanel.css` | `--fung-action-primary-bg`, `--fung-action-primary-fg`, `--fung-action-secondary-bg`, `--fung-bg-backdrop`, `--fung-bg-canvas`, `--fung-bg-elevated`, `--fung-bg-inset`, `--fung-bg-surface`, `--fung-border-subtle`, `--fung-state-danger-fg`, `--fung-state-local-fg`, `--fung-state-pending-fg`, `--fung-text-primary`, `--fung-text-secondary` | 0 | 2 |

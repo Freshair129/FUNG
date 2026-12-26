@@ -1308,6 +1308,15 @@ export async function exportDiagnostics(): Promise<string | null> {
   return invoke<string | null>("export_diagnostics");
 }
 
+/** Records a screen failure in the log on disk, redacted on the native side. */
+export async function logUiError(details: string): Promise<void> {
+  await invoke<void>("log_ui_error", { details });
+}
+
+export async function openLogsFolder(): Promise<void> {
+  await invoke<void>("open_logs_folder");
+}
+
 /** Opens the public release page in the system browser; fetches nothing. */
 export async function openReleaseDownloadPage(): Promise<void> {
   if (canInvoke()) {

@@ -1,7 +1,8 @@
 import React, { lazy, Suspense } from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "./App";
-import { startPlaybackHeartbeat } from "./tauri";
+import { RootErrorBoundary, type RootErrorActions } from "./components/RootErrorBoundary";
+import { closeWindow, logUiError, openLogsFolder, startPlaybackHeartbeat } from "./tauri";
 import {
   isMobileTauriPlatform,
   requiresSupabaseConfig,
@@ -11,6 +12,7 @@ import {
 } from "./lib/bootstrap";
 import "./styles.css";
 import "./web/LoadingScreen.css";
+import "./components/RootErrorBoundary.css";
 
 const LandingPage = lazy(() =>
   import("./landing/LandingPage").then((module) => ({ default: module.LandingPage })),
@@ -78,13 +80,19 @@ function RootRouter() {
   return <LandingPage />;
 }
 
+// Phones have neither a log folder to open nor a window to close.
+const errorActions: RootErrorActions | undefined =
+  isTauriRuntime && !isMobilePlatform ? { report: logUiError, openLogs: openLogsFolder, closeWindow } : undefined;
+
 document.body.dataset.surface = resolveBodySurface({ path, isTauriRuntime });
 document.body.dataset.fungRoot = "true";
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    <Suspense fallback={<BootstrapState message="กำลังเปิด FUNG…" />}>
-      <RootRouter />
-    </Suspense>
+    <RootErrorBoundary actions={errorActions}>
+      <Suspense fallback={<BootstrapState message="กำลังเปิด FUNG…" />}>
+        <RootRouter />
+      </Suspense>
+    </RootErrorBoundary>
   </React.StrictMode>,
 );

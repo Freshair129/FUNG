@@ -108,16 +108,6 @@ const ledger: Array<{ feature: string; readiness: Readiness; note: string }> = [
     readiness: "trial",
     note: "การดาวน์โหลดโมเดลนี้จากในแอปยังไม่ได้ทดสอบยืนยัน",
   },
-  {
-    feature: "อัดเสียงแยกรายแอป",
-    readiness: "trial",
-    note: "ยังไม่ผ่านการตรวจรับ",
-  },
-  {
-    feature: "แยกผู้พูด",
-    readiness: "trial",
-    note: "เป็นส่วนเสริมที่ต้องเปิดใช้เอง ยังใช้ไลบรารีรุ่นที่มีประกาศช่องโหว่",
-  },
 ];
 
 const limits = [

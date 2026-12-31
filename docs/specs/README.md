@@ -31,6 +31,7 @@ Specifications refine requirements into observable behavior, technical boundarie
 | Meeting capture and transcription | [Live meeting transcription](2026-09-21-live-meeting-transcription-spec.md), [transcript pipeline adaptation](2026-09-21-fung-meeting-transcript-pipeline-adaptation.md), [model profiles](2026-09-21-whisper-model-profiles.md) |
 | Meeting knowledge and agents | [Knowledge evidence](2026-09-21-meeting-knowledge-evidence-spec.md), [agent participation](2026-09-21-meeting-agent-participation-spec.md), [Lalin workflow adaptation](2026-09-25-lalin-meeting-agent-workflow-adaptation.md) |
 | Speakers and diarization | [Speaker identity domain](2026-09-21-speaker-identity-domain-design.md), [pyannote runtime](2026-09-21-pyannote-diarization-runtime.md) |
+| Mobile companion | [Phone companion design](2027-01-01-mobile-companion-design.md) — `candidate`; only Phase 0 spikes approved |
 | Thai ASR qualification | [Thai ASR model selection](2026-09-30-thai-asr-model-selection-qualification.md) |
 | Product MCP | [Desktop Product MCP v2 contract](2026-10-20-product-mcp-v2-contract.md) — v0.1.4b accepted; MCP-02 loopback bridge exists in source, while packaged/client UAT remains open |
 | Platform and external services | See dated Zoom, pairing, FUNGWIRE, backup, Google Drive and BYOM specs in this directory; check each file's status and source links. |

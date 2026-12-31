@@ -38,6 +38,8 @@ Use [`TEMPLATE.md`](TEMPLATE.md) for new records.
 | [Google Meet API-first strategy](2026-09-21-google-meet-agent-api-strategy.md) | `candidate`; proposed strategy and approval boundaries |
 | [OpenThai Edge default for Thai live meetings](2026-12-08-openthai-edge-default-thai-live-engine.md) | `candidate`; from the owner's chat statement, not a formal approval; licence caveats listed |
 
+- [Mobile companion direction](2027-01-01-mobile-companion-direction.md) — approved 2027-01-01 by the owner in chat; authorizes Phase 0 only.
+
 Read the scope and approval inside each record. This index does not promote a
 decision or replace newer implementation/recovery evidence in platform status.
 

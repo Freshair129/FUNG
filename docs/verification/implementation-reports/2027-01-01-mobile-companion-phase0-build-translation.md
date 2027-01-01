@@ -31,6 +31,17 @@ Installed or downloaded for this: NDK r29 (`29.0.14206865`, 834 MB archive, SHA-
 
 To get the APK without further installs, the **generated** project was altered locally: Gradle 9.1.0, the unused `rustBuild` task stubbed out, and an init script forcing platform 37.0 and build tools 36.0.0. None of this is committed. **The repository's build script therefore still does not produce an APK unaided on this machine.** It expects JDK 17 under `.toolchains/jdk17`; installing JDK 17 and platform 36 would likely remove the workarounds (not tested). No `.env` was used, so this APK has no cloud configuration.
 
+### Rebuild with JDK 17 and platform 36 (same day)
+
+The owner then approved JDK 17 and Android platform 36. Eclipse Temurin `17.0.21.1+2` and `platform-36_r02` from Google were unpacked inside the worktree's `.toolchains` (checksums matched; no system environment variable or default Java changed), and the Android project was regenerated from scratch.
+
+| Run | Result |
+|---|---|
+| Regenerated project, `scripts/mobile_android.ps1 build-debug` | **Failed**: `Failed to find Build Tools revision 35.0.0`. The symbolic-link fallback ran first, as before |
+| Same, calling Gradle with one override: build tools 36.0.0 | **Succeeded** (409 MB, `apksigner verify` passes) |
+
+So the Gradle 9.1.0 change, the stubbed `rustBuild` task and the platform 37.0 override are no longer needed. **The repository's build script still does not produce an APK unaided on this machine**: Android Build Tools 35.0.0 is missing. Installing it would likely close that gap (not tested). As before, automatic SDK downloads were switched off in the generated `gradle.properties` so that the build could not install anything by itself.
+
 ## 2. Translation
 
 Models: `scb10x/typhoon-translate1.5-4b` (2.5 GB), `translategemma:4b` (3.3 GB), and `qwen3.5:9b` (6.6 GB, already installed, as a general-purpose comparison). 100 sentences, 50 per direction, written by the agent. Each translation model got its published prompt format. Temperature 0, through local Ollama.

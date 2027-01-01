@@ -166,6 +166,7 @@ const workspace = runCommonJs(
     react: reactStub,
     "react/jsx-runtime": { Fragment: "fragment", jsx: () => null, jsxs: () => null },
     "../ExternalMeetingToolsPanel": { ExternalMeetingToolsPanel: () => null },
+    "./SummaryTools.ts": { SummaryTools: () => null },
     "../../tauri": {},
     "../../lib/meetingSummaries": {},
     "../../lib/routedPlanMemory": routedPlanMemory,

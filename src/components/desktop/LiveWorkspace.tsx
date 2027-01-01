@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { ExternalMeetingToolsPanel } from "../ExternalMeetingToolsPanel";
+import { SummaryTools } from "./SummaryTools.ts";
 import {
   asrModelsStatus,
   captureRouteInventory,
@@ -2194,6 +2195,7 @@ export function LiveWorkspace({
                 สรุปใหม่
               </button>
             </div>
+            {selection ? <SummaryTools projectId={selection.projectId} recordingId={selection.recordingId} /> : null}
             <CapabilityNotice capability={summaryCapability}>
               ยังไม่มีรายการบันทึกให้สรุป
             </CapabilityNotice>

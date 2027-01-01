@@ -82,6 +82,7 @@ mod meeting_adapter;
 mod meeting_agent;
 mod meeting_agent_model;
 mod meeting_delivery;
+mod meeting_document;
 mod meeting_intel;
 mod meeting_intelligence_runtime;
 mod meeting_intelligence_schema;
@@ -91,6 +92,7 @@ mod meeting_tasks;
 mod mobile;
 mod product_mcp;
 mod product_mcp_transport;
+mod summary_templates;
 mod task_dispatch;
 mod task_export;
 mod task_trackers;
@@ -2847,6 +2849,105 @@ async fn export_meeting_tasks(
             &path,
             &now(),
         )
+    })
+    .await
+    .map_err(|_| AppError::InvalidInput("export_interrupted".into()))?
+    .map(Some)
+    .map_err(AppError::InvalidInput)
+}
+
+#[tauri::command]
+fn get_summary_template(
+    project_id: String,
+    recording_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<summary_templates::Selection> {
+    let dir = summary_templates::project_dir(&state.genesis, &project_id)
+        .map_err(AppError::InvalidInput)?;
+    Ok(summary_templates::load(&dir, &recording_id))
+}
+
+#[tauri::command]
+fn set_summary_template(
+    project_id: String,
+    recording_id: String,
+    template: String,
+    instructions: String,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    let selection = summary_templates::Selection::validated(&template, &instructions)
+        .map_err(AppError::InvalidInput)?;
+    let dir = summary_templates::project_dir(&state.genesis, &project_id)
+        .map_err(AppError::InvalidInput)?;
+    summary_templates::save(&dir, &recording_id, &selection).map_err(AppError::InvalidInput)
+}
+
+#[tauri::command]
+async fn meeting_document(
+    project_id: String,
+    recording_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<meeting_document::MeetingDocument> {
+    let storage = state.genesis.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        meeting_document::build(&storage, &project_id, &recording_id, &now())
+    })
+    .await
+    .map_err(|_| AppError::InvalidInput("export_interrupted".into()))?
+    .map_err(AppError::InvalidInput)
+}
+
+#[tauri::command]
+async fn export_meeting_docx(
+    project_id: String,
+    recording_id: String,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<Option<meeting_document::DocumentExportResult>> {
+    let storage = state.genesis.clone();
+    let bytes = {
+        let storage = storage.clone();
+        let project_id = project_id.clone();
+        let recording_id = recording_id.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            meeting_document::build(&storage, &project_id, &recording_id, &now())
+                .and_then(|document| meeting_document::render_docx(&document))
+        })
+        .await
+        .map_err(|_| AppError::InvalidInput("export_interrupted".into()))?
+        .map_err(AppError::InvalidInput)?
+    };
+    #[cfg(desktop)]
+    let selected = {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        app.dialog()
+            .file()
+            .add_filter("Word", &["docx"])
+            .set_file_name(meeting_document::suggested_name(&recording_id))
+            .save_file(move |selection| {
+                let path = selection.and_then(|value| value.into_path().ok());
+                let _ = sender.send(path);
+            });
+        tauri::async_runtime::spawn_blocking(move || {
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(300))
+                .ok()
+                .flatten()
+        })
+        .await
+        .ok()
+        .flatten()
+    };
+    #[cfg(mobile)]
+    let selected: Option<PathBuf> = {
+        let _ = &app;
+        None
+    };
+    let Some(path) = selected else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        meeting_document::write_docx(&storage, &project_id, &recording_id, &bytes, &path, &now())
     })
     .await
     .map_err(|_| AppError::InvalidInput("export_interrupted".into()))?
@@ -8756,6 +8857,10 @@ pub fn run() {
             update_meeting_task,
             cancel_meeting_task,
             export_meeting_tasks,
+            get_summary_template,
+            set_summary_template,
+            meeting_document,
+            export_meeting_docx,
             task_dispatch_enabled,
             get_task_destination,
             save_task_destination,

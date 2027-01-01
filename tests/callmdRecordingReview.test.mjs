@@ -24,6 +24,9 @@ const jobActionsUrl = pathToFileURL(path.resolve(root, "src/lib/jobActions.ts"))
 const contractsUrl = pathToFileURL(
   path.resolve(root, "src/components/desktop/contracts.ts"),
 ).href;
+const summaryToolsUrl = pathToFileURL(
+  path.resolve(root, "src/components/desktop/SummaryTools.ts"),
+).href;
 const reactUrl = pathToFileURL(require.resolve("react")).href;
 const jsxRuntimeUrl = pathToFileURL(require.resolve("react/jsx-runtime")).href;
 
@@ -41,6 +44,7 @@ productionSource = productionSource
   .replaceAll('"../../tauri.ts"', JSON.stringify(tauriUrl))
   .replaceAll('"../../lib/jobActions.ts"', JSON.stringify(jobActionsUrl))
   .replaceAll('"./contracts.ts"', JSON.stringify(contractsUrl))
+  .replaceAll('"./SummaryTools.ts"', JSON.stringify(summaryToolsUrl))
   .replaceAll('"react/jsx-runtime"', JSON.stringify(jsxRuntimeUrl))
   .replaceAll('"react"', JSON.stringify(reactUrl));
 

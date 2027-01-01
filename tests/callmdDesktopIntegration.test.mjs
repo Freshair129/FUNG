@@ -83,6 +83,10 @@ async function loadRecordingReviewProduction() {
     path.resolve(root, "src/components/desktop/contracts.ts"),
   ).href;
 
+  const summaryToolsUrl = pathToFileURL(
+    path.resolve(root, "src/components/desktop/SummaryTools.ts"),
+  ).href;
+
   let productionSource = ts.transpileModule(source, {
     compilerOptions: {
       jsx: ts.JsxEmit.ReactJSX,
@@ -97,6 +101,7 @@ async function loadRecordingReviewProduction() {
     .replaceAll('"../../tauri.ts"', JSON.stringify(tauriUrl))
     .replaceAll('"../../lib/jobActions.ts"', JSON.stringify(jobActionsUrl))
     .replaceAll('"./contracts.ts"', JSON.stringify(contractsUrl))
+    .replaceAll('"./SummaryTools.ts"', JSON.stringify(summaryToolsUrl))
     .replaceAll('"react/jsx-runtime"', JSON.stringify(jsxRuntimeUrl))
     .replaceAll('"react"', JSON.stringify(reactUrl));
 

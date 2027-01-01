@@ -21,6 +21,7 @@ import {
   type RecordingMeetingTasks,
 } from "./lib/meetingTasks.ts";
 import type { TaskExportFormat, TaskExportResult } from "./lib/taskExport.ts";
+import type { MeetingDocument, SummaryTemplateChoice } from "./lib/summaryTemplates.ts";
 import {
   trackerPayload,
   type TrackerDestination,
@@ -1594,6 +1595,26 @@ export async function meetingSummaries(
 export async function generateMeetingSummary(projectId: string, recordingId: string): Promise<void> {
   if (!canInvoke()) return;
   await invoke<void>("generate_meeting_summary", { projectId, recordingId });
+}
+
+export async function getSummaryTemplate(projectId: string, recordingId: string): Promise<SummaryTemplateChoice> {
+  if (!canInvoke()) return { template: "general", instructions: "" };
+  return invoke<SummaryTemplateChoice>("get_summary_template", { projectId, recordingId });
+}
+
+export async function setSummaryTemplate(projectId: string, recordingId: string, template: string, instructions: string): Promise<void> {
+  if (!canInvoke()) return;
+  await invoke<void>("set_summary_template", { projectId, recordingId, template, instructions });
+}
+
+export async function meetingDocument(projectId: string, recordingId: string): Promise<MeetingDocument> {
+  if (!canInvoke()) throw new Error("ส่งออกได้เฉพาะในแอปเดสก์ท็อป");
+  return invoke<MeetingDocument>("meeting_document", { projectId, recordingId });
+}
+
+export async function exportMeetingDocx(projectId: string, recordingId: string): Promise<{ path: string } | null> {
+  if (!canInvoke()) return null;
+  return invoke<{ path: string } | null>("export_meeting_docx", { projectId, recordingId });
 }
 
 export async function externalConnectorsList(): Promise<ExternalConnectorSummary[]> {

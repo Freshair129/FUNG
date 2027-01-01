@@ -24,6 +24,7 @@ attributes:
 - [Routed native seam and n01 diagnostic — 2026-10-26](implementation-reports/2026-10-26-routed-native-seam-n01-diagnostic.md) — failed owned probe and recovered first-cause evidence; source, native and installed claims remain separate.
 
 - [Mobile companion Phase 0 spikes — 2027-01-01](implementation-reports/2027-01-01-mobile-companion-phase0-spikes.md) — loopback and desktop-only replay; no phone, network or translation result.
+- [Mobile companion Phase 0 build and translation — 2027-01-01](implementation-reports/2027-01-01-mobile-companion-phase0-build-translation.md) — arm64 debug APK built with local workarounds, not run on a phone; provisional translation ratings.
 - [Desktop implementation truth](../Desktop/08-real-progress.md) สรุปผล Desktop และ remaining gates.
 - [Mobile implementation truth](../Mobile/IMPLEMENTATION_STATUS.md) สรุป build, automated checks และ physical-device gaps.
 - [Core audio UAT — 2026-10-18](implementation-reports/2026-10-18-core-audio-uat.md)

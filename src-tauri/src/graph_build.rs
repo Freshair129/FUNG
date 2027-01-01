@@ -357,7 +357,37 @@ fn llm_endpoint_client(
 pub(crate) const LOCAL_LLM_SETUP_HINT: &str =
     " — ยังไม่พบตัวสรุปประชุมในเครื่อง: ติดตั้ง Ollama (ollama.com) แล้วรัน ollama pull llama3.1:8b";
 
+/// Context window asked of the local model. Left unset, Ollama picks 4096 on
+/// GPUs under 24 GB, which a meeting of about fifteen minutes overflows.
+pub(crate) const LLM_CONTEXT_TOKENS: usize = 8192;
+
+/// A deliberately high guess at how many tokens `text` costs: models differ
+/// more than twofold on Thai. Measured on 2027-01-01, the worst was 0.60 per
+/// character of Thai and 0.23 of English.
+pub(crate) fn estimate_tokens(text: &str) -> usize {
+    let (ascii, other) = text.chars().fold((0, 0), |(ascii, other), c| {
+        if c.is_ascii() {
+            (ascii + 1, other)
+        } else {
+            (ascii, other + 1)
+        }
+    });
+    // Tenths of a token per character.
+    (ascii * 5 + other * 7usize).div_ceil(10)
+}
+
 pub(crate) fn call_llm(endpoint: &str, model: &str, prompt: &str) -> Result<String, String> {
+    call_llm_shaped(endpoint, model, prompt, serde_json::json!("json"))
+}
+
+/// [`call_llm`] with the reply constrained to `format`: `"json"` or a JSON
+/// schema.
+pub(crate) fn call_llm_shaped(
+    endpoint: &str,
+    model: &str,
+    prompt: &str,
+    format: serde_json::Value,
+) -> Result<String, String> {
     #[derive(Deserialize)]
     struct ChatMessage {
         content: String,
@@ -373,7 +403,14 @@ pub(crate) fn call_llm(endpoint: &str, model: &str, prompt: &str) -> Result<Stri
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
             "stream": false,
-            "format": "json",
+            "format": format,
+            // A thinking model otherwise reasons until the context is full and
+            // returns an empty answer.
+            "think": false,
+            // Without this some runners drop the start of an over-long
+            // prompt, instructions included, and answer anyway.
+            "truncate": false,
+            "options": {"num_ctx": LLM_CONTEXT_TOKENS},
         }))
         .send()
         .map_err(|e| send_error_message(endpoint, &e))?;
@@ -382,6 +419,14 @@ pub(crate) fn call_llm(endpoint: &str, model: &str, prompt: &str) -> Result<Stri
         if status == reqwest::StatusCode::NOT_FOUND {
             return Err(format!(
                 "LLM endpoint returned {status} — Ollama ทำงานอยู่แต่ยังไม่มีโมเดล {model}: รัน ollama pull {model}"
+            ));
+        }
+        if response
+            .text()
+            .is_ok_and(|body| body.contains("context size") || body.contains("context length"))
+        {
+            return Err(format!(
+                "LLM endpoint returned {status} — ข้อความยาวเกินขนาด context ของโมเดล {model}"
             ));
         }
         return Err(format!("LLM endpoint returned {status}"));
@@ -1422,6 +1467,26 @@ mod tests {
     /// a client that follows it re-sends the prompt — the transcript — to
     /// that host. The second listener stands in for "somewhere else": it must
     /// never be contacted.
+    #[test]
+    fn a_prompt_over_the_context_window_is_named_as_such() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0u8; 65536]);
+            let body = r#"{"error":"request (14059 tokens) exceeds the available context size (8192 tokens), try increasing it"}"#;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        });
+        let error = call_llm(&endpoint, "llama3.1:8b", "prompt").unwrap_err();
+        assert!(error.contains("เกินขนาด context"), "{error}");
+        assert!(!error.contains("LLM endpoint unreachable"), "{error}");
+    }
+
     #[test]
     fn call_llm_does_not_follow_a_redirect_away_from_the_endpoint() {
         let (elsewhere, elsewhere_reached) =

@@ -65,6 +65,7 @@ import {
   type ReviewErrorCode,
   type ReviewRequestIdentity,
 } from "./contracts.ts";
+import { SummaryTools } from "./SummaryTools.ts";
 import "./RecordingReview.css";
 type InsightTab = "summary" | "tasks" | "ask";
 const INSIGHT_TABS: readonly InsightTab[] = ["summary", "tasks", "ask"];
@@ -2030,6 +2031,7 @@ function SummaryPanel({
       <section className="recording-review__card" aria-busy="false">
         <div className="recording-review__card-heading"><h3>สรุปของบันทึกนี้</h3></div>
         <p className="recording-review__empty">ยังไม่มีสรุปที่ผูกกับการบันทึกนี้</p>
+        <SummaryTools projectId={selection.projectId} recordingId={selection.recordingId} canRegenerate />
         <p className="recording-review__muted">
           สรุปจะอ่านด้วยคู่ข้อมูล {selection.projectId}/{selection.recordingId}
         </p>
@@ -2058,6 +2060,7 @@ function SummaryPanel({
           {summaries.attributionComplete ? "" : " และการอ่าน attribution ยังไม่ครบ"}
         </p>
       ) : null}
+      <SummaryTools projectId={selection.projectId} recordingId={selection.recordingId} canRegenerate />
       <div className="recording-review__summary-list">
         {summaries.rows.map((row) => {
           const parsed = parseSummaryContent(row.content);

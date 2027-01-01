@@ -21,7 +21,9 @@ use sha2::{Digest, Sha256};
 use tauri::{Emitter, Manager, State};
 use uuid::Uuid;
 
-use crate::graph_build::{call_llm, llm_provider_config};
+use crate::graph_build::{
+    call_llm, call_llm_shaped, estimate_tokens, llm_provider_config, LLM_CONTEXT_TOKENS,
+};
 use crate::live_meeting::{RecentSegment, SharedRecent};
 use crate::{genesis_adapter, now, AppError, AppResult, AppState};
 
@@ -985,6 +987,19 @@ fn load_segments(
     load_segments_named(storage, project_id, recording_id, None)
 }
 
+/// `(start_ms, speaker label, text)` of one recording, labelled as the
+/// anonymous summary sees it; used by the document export.
+pub(crate) fn transcript_lines(
+    storage: &genesis_block_native::Storage,
+    project_id: &str,
+    recording_id: &str,
+) -> Result<Vec<(i64, String, String)>, String> {
+    Ok(load_segments(storage, project_id, recording_id)?
+        .into_iter()
+        .map(|segment| (segment.start_ms, segment.speaker, segment.text))
+        .collect())
+}
+
 /// [`load_segments`] where `names` (speaker id to label) wins over the
 /// project-level `speakers.display_name`.
 fn load_segments_named(
@@ -1166,11 +1181,15 @@ fn without_placeholder_items(
                         .unwrap_or(true)
                 })
                 .map(|mut item| {
-                    let echoed_owner = item
+                    // Nobody: the example text, or "null" written as a string.
+                    let no_owner = item
                         .get("owner")
                         .and_then(serde_json::Value::as_str)
-                        .is_some_and(|owner| normalized_text(owner) == owner_placeholder);
-                    if echoed_owner {
+                        .is_some_and(|owner| {
+                            let owner = normalized_text(owner);
+                            owner == owner_placeholder || owner.eq_ignore_ascii_case("null")
+                        });
+                    if no_owner {
                         item["owner"] = serde_json::Value::Null;
                     }
                     item
@@ -1193,6 +1212,110 @@ fn collect_item_refs(items: &serde_json::Value, segments: &[SegmentView]) -> Vec
     ids.sort();
     ids.dedup();
     ids
+}
+
+/// Context left free for the model's answer.
+const SUMMARY_REPLY_TOKENS: usize = 2048;
+/// Room for the reply format, the part note and the chat template.
+const SUMMARY_FORMAT_TOKENS: usize = 400;
+
+/// Evidence numbers asked for per statement. Left open, a model can list
+/// segment after segment until the reply is cut off mid-JSON.
+const SUMMARY_MAX_REFS: usize = 8;
+
+fn refs_schema() -> serde_json::Value {
+    serde_json::json!({"type": "array", "items": {"type": "integer"}, "maxItems": SUMMARY_MAX_REFS})
+}
+
+fn story_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {"story": {"type": "string"}, "refs": refs_schema()},
+        "required": ["story", "refs"],
+    })
+}
+
+/// `{key: [{field.., refs}]}`, the shape of the two list summaries.
+fn list_schema(key: &str, item: serde_json::Value) -> serde_json::Value {
+    let mut properties = item;
+    let mut required: Vec<String> = properties
+        .as_object()
+        .map(|fields| fields.keys().cloned().collect())
+        .unwrap_or_default();
+    required.push("refs".to_string());
+    properties["refs"] = refs_schema();
+    serde_json::json!({
+        "type": "object",
+        "properties": {key: {
+            "type": "array",
+            "items": {"type": "object", "properties": properties, "required": required},
+        }},
+        "required": [key],
+    })
+}
+
+/// Joins consecutive lines into blocks of at most `budget` estimated tokens.
+/// A line is never split; one that is over the budget by itself gets its own
+/// block, and the model call reports it.
+fn pack_lines(lines: &[String], budget: usize) -> Vec<String> {
+    let mut blocks: Vec<String> = Vec::new();
+    let mut used = 0;
+    for line in lines {
+        let cost = estimate_tokens(line) + 1;
+        match blocks.last_mut() {
+            Some(block) if used + cost <= budget => {
+                block.push('\n');
+                block.push_str(line);
+                used += cost;
+            }
+            _ => {
+                blocks.push(line.clone());
+                used = cost;
+            }
+        }
+    }
+    blocks
+}
+
+/// Merges the per-part stories into one, in rounds when they do not all fit in
+/// one question.
+fn combine_stories(
+    mut stories: Vec<String>,
+    budget: usize,
+    ask: impl Fn(&str) -> Result<String, String>,
+) -> Result<String, String> {
+    while stories.len() > 1 {
+        let mut blocks = pack_lines(&stories, budget);
+        // Each round has to shrink the list, even if two stories overflow.
+        if blocks.len() == stories.len() {
+            blocks = stories.chunks(2).map(|pair| pair.join("\n")).collect();
+        }
+        stories = blocks
+            .iter()
+            .map(|block| {
+                let raw = ask(block)?;
+                extract_story(&tolerant_json(&raw), &raw)
+            })
+            .collect::<Result<_, _>>()?;
+    }
+    stories.pop().ok_or_else(|| SUMMARY_ECHO_ERROR.to_string())
+}
+
+/// Drops a point or task that was reported again word for word.
+fn without_repeated(list: serde_json::Value, key: &str) -> serde_json::Value {
+    let serde_json::Value::Array(items) = list else {
+        return list;
+    };
+    let mut seen = HashSet::new();
+    items
+        .into_iter()
+        .filter(|item| {
+            item.get(key)
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(|text| seen.insert(normalized_text(text)))
+        })
+        .collect::<Vec<_>>()
+        .into()
 }
 
 /// The local-capture post-meeting order. The speaker pass is deliberately
@@ -1382,8 +1505,12 @@ pub(crate) fn summarize_and_export_named(
         );
     }
     let (endpoint, model) = llm_provider_config(storage)?;
+    let selection = crate::summary_templates::load(
+        &crate::summary_templates::project_dir(storage, project_id)?,
+        recording_id,
+    );
 
-    let transcript_block = segments
+    let lines = segments
         .iter()
         .enumerate()
         .map(|(index, segment)| {
@@ -1395,48 +1522,97 @@ pub(crate) fn summarize_and_export_named(
                 segment.text
             )
         })
-        .collect::<Vec<_>>()
-        .join("\n");
+        .collect::<Vec<_>>();
 
-    let shared_rules = "ใช้ข้อมูลจาก transcript เท่านั้น ห้ามแต่งเติม ห้ามตัดสินบุคลิกผู้พูด อ้างอิงด้วยหมายเลข segment ใน refs เสมอ ตอบเป็น JSON เท่านั้น ภาษาไทย";
+    let shared_rules = format!(
+        "ใช้ข้อมูลจาก transcript เท่านั้น ห้ามแต่งเติม ห้ามตัดสินบุคลิกผู้พูด อ้างอิงด้วยหมายเลข segment ใน refs เสมอ ตอบเป็น JSON เท่านั้น ภาษาไทย{}",
+        selection.prompt_suffix()
+    );
+    // A meeting that does not fit the model's context is asked about in parts.
+    // Segment numbers stay those of the whole transcript, so refs still hold.
+    let budget = LLM_CONTEXT_TOKENS
+        .saturating_sub(SUMMARY_REPLY_TOKENS + SUMMARY_FORMAT_TOKENS)
+        .saturating_sub(estimate_tokens(&shared_rules));
+    let parts = pack_lines(&lines, budget);
+    let ask_part = |index: usize, format: &str, schema: serde_json::Value| {
+        let note = if parts.len() > 1 {
+            format!(
+                "\n\nTranscript นี้เป็นช่วงที่ {} จาก {} ของการประชุมเดียวกัน",
+                index + 1,
+                parts.len()
+            )
+        } else {
+            String::new()
+        };
+        call_llm_shaped(
+            &endpoint,
+            &model,
+            &format!(
+                "{shared_rules} รูปแบบ: {format}{note}\n\nTranscript:\n{}",
+                parts[index]
+            ),
+            schema,
+        )
+    };
+    let story_format = format!("{{\"story\": \"{STORY_PLACEHOLDER}\", \"refs\": [0,1]}}");
+    let point_count = if parts.len() > 1 {
+        format!("1-{}", (16 / parts.len()).max(2))
+    } else {
+        "4-10".to_string()
+    };
     let result = (|| -> Result<String, String> {
         // 1) whole_story — narrative paragraph.
-        let raw = call_llm(&endpoint, &model, &format!(
-            "{shared_rules} รูปแบบ: {{\"story\": \"{STORY_PLACEHOLDER}\", \"refs\": [0,1]}}\n\nTranscript:\n{transcript_block}"
-        ))?;
-        let story_value = tolerant_json(&raw);
-        let story = extract_story(&story_value, &raw)?;
-        let story_refs = refs_to_segment_ids(&story_value, "refs", &segments);
+        let mut stories = Vec::new();
+        let mut story_refs = Vec::new();
+        for index in 0..parts.len() {
+            let raw = ask_part(index, &story_format, story_schema())?;
+            let value = tolerant_json(&raw);
+            stories.push(extract_story(&value, &raw)?);
+            story_refs.extend(refs_to_segment_ids(&value, "refs", &segments));
+        }
+        story_refs.sort();
+        story_refs.dedup();
+        let story = combine_stories(stories, budget, |block| {
+            call_llm_shaped(&endpoint, &model, &format!(
+                "{shared_rules} รูปแบบ: {story_format}\n\nต่อไปนี้เป็นสรุปย่อยของช่วงต่าง ๆ ของการประชุมเดียวกัน เรียงตามเวลา รวมเป็นสรุปเดียวของทั้งประชุม\n\nสรุปย่อย:\n{block}"
+            ), story_schema())
+        })?;
 
         // 2) timeline — key points in order.
-        let raw = call_llm(&endpoint, &model, &format!(
-            "{shared_rules} รูปแบบ: {{\"points\": [{{\"point\": \"{POINT_PLACEHOLDER}\", \"refs\": [3]}}]}} เรียงตามลำดับเวลา 4-10 ข้อ\n\nTranscript:\n{transcript_block}"
-        ))?;
-        let points_value = tolerant_json(&raw);
-        let points = without_placeholder_items(
-            points_value
+        let mut points = Vec::new();
+        for index in 0..parts.len() {
+            let raw = ask_part(index, &format!(
+                "{{\"points\": [{{\"point\": \"{POINT_PLACEHOLDER}\", \"refs\": [3]}}]}} เรียงตามลำดับเวลา {point_count} ข้อ"
+            ), list_schema("points", serde_json::json!({"point": {"type": "string"}})))?;
+            if let Some(found) = tolerant_json(&raw)
                 .get("points")
-                .cloned()
-                .unwrap_or(serde_json::json!([])),
-            "point",
-            POINT_PLACEHOLDER,
-        );
+                .and_then(serde_json::Value::as_array)
+            {
+                points.extend(found.iter().cloned());
+            }
+        }
+        let points = without_placeholder_items(points.into(), "point", POINT_PLACEHOLDER);
         let points_refs = collect_item_refs(&points, &segments);
+        let points = without_repeated(points, "point");
 
         // 3) decisions_actions — decisions made + tasks owned.
-        let raw = call_llm(&endpoint, &model, &format!(
-            "{shared_rules} รูปแบบ: {{\"items\": [{{\"item\": \"{ACTION_PLACEHOLDER}\", \"owner\": \"{OWNER_PLACEHOLDER}\", \"refs\": [5]}}]}}\n\nTranscript:\n{transcript_block}"
-        ))?;
-        let actions_value = tolerant_json(&raw);
-        let actions = without_placeholder_items(
-            actions_value
+        let mut actions = Vec::new();
+        for index in 0..parts.len() {
+            let raw = ask_part(index, &format!(
+                "{{\"items\": [{{\"item\": \"{ACTION_PLACEHOLDER}\", \"owner\": \"{OWNER_PLACEHOLDER}\", \"refs\": [5]}}]}}"
+            ), list_schema("items", serde_json::json!({
+                "item": {"type": "string"}, "owner": {"type": ["string", "null"]},
+            })))?;
+            if let Some(found) = tolerant_json(&raw)
                 .get("items")
-                .cloned()
-                .unwrap_or(serde_json::json!([])),
-            "item",
-            ACTION_PLACEHOLDER,
-        );
+                .and_then(serde_json::Value::as_array)
+            {
+                actions.extend(found.iter().cloned());
+            }
+        }
+        let actions = without_placeholder_items(actions.into(), "item", ACTION_PLACEHOLDER);
         let actions_refs = collect_item_refs(&actions, &segments);
+        let actions = without_repeated(actions, "item");
 
         // Persist: one model_run + one summary row per kind.
         let mut mutations = Vec::new();
@@ -1464,7 +1640,7 @@ pub(crate) fn summarize_and_export_named(
                 "id": model_run_id, "recording_id": recording_id, "provider_id": "ollama-summary-intent",
                 "model_name": model, "task_kind": format!("summary.generate:{kind}"), "runtime_location": "local",
                 "input_ref": recording_id, "output_ref": format!("summary:{summary_id}"),
-                "parameters_json": {"endpoint": endpoint}, "created_at": timestamp,
+                "parameters_json": {"endpoint": endpoint, "template": selection.template, "parts": parts.len(), "num_ctx": LLM_CONTEXT_TOKENS}, "created_at": timestamp,
             })));
             mutations.push(genesis_adapter::upsert(
                 "summaries",
@@ -1488,6 +1664,7 @@ pub(crate) fn summarize_and_export_named(
             &persisted,
             &segments,
             named,
+            selection.headings(),
         )?;
         Ok(export_path)
     })();
@@ -1511,6 +1688,7 @@ fn write_markdown_export(
     summaries: &[(String, String)],
     segments: &[SegmentView],
     named: bool,
+    headings: crate::summary_templates::Headings,
 ) -> Result<String, String> {
     let project = genesis_adapter::query(
         storage,
@@ -1536,12 +1714,12 @@ fn write_markdown_export(
     for (kind, content) in summaries {
         match kind.as_str() {
             "whole_story" => {
-                body.push_str("## สรุปภาพรวม\n\n");
+                body.push_str(&format!("## {}\n\n", headings[0]));
                 body.push_str(content);
                 body.push_str("\n\n");
             }
             "timeline" => {
-                body.push_str("## ประเด็นสำคัญ\n\n");
+                body.push_str(&format!("## {}\n\n", headings[1]));
                 if let Ok(points) = serde_json::from_str::<serde_json::Value>(content) {
                     for point in points.as_array().cloned().unwrap_or_default() {
                         if let Some(text) = point.get("point").and_then(serde_json::Value::as_str) {
@@ -1552,7 +1730,7 @@ fn write_markdown_export(
                 body.push('\n');
             }
             "decisions_actions" => {
-                body.push_str("## การตัดสินใจและงานที่ต้องทำ\n\n");
+                body.push_str(&format!("## {}\n\n", headings[2]));
                 if let Ok(items) = serde_json::from_str::<serde_json::Value>(content) {
                     for item in items.as_array().cloned().unwrap_or_default() {
                         let text = item
@@ -2146,10 +2324,12 @@ mod tests {
         let actions = serde_json::json!([
             {"item": "ส่งใบเสนอราคา", "owner": OWNER_PLACEHOLDER, "refs": [5]},
             {"item": "นัดลูกค้า", "owner": "สมชาย", "refs": [6]},
+            {"item": "เลื่อนวันเปิดตัว", "owner": "null", "refs": [7]},
         ]);
         let kept = without_placeholder_items(actions, "item", ACTION_PLACEHOLDER);
         assert_eq!(kept[0]["owner"], serde_json::Value::Null);
         assert_eq!(kept[1]["owner"], "สมชาย");
+        assert_eq!(kept[2]["owner"], serde_json::Value::Null);
         assert_eq!(
             without_placeholder_items(serde_json::json!({"x": 1}), "item", ACTION_PLACEHOLDER),
             serde_json::json!([])
@@ -2627,6 +2807,58 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_template_reaches_the_headings_of_both_exports() {
+        let (path, storage) = open_storage();
+        seed(&storage, 0);
+        let project_dir = path.join("project");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        let endpoint = serve_summary_runs(vec!["agreed"]);
+        genesis_adapter::commit_rows(
+            &storage,
+            vec![
+                genesis_adapter::upsert(
+                    "projects",
+                    serde_json::json!({"id":"p1","name":"m","storage_path":project_dir.display().to_string(),"active_recording_id":null,"created_at":"t","updated_at":"t"}),
+                ),
+                genesis_adapter::upsert(
+                    "model_providers",
+                    serde_json::json!({
+                        "id": "ollama-summary-intent", "label": "test", "runtime_location": "local",
+                        "kind": "llm", "enabled": true,
+                        "config_json": serde_json::json!({"endpoint": endpoint, "model": "llama3.1:8b"}).to_string(),
+                        "created_at": "t", "updated_at": "t",
+                    }),
+                ),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            crate::meeting_document::build(&storage, "p1", "r1", "now").unwrap_err(),
+            "nothing_to_export"
+        );
+        seed_named_speaker(&storage);
+        let minutes = crate::summary_templates::Selection::validated("minutes", "").unwrap();
+        crate::summary_templates::save(&project_dir, "r1", &minutes).unwrap();
+
+        let export = summarize_and_export(&storage, "p1", "r1").unwrap();
+        let markdown = std::fs::read_to_string(export).unwrap();
+        for heading in minutes.headings() {
+            assert!(markdown.contains(&format!("## {heading}")), "{heading}");
+        }
+        let document = crate::meeting_document::build(&storage, "p1", "r1", "now").unwrap();
+        let headings: Vec<&str> = document
+            .sections
+            .iter()
+            .map(|section| section.heading.as_str())
+            .collect();
+        assert_eq!(headings, minutes.headings());
+        assert_eq!(document.transcript.len(), 1);
+
+        drop(storage);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
     fn named_segments_override_the_project_speaker_name_only_when_asked() {
         let (path, storage) = open_storage();
         seed(&storage, 0);
@@ -2661,6 +2893,205 @@ mod tests {
         assert_eq!(segments.len(), 250);
         assert_eq!(segments.first().unwrap().start_ms, 0);
         assert_eq!(segments.last().unwrap().start_ms, 249_000);
+
+        drop(storage);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    /// A stand-in for Ollama that keeps every chat request it receives and
+    /// answers by the reply shape the prompt asks for. A transcript prompt is
+    /// answered with the first segment number it was given.
+    fn serve_recording_ollama() -> (String, Arc<Mutex<Vec<serde_json::Value>>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut raw = vec![0u8; length];
+                let _ = reader.read_exact(&mut raw);
+                let reply = match serde_json::from_slice::<serde_json::Value>(&raw) {
+                    Err(_) => serde_json::json!({"models":[{"name":"llama3.1:8b"}]}),
+                    Ok(request) => {
+                        let prompt = request["messages"][0]["content"]
+                            .as_str()
+                            .unwrap()
+                            .to_string();
+                        seen.lock().unwrap().push(request);
+                        let first: u64 = prompt
+                            .split_once("Transcript:\n[")
+                            .and_then(|(_, rest)| rest.split_once(']'))
+                            .and_then(|(number, _)| number.parse().ok())
+                            .unwrap_or(0);
+                        let content = if prompt.contains("{\"points\"") {
+                            serde_json::json!({"points":[
+                                {"point":format!("point from {first}"),"refs":[first]},
+                                {"point":"repeated point","refs":[first]},
+                            ]})
+                        } else if prompt.contains("{\"items\"") {
+                            serde_json::json!({"items":[
+                                {"item":format!("task from {first}"),"owner":null,"refs":[first]},
+                                {"item":"repeated task","owner":null,"refs":[first]},
+                            ]})
+                        } else if prompt.contains("Transcript:\n") {
+                            serde_json::json!({"story":format!("part from {first}"),"refs":[first]})
+                        } else {
+                            serde_json::json!({"story":"the whole meeting","refs":[]})
+                        };
+                        serde_json::json!({"message":{"content":content.to_string()}})
+                    }
+                }
+                .to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+            }
+        });
+        (format!("http://{addr}"), requests)
+    }
+
+    /// Seeds `p1`/`r1` with `total` Thai segments and points the summary
+    /// provider at `endpoint`.
+    fn seed_meeting_of(
+        storage: &genesis_block_native::Storage,
+        project_dir: &std::path::Path,
+        endpoint: &str,
+        total: usize,
+    ) {
+        seed(storage, 0);
+        std::fs::create_dir_all(project_dir).unwrap();
+        genesis_adapter::commit_rows(
+            storage,
+            vec![
+                genesis_adapter::upsert(
+                    "projects",
+                    serde_json::json!({"id":"p1","name":"m","storage_path":project_dir.display().to_string(),"active_recording_id":null,"created_at":"t","updated_at":"t"}),
+                ),
+                genesis_adapter::upsert(
+                    "model_providers",
+                    serde_json::json!({
+                        "id": "ollama-summary-intent", "label": "test", "runtime_location": "local",
+                        "kind": "llm", "enabled": true,
+                        "config_json": serde_json::json!({"endpoint": endpoint, "model": "llama3.1:8b"}).to_string(),
+                        "created_at": "t", "updated_at": "t",
+                    }),
+                ),
+            ],
+        )
+        .unwrap();
+        let rows: Vec<_> = (0..total)
+            .map(|index| {
+                genesis_adapter::upsert(
+                    "transcript_segments",
+                    serde_json::json!({
+                        "id": format!("s{index:05}"), "project_id": "p1", "recording_id": "r1",
+                        "speaker_id": null, "start_ms": index * 8000, "end_ms": index * 8000 + 7000,
+                        "text": "ตอนนี้ทีมกำลังตรวจตัวเลขของไตรมาสนี้อยู่ ยังไม่เสร็จดี",
+                        "confidence": 0.9, "created_at": "t", "updated_at": "t",
+                    }),
+                )
+            })
+            .collect();
+        for batch in rows.chunks(100) {
+            genesis_adapter::commit_rows(storage, batch.to_vec()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_long_meeting_is_summarised_in_parts_that_fit_the_model_context() {
+        let (path, storage) = open_storage();
+        let (endpoint, requests) = serve_recording_ollama();
+        let total = 600;
+        seed_meeting_of(&storage, &path.join("project"), &endpoint, total);
+
+        let export = summarize_and_export(&storage, "p1", "r1").unwrap();
+
+        let requests = requests.lock().unwrap();
+        let prompts: Vec<&str> = requests
+            .iter()
+            .map(|request| request["messages"][0]["content"].as_str().unwrap())
+            .collect();
+        assert!(prompts.len() > 3);
+        for request in requests.iter() {
+            assert_eq!(request["options"]["num_ctx"], 8192);
+            assert_eq!(request["truncate"], false);
+            assert_eq!(request["think"], false);
+            let schema = &request["format"]["properties"];
+            let refs = [
+                &schema["refs"],
+                &schema["points"]["items"]["properties"]["refs"],
+                &schema["items"]["items"]["properties"]["refs"],
+            ];
+            assert!(refs.iter().any(|refs| refs["maxItems"] == 8), "{schema}");
+        }
+        for prompt in &prompts {
+            let tokens = crate::graph_build::estimate_tokens(prompt);
+            assert!(tokens <= 6144, "prompt of {tokens} tokens");
+        }
+        // Every segment reaches each of the three questions, under its own number.
+        for shape in ["{\"story\"", "{\"points\"", "{\"items\""] {
+            for index in 0..total {
+                let line = format!("\n[{index}] (");
+                assert!(
+                    prompts
+                        .iter()
+                        .any(|p| p.contains(shape) && p.contains(&line)),
+                    "segment {index} missing from {shape}"
+                );
+            }
+        }
+        let rows = summaries_for_recording(&storage, "p1", "r1").unwrap().rows;
+        let content = |kind: &str| {
+            rows.iter()
+                .find(|row| row.kind == kind)
+                .unwrap()
+                .content
+                .clone()
+        };
+        assert_eq!(content("whole_story"), "the whole meeting");
+        let parts = prompts.iter().filter(|p| p.contains("{\"points\"")).count();
+        let points: serde_json::Value = serde_json::from_str(&content("timeline")).unwrap();
+        assert_eq!(points.as_array().unwrap().len(), parts + 1);
+        // What every part reports word for word is listed once.
+        assert_eq!(content("timeline").matches("repeated point").count(), 1);
+        assert_eq!(
+            content("decisions_actions")
+                .matches("repeated task")
+                .count(),
+            1
+        );
+        assert!(std::fs::read_to_string(export)
+            .unwrap()
+            .contains("the whole meeting"));
+
+        drop(storage);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn a_short_meeting_is_still_summarised_with_three_questions() {
+        let (path, storage) = open_storage();
+        let (endpoint, requests) = serve_recording_ollama();
+        seed_meeting_of(&storage, &path.join("project"), &endpoint, 20);
+
+        summarize_and_export(&storage, "p1", "r1").unwrap();
+
+        assert_eq!(requests.lock().unwrap().len(), 3);
 
         drop(storage);
         let _ = std::fs::remove_dir_all(path);
